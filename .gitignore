@@ -1,0 +1,7 @@
+/target
+**/bin
+**/obj
+*.user
+.vs/
+.idea/
+*.log

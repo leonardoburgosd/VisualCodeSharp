@@ -1,0 +1,19 @@
+[package]
+name = "visualcodesharp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "visualcodesharp"
+path = "src/main.rs"
+
+[dependencies]
+vcs-core = { path = "../core" }
+vcs-csharp = { path = "../csharp" }
+eframe = "0.31"
+egui = "0.31"
+serde_json = { workspace = true }
+rfd = "0.15"
+tree-sitter = "0.25"
+tree-sitter-c-sharp = "0.23"
+streaming-iterator = "0.1"
