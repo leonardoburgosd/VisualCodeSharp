@@ -2,20 +2,35 @@
 
 mod app;
 mod editor;
+mod explorer;
 mod highlight;
+mod icons;
+mod launch;
+mod recents;
+mod runner;
+mod solution;
+mod theme;
 
 use std::path::PathBuf;
 
 use app::App;
 
+/// Application icon (256x256 PNG with transparency), embedded at compile time.
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
 fn main() -> eframe::Result {
     // Optional CLI argument: a folder, solution, project or .cs file to open at startup.
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Visual Studio 2026 — VisualCodeSharp")
+        .with_inner_size([1500.0, 940.0])
+        .with_min_inner_size([1024.0, 640.0])
+        .with_app_id("VisualCodeSharp");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("VisualCodeSharp")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([960.0, 600.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

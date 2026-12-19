@@ -8,22 +8,23 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter::{Parser, Query, QueryCursor};
 use vcs_core::Document;
 
-// Visual Studio-like dark palette.
-pub const COL_TEXT: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD4);
-pub const COL_KEYWORD: Color32 = Color32::from_rgb(0x56, 0x9C, 0xD6);
-pub const COL_CONTROL: Color32 = Color32::from_rgb(0xC5, 0x86, 0xC0);
+// Dark palette derived from the logo (dark purple #443479 as the base,
+// with #6D4BD6 / #8B5CE8, #61A4FF and #4EC9B0 as accents).
+pub const COL_TEXT: Color32 = Color32::from_rgb(0xE2, 0xDE, 0xF0);
+pub const COL_KEYWORD: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xE8);
+pub const COL_CONTROL: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
 pub const COL_TYPE: Color32 = Color32::from_rgb(0x4E, 0xC9, 0xB0);
 pub const COL_STRING: Color32 = Color32::from_rgb(0xCE, 0x91, 0x78);
 pub const COL_COMMENT: Color32 = Color32::from_rgb(0x6A, 0x99, 0x55);
 pub const COL_NUMBER: Color32 = Color32::from_rgb(0xB5, 0xCE, 0xA8);
 pub const COL_FUNCTION: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xAA);
 pub const COL_PROPERTY: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xAA);
-pub const COL_VARIABLE: Color32 = Color32::from_rgb(0x9C, 0xDC, 0xFE);
-pub const COL_CONSTANT: Color32 = Color32::from_rgb(0x4F, 0xC1, 0xFF);
+pub const COL_VARIABLE: Color32 = Color32::from_rgb(0x61, 0xA4, 0xFF);
+pub const COL_CONSTANT: Color32 = Color32::from_rgb(0x7F, 0xB8, 0xFF);
 pub const COL_NAMESPACE: Color32 = Color32::from_rgb(0xB8, 0xD7, 0xE8);
 pub const COL_ESCAPE: Color32 = Color32::from_rgb(0xD7, 0xBA, 0x7D);
-pub const COL_OPERATOR: Color32 = Color32::from_rgb(0xB4, 0xB4, 0xB4);
-pub const COL_PUNCTUATION: Color32 = Color32::from_rgb(0x9A, 0x9A, 0x9A);
+pub const COL_OPERATOR: Color32 = Color32::from_rgb(0xB3, 0xAC, 0xC9);
+pub const COL_PUNCTUATION: Color32 = Color32::from_rgb(0x9A, 0x92, 0xB8);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HighlightRun {

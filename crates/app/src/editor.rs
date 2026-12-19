@@ -11,16 +11,17 @@ use vcs_core::Document;
 use vcs_csharp::Diagnostic;
 
 use crate::highlight::{HighlightState, COL_TEXT};
+use crate::theme;
 
-pub const EDITOR_BG: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
-pub const GUTTER_BG: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
-pub const GUTTER_TEXT: Color32 = Color32::from_rgb(0x85, 0x85, 0x85);
-pub const GUTTER_TEXT_ACTIVE: Color32 = Color32::from_rgb(0xC6, 0xC6, 0xC6);
-pub const CARET: Color32 = Color32::from_rgb(0xAE, 0xAF, 0xAD);
-pub const SELECTION_BG: Color32 = Color32::from_rgba_premultiplied(0x26, 0x4A, 0x6E, 0xB0);
-pub const DIAG_ERROR: Color32 = Color32::from_rgb(0xF1, 0x4E, 0x4E);
-pub const DIAG_WARNING: Color32 = Color32::from_rgb(0xE5, 0xB7, 0x3B);
-pub const DIAG_INFO: Color32 = Color32::from_rgb(0x4F, 0xC1, 0xFF);
+pub const EDITOR_BG: Color32 = theme::EDITOR_BG;
+pub const GUTTER_BG: Color32 = theme::EDITOR_BG;
+pub const GUTTER_TEXT: Color32 = theme::EDITOR_GUTTER_TEXT;
+pub const GUTTER_TEXT_ACTIVE: Color32 = theme::EDITOR_GUTTER_TEXT_ACTIVE;
+pub const CARET: Color32 = theme::EDITOR_CARET;
+pub const SELECTION_BG: Color32 = theme::EDITOR_SELECTION;
+pub const DIAG_ERROR: Color32 = theme::ERROR;
+pub const DIAG_WARNING: Color32 = theme::WARNING;
+pub const DIAG_INFO: Color32 = theme::INFO;
 
 pub const FONT_SIZE: f32 = 15.0;
 const TAB_WIDTH: usize = 4;
@@ -60,6 +61,7 @@ pub fn show(
     highlight: &HighlightState,
     diagnostics: &[Diagnostic],
     popup_active: bool,
+    scroll_to_cursor: bool,
 ) -> EditorOutput {
     let font_id = FontId::monospace(FONT_SIZE);
     let row_h = ui.fonts(|f| f.row_height(&font_id)) + 3.0;
@@ -135,13 +137,23 @@ pub fn show(
 
             // ---------------------------------------------------------- keyboard
             let mut text_changed = false;
-            let mut keyboard_moved = false;
+            let mut keyboard_moved = scroll_to_cursor;
             let mut request_completion: Option<CompletionRequest> = None;
             let mut completion_action: Option<CompletionAction> = None;
 
             if response.has_focus() {
                 let events = ui.input(|i| i.events.clone());
                 let mut stop_keys = false;
+                // True when the selection spans more than one line (Tab indents the block).
+                let block_selection = |doc: &Document| -> bool {
+                    doc.selection()
+                        .map(|(start, end)| {
+                            let (start_line, _) = doc.char_to_line_col(start);
+                            let (end_line, _) = doc.char_to_line_col(end);
+                            end_line > start_line
+                        })
+                        .unwrap_or(false)
+                };
                 for event in events {
                     if stop_keys {
                         break;
@@ -164,10 +176,21 @@ pub fn show(
                             doc.insert_text(&text);
                             text_changed = true;
                             keyboard_moved = true;
+                            if let Some(last) = text.chars().last() {
+                                if last == '.' || vcs_core::is_word_char(last) {
+                                    request_completion = Some(CompletionRequest { explicit: false });
+                                }
+                            }
                         }
                         Event::Copy => {
                             if let Some(selected) = doc.selected_text() {
                                 ui.ctx().copy_text(selected);
+                            } else {
+                                // Visual Studio copies the whole current line when nothing is selected.
+                                let (line, _) = doc.char_to_line_col(doc.cursor);
+                                let mut text = doc.line_text(line);
+                                text.push_str(doc.line_ending());
+                                ui.ctx().copy_text(text);
                             }
                         }
                         Event::Cut => {
@@ -176,6 +199,16 @@ pub fn show(
                                     ui.ctx().copy_text(selected);
                                     doc.replace_range(start, end, "");
                                     text_changed = true;
+                                    keyboard_moved = true;
+                                }
+                            } else {
+                                let (line, _) = doc.char_to_line_col(doc.cursor);
+                                let mut text = doc.line_text(line);
+                                text.push_str(doc.line_ending());
+                                ui.ctx().copy_text(text);
+                                if doc.delete_current_line() {
+                                    text_changed = true;
+                                    keyboard_moved = true;
                                 }
                             }
                         }
@@ -202,6 +235,30 @@ pub fn show(
                                 }
                             }
 
+                            // Alt+Up / Alt+Down move the current line (or selected lines).
+                            if modifiers.alt && !modifiers.command && !modifiers.ctrl {
+                                let handled = match key {
+                                    egui::Key::ArrowUp => {
+                                        if doc.move_lines(true) {
+                                            text_changed = true;
+                                        }
+                                        keyboard_moved = true;
+                                        true
+                                    }
+                                    egui::Key::ArrowDown => {
+                                        if doc.move_lines(false) {
+                                            text_changed = true;
+                                        }
+                                        keyboard_moved = true;
+                                        true
+                                    }
+                                    _ => false,
+                                };
+                                if handled {
+                                    continue;
+                                }
+                            }
+
                             if modifiers.command {
                                 match key {
                                     egui::Key::Z => {
@@ -211,15 +268,49 @@ pub fn show(
                                             doc.undo();
                                         }
                                         keyboard_moved = true;
+                                        text_changed = true;
                                         continue;
                                     }
                                     egui::Key::Y => {
                                         doc.redo();
                                         keyboard_moved = true;
+                                        text_changed = true;
                                         continue;
                                     }
                                     egui::Key::A => {
                                         doc.select_all();
+                                        continue;
+                                    }
+                                    egui::Key::D => {
+                                        if doc.duplicate_lines() {
+                                            text_changed = true;
+                                        }
+                                        keyboard_moved = true;
+                                        continue;
+                                    }
+                                    egui::Key::L => {
+                                        if modifiers.shift {
+                                            if doc.delete_current_line() {
+                                                text_changed = true;
+                                            }
+                                            keyboard_moved = true;
+                                        } else {
+                                            doc.select_current_line();
+                                        }
+                                        continue;
+                                    }
+                                    egui::Key::K if modifiers.shift => {
+                                        if doc.delete_current_line() {
+                                            text_changed = true;
+                                        }
+                                        keyboard_moved = true;
+                                        continue;
+                                    }
+                                    egui::Key::Slash => {
+                                        if doc.toggle_comment_lines() {
+                                            text_changed = true;
+                                        }
+                                        keyboard_moved = true;
                                         continue;
                                     }
                                     _ => {}
@@ -243,6 +334,14 @@ pub fn show(
                                     doc.move_vertical(1, modifiers.shift);
                                     keyboard_moved = true;
                                 }
+                                egui::Key::PageUp => {
+                                    doc.move_vertical(-20, modifiers.shift);
+                                    keyboard_moved = true;
+                                }
+                                egui::Key::PageDown => {
+                                    doc.move_vertical(20, modifiers.shift);
+                                    keyboard_moved = true;
+                                }
                                 egui::Key::Home => {
                                     if modifiers.command {
                                         doc.move_document_start(modifiers.shift);
@@ -260,16 +359,49 @@ pub fn show(
                                     keyboard_moved = true;
                                 }
                                 egui::Key::Enter => {
-                                    doc.insert_newline(doc.line_ending());
+                                    // Auto-indent the new line, adding four spaces after `{`.
+                                    let (line, col) = doc.char_to_line_col(doc.cursor);
+                                    let line_text = doc.line_text(line);
+                                    let indent: String = line_text
+                                        .chars()
+                                        .take_while(|c| *c == ' ' || *c == '\t')
+                                        .collect();
+                                    let before_cursor: String =
+                                        line_text.chars().take(col).collect();
+                                    let extra = if before_cursor.trim_end().ends_with('{') {
+                                        "    "
+                                    } else {
+                                        ""
+                                    };
+                                    let eol = doc.line_ending();
+                                    let insertion = format!("{eol}{indent}{extra}");
+                                    doc.insert_text(&insertion);
                                     text_changed = true;
                                     keyboard_moved = true;
                                 }
                                 egui::Key::Tab => {
-                                    if !modifiers.command && !modifiers.ctrl && !modifiers.alt {
-                                        let (_, col) = doc.char_to_line_col(doc.cursor);
-                                        let spaces = TAB_WIDTH - (col % TAB_WIDTH);
-                                        doc.insert_text(&" ".repeat(spaces));
-                                        text_changed = true;
+                                    if modifiers.shift {
+                                        let changed = if block_selection(doc) {
+                                            doc.indent_lines(true)
+                                        } else {
+                                            doc.outdent_current_line()
+                                        };
+                                        if changed {
+                                            text_changed = true;
+                                        }
+                                        keyboard_moved = true;
+                                    } else if !modifiers.command && !modifiers.ctrl && !modifiers.alt
+                                    {
+                                        if block_selection(doc) {
+                                            if doc.indent_lines(false) {
+                                                text_changed = true;
+                                            }
+                                        } else {
+                                            let (_, col) = doc.char_to_line_col(doc.cursor);
+                                            let spaces = TAB_WIDTH - (col % TAB_WIDTH);
+                                            doc.insert_text(&" ".repeat(spaces));
+                                            text_changed = true;
+                                        }
                                         keyboard_moved = true;
                                     }
                                 }
@@ -306,6 +438,19 @@ pub fn show(
 
             let (cursor_line, cursor_col) = doc.char_to_line_col(doc.cursor);
 
+            // Current line highlight (Visual Studio style).
+            if doc.selection().is_none() && cursor_line >= first_row && cursor_line < last_row {
+                let y = text_y + cursor_line as f32 * row_h;
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(rect.min.x, y),
+                        Pos2::new(rect.max.x, y + row_h),
+                    ),
+                    0.0,
+                    theme::EDITOR_CURRENT_LINE,
+                );
+            }
+
             // Selection background.
             if let Some((sel_start, sel_end)) = doc.selection() {
                 for row in first_row..last_row {
@@ -333,6 +478,25 @@ pub fn show(
                 let y = text_y + row as f32 * row_h;
                 let line_text = doc.line_text(row);
                 let chars: Vec<char> = line_text.chars().collect();
+
+                // Indent guides.
+                let leading = chars
+                    .iter()
+                    .take_while(|c| **c == ' ' || **c == '\t')
+                    .map(|c| if *c == '\t' { TAB_WIDTH } else { 1 })
+                    .sum::<usize>();
+                if leading >= TAB_WIDTH {
+                    for col in (TAB_WIDTH..=leading).step_by(TAB_WIDTH) {
+                        let gx = text_x + col as f32 * char_w;
+                        painter.line_segment(
+                            [
+                                Pos2::new(gx, y),
+                                Pos2::new(gx, y + row_h),
+                            ],
+                            Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0x4E, 0x44, 0x8A, 0x55)),
+                        );
+                    }
+                }
 
                 if !chars.is_empty() {
                     let mut job = egui::text::LayoutJob::default();
@@ -437,7 +601,7 @@ pub fn show(
                 painter.rect_stroke(
                     Rect::from_min_size(cursor_pos, Vec2::new(1.5, row_h)),
                     0.0,
-                    Stroke::new(1.0_f32, Color32::from_rgb(0x60, 0x60, 0x60)),
+                    Stroke::new(1.0_f32, Color32::from_rgb(0x6A, 0x61, 0x9A)),
                     egui::StrokeKind::Inside,
                 );
             }

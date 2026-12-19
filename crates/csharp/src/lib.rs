@@ -78,6 +78,47 @@ pub struct CompletionResult {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionLocation {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub line: usize,
+    #[serde(default)]
+    pub col: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_col: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionResult {
+    #[serde(default)]
+    pub locations: Vec<DefinitionLocation>,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub metadata: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormatResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
     Response { id: u64, result: Result<Value, String> },
@@ -287,4 +328,91 @@ pub fn completion_items(result: &Value) -> CompletionResult {
 
 pub fn workspace_info(result: &Value) -> WorkspaceInfo {
     serde_json::from_value(result.clone()).unwrap_or_default()
+}
+
+pub fn definition_result(result: &Value) -> DefinitionResult {
+    serde_json::from_value(result.clone()).unwrap_or_default()
+}
+
+pub fn format_result(result: &Value) -> FormatResult {
+    serde_json::from_value(result.clone()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn definition_result_parses_source_location() {
+        let value = json!({
+            "locations": [
+                {
+                    "path": "C:/src/App/Helper.cs",
+                    "line": 2,
+                    "col": 18,
+                    "endLine": 2,
+                    "endCol": 24
+                }
+            ],
+            "symbol": "App.Helper.Greet(string)",
+            "metadata": false,
+            "reason": null
+        });
+        let parsed = definition_result(&value);
+        assert_eq!(parsed.locations.len(), 1);
+        let loc = &parsed.locations[0];
+        assert_eq!(loc.path, "C:/src/App/Helper.cs");
+        assert_eq!((loc.line, loc.col, loc.end_line, loc.end_col), (2, 18, 2, 24));
+        assert_eq!(parsed.symbol.as_deref(), Some("App.Helper.Greet(string)"));
+        assert!(!parsed.metadata);
+        assert!(parsed.reason.is_none());
+    }
+
+    #[test]
+    fn definition_result_parses_metadata_and_reasons() {
+        let value = json!({
+            "locations": [],
+            "symbol": "System.Console.WriteLine(string?)",
+            "metadata": true,
+            "reason": "metadata"
+        });
+        let parsed = definition_result(&value);
+        assert!(parsed.locations.is_empty());
+        assert!(parsed.metadata);
+        assert_eq!(parsed.reason.as_deref(), Some("metadata"));
+
+        // Null fields omitted by the sidecar serializer deserialize to defaults.
+        let value = json!({ "locations": [], "reason": "noSymbol" });
+        let parsed = definition_result(&value);
+        assert!(parsed.symbol.is_none());
+        assert!(!parsed.metadata);
+        assert_eq!(parsed.reason.as_deref(), Some("noSymbol"));
+    }
+
+    #[test]
+    fn format_result_parses_ok_and_error() {
+        let value = json!({
+            "ok": true,
+            "changed": true,
+            "text": "using System;\n\nnamespace App;\n",
+            "reason": null
+        });
+        let parsed = format_result(&value);
+        assert!(parsed.ok);
+        assert!(parsed.changed);
+        assert_eq!(parsed.text.as_deref(), Some("using System;\n\nnamespace App;\n"));
+        assert!(parsed.reason.is_none());
+
+        let value = json!({
+            "ok": false,
+            "changed": false,
+            "text": null,
+            "reason": "notInWorkspace"
+        });
+        let parsed = format_result(&value);
+        assert!(!parsed.ok);
+        assert!(!parsed.changed);
+        assert!(parsed.text.is_none());
+        assert_eq!(parsed.reason.as_deref(), Some("notInWorkspace"));
+    }
 }

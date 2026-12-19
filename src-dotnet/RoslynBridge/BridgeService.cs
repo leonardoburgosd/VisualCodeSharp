@@ -3,6 +3,8 @@ using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Completion;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.CodeAnalysis.Text;
 
@@ -24,6 +26,25 @@ public sealed record CompletionDto(
     string? SortText,
     string? FilterText,
     string? Kind);
+
+public sealed record LocationDto(
+    string Path,
+    int Line,
+    int Col,
+    int EndLine,
+    int EndCol);
+
+public sealed record DefinitionDto(
+    LocationDto[] Locations,
+    string? Symbol,
+    bool Metadata,
+    string? Reason);
+
+public sealed record FormatDto(
+    bool Ok,
+    bool Changed,
+    string? Text,
+    string? Reason);
 
 /// <summary>
 /// Owns the Roslyn workspace. All requests are serialized through a semaphore
@@ -65,6 +86,11 @@ public sealed class BridgeService
                     GetString(p, "path"),
                     GetInt(p, "line"),
                     GetInt(p, "character")),
+                "textDocument/definition" => await DefinitionAsync(
+                    GetString(p, "path"),
+                    GetInt(p, "line"),
+                    GetInt(p, "character")),
+                "textDocument/formatting" => await FormatDocumentAsync(GetString(p, "path")),
                 "shutdown" => new { ok = true },
                 _ => throw new InvalidOperationException($"Unknown method '{method}'."),
             };
@@ -152,12 +178,12 @@ public sealed class BridgeService
         }
 
         _workspace = MSBuildWorkspace.Create();
-        _workspace.WorkspaceFailed += (_, e) =>
+        _workspace.RegisterWorkspaceFailedHandler(e =>
         {
             var kind = e.Diagnostic.Kind.ToString();
             Log($"workspace {kind}: {e.Diagnostic.Message}");
             _notify("window/logMessage", new { level = kind, message = e.Diagnostic.Message });
-        };
+        });
 
         if (solutionPath is not null)
         {
@@ -393,6 +419,179 @@ public sealed class BridgeService
         }
 
         return new { items };
+    }
+
+    // ------------------------------------------------------------------ definition
+
+    private async Task<object> DefinitionAsync(string path, int line, int character)
+    {
+        try
+        {
+            var document = FindDocument(path);
+            if (document is null)
+            {
+                return new DefinitionDto(Array.Empty<LocationDto>(), null, false, "notInWorkspace");
+            }
+
+            var text = await document.GetTextAsync();
+            if (text.Lines.Count == 0)
+            {
+                return new DefinitionDto(Array.Empty<LocationDto>(), null, false, "noSymbol");
+            }
+
+            line = Math.Clamp(line, 0, text.Lines.Count - 1);
+            var textLine = text.Lines[line];
+            var position = textLine.Start + Math.Clamp(character, 0, textLine.Span.Length);
+
+            var model = await document.GetSemanticModelAsync();
+            if (model is null || _workspace is null || _solution is null)
+            {
+                return new DefinitionDto(Array.Empty<LocationDto>(), null, false, "noSymbol");
+            }
+
+            var symbol = await SymbolFinder.FindSymbolAtPositionAsync(
+                model,
+                position,
+                _workspace,
+                CancellationToken.None);
+            if (symbol is IAliasSymbol alias)
+            {
+                symbol = alias.Target;
+            }
+            if (symbol is null)
+            {
+                return new DefinitionDto(Array.Empty<LocationDto>(), null, false, "noSymbol");
+            }
+
+            var display = symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+            var sourceSymbol = await ResolveSourceSymbolAsync(symbol);
+            if (sourceSymbol is not null)
+            {
+                var locations = CollectLocations(sourceSymbol);
+                if (locations.Length == 0 &&
+                    sourceSymbol is IMethodSymbol { MethodKind: MethodKind.Constructor } constructor &&
+                    constructor.ContainingType is { } containingType)
+                {
+                    // Implicit constructors have no declaration location of their own.
+                    var sourceType = await ResolveSourceSymbolAsync(containingType) ?? containingType;
+                    locations = CollectLocations(sourceType);
+                }
+                if (locations.Length > 0)
+                {
+                    return new DefinitionDto(locations, display, false, null);
+                }
+            }
+
+            if (symbol.Locations.Any(l => l.IsInMetadata) ||
+                !symbol.Locations.Any(l => l.IsInSource))
+            {
+                return new DefinitionDto(Array.Empty<LocationDto>(), display, true, "metadata");
+            }
+
+            return new DefinitionDto(Array.Empty<LocationDto>(), display, false, "noSymbol");
+        }
+        catch (Exception ex)
+        {
+            Log($"definition failed for '{path}': {ex}");
+            return new DefinitionDto(
+                Array.Empty<LocationDto>(),
+                null,
+                false,
+                $"error: {ex.Message}");
+        }
+    }
+
+    private async Task<ISymbol?> ResolveSourceSymbolAsync(ISymbol symbol)
+    {
+        if (_solution is null)
+        {
+            return null;
+        }
+        try
+        {
+            var source = await SymbolFinder.FindSourceDefinitionAsync(
+                symbol,
+                _solution,
+                CancellationToken.None);
+            if (source is not null)
+            {
+                return source;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"FindSourceDefinitionAsync failed for '{symbol}': {ex.Message}");
+        }
+        return symbol.Locations.Any(l => l.IsInSource) ? symbol : null;
+    }
+
+    private static LocationDto[] CollectLocations(ISymbol symbol)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var locations = new List<LocationDto>();
+        foreach (var location in symbol.Locations)
+        {
+            if (!location.IsInSource)
+            {
+                continue;
+            }
+            var span = location.GetLineSpan();
+            var file = span.Path;
+            if (string.IsNullOrEmpty(file))
+            {
+                continue;
+            }
+            string full;
+            try
+            {
+                full = Path.GetFullPath(file);
+            }
+            catch
+            {
+                full = file;
+            }
+            var key = $"{full}:{span.StartLinePosition.Line}:{span.StartLinePosition.Character}";
+            if (!seen.Add(key))
+            {
+                continue;
+            }
+            locations.Add(new LocationDto(
+                full,
+                span.StartLinePosition.Line,
+                span.StartLinePosition.Character,
+                span.EndLinePosition.Line,
+                span.EndLinePosition.Character));
+        }
+        return locations.ToArray();
+    }
+
+    // ------------------------------------------------------------------ formatting
+
+    private async Task<object> FormatDocumentAsync(string path)
+    {
+        try
+        {
+            var document = FindDocument(path);
+            if (document is null)
+            {
+                return new FormatDto(false, false, null, "notInWorkspace");
+            }
+
+            var original = await document.GetTextAsync();
+            var formatted = await Formatter.FormatAsync(
+                document,
+                options: null,
+                cancellationToken: CancellationToken.None);
+            var formattedText = await formatted.GetTextAsync();
+            var text = formattedText.ToString();
+            var changed = !string.Equals(original.ToString(), text, StringComparison.Ordinal);
+            return new FormatDto(true, changed, text, null);
+        }
+        catch (Exception ex)
+        {
+            Log($"formatting failed for '{path}': {ex}");
+            return new FormatDto(false, false, null, ex.Message);
+        }
     }
 
     // ------------------------------------------------------------------ json helpers

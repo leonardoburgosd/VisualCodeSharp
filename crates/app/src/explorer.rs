@@ -1,0 +1,908 @@
+//! Right-docked Solution Explorer, styled after Visual Studio 2026.
+//!
+//! Renders the solution tree built in `solution.rs`, a package vulnerability
+//! banner, search, context menus and full arrow-key navigation.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, Align, Align2, FontFamily, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
+};
+
+use crate::icons::{self, Icon};
+use crate::runner::VulnerablePackage;
+use crate::solution::{ExplorerNode, NodeKind};
+use crate::theme;
+
+const ROW_HEIGHT: f32 = 22.0;
+const INDENT: f32 = 14.0;
+const CHEVRON_AREA: f32 = 16.0;
+
+pub struct ExplorerState {
+    pub expanded: HashSet<String>,
+    pub selected: Option<String>,
+    pub search: String,
+    pub pending_focus: bool,
+    pub scroll_to_selected: bool,
+}
+
+impl Default for ExplorerState {
+    fn default() -> Self {
+        Self {
+            expanded: HashSet::new(),
+            selected: None,
+            search: String::new(),
+            pending_focus: false,
+            scroll_to_selected: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ExplorerOutput {
+    pub open_file: Option<PathBuf>,
+    pub startup_project: Option<PathBuf>,
+    pub build_project: Option<PathBuf>,
+    pub reveal_path: Option<PathBuf>,
+    pub refresh: bool,
+    pub open_vulnerabilities: bool,
+    pub audit_requested: bool,
+}
+
+impl ExplorerState {
+    /// Expands the solution and every project, like Visual Studio does on load.
+    pub fn reset_for(&mut self, tree: &[ExplorerNode]) {
+        self.expanded.clear();
+        self.selected = None;
+        self.search.clear();
+        fn walk(nodes: &[ExplorerNode], expanded: &mut HashSet<String>) {
+            for node in nodes {
+                match node.kind {
+                    NodeKind::Solution => {
+                        expanded.insert(node.id.clone());
+                        walk(&node.children, expanded);
+                    }
+                    NodeKind::Project => {
+                        expanded.insert(node.id.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        walk(tree, &mut self.expanded);
+    }
+
+    pub fn focus(&mut self) {
+        self.pending_focus = true;
+    }
+
+    /// Expands every ancestor folder of `path` and selects the matching node.
+    pub fn reveal(&mut self, tree: &[ExplorerNode], path: &Path) {
+        let target = key(path);
+        let mut chain = Vec::new();
+        fn search(
+            nodes: &[ExplorerNode],
+            target: &str,
+            chain: &mut Vec<String>,
+        ) -> Option<String> {
+            for node in nodes {
+                let matches = node
+                    .path
+                    .as_ref()
+                    .map(|p| key(p) == target)
+                    .unwrap_or(false);
+                chain.push(node.id.clone());
+                if matches {
+                    return Some(node.id.clone());
+                }
+                if let Some(found) = search(&node.children, target, chain) {
+                    return Some(found);
+                }
+                chain.pop();
+            }
+            None
+        }
+        if let Some(id) = search(tree, &target, &mut chain) {
+            for ancestor in chain.iter().take(chain.len().saturating_sub(1)) {
+                self.expanded.insert(ancestor.clone());
+            }
+            self.selected = Some(id);
+            self.scroll_to_selected = true;
+        }
+    }
+}
+
+struct VisibleRow<'a> {
+    node: &'a ExplorerNode,
+    depth: usize,
+    parent: Option<usize>,
+    has_children: bool,
+    expanded: bool,
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    state: &mut ExplorerState,
+    tree: &[ExplorerNode],
+    vulnerable: &[VulnerablePackage],
+    audit_done: bool,
+    has_packages: bool,
+    has_solution: bool,
+    solution_name: Option<&str>,
+    active_path: Option<&Path>,
+    startup_project: Option<&Path>,
+    git_branch: Option<&str>,
+) -> ExplorerOutput {
+    let mut output = ExplorerOutput::default();
+    let width = ui.available_width();
+    let focus_id = egui::Id::new("vcs_explorer_keyboard");
+    let focus_response = ui.interact(ui.max_rect(), focus_id, Sense::click());
+    if state.pending_focus {
+        focus_response.request_focus();
+        state.pending_focus = false;
+    }
+    let has_focus = focus_response.has_focus() || ui.memory(|m| m.has_focus(focus_id));
+
+    // ---------------------------------------------------------------- header
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Explorador de soluciones")
+                .font(theme::semibold(12.0))
+                .color(theme::TEXT_BRIGHT),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let more = ui.menu_button(
+                RichText::new("\u{e712}")
+                    .font(theme::icons(12.0))
+                    .color(theme::TEXT_DIM),
+                |ui| {
+                    if ui.button("Actualizar").clicked() {
+                        output.refresh = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Contraer todo").clicked() {
+                        state.expanded.clear();
+                        ui.close_menu();
+                    }
+                    if ui.button("Analizar paquetes NuGet").clicked() {
+                        output.audit_requested = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Ver vulnerabilidades").clicked() {
+                        output.open_vulnerabilities = true;
+                        ui.close_menu();
+                    }
+                },
+            );
+            more.response.on_hover_text("Más acciones");
+            if icons::small_button(ui, Icon::Refresh, "Actualizar", true).clicked() {
+                output.refresh = true;
+            }
+            if icons::small_button(ui, Icon::ChevronUp, "Contraer todo", true).clicked() {
+                state.expanded.clear();
+            }
+        });
+    });
+
+    // ---------------------------------------------------------------- search
+    let search_id = egui::Id::new("vcs_explorer_search");
+    let search_rect = egui::Rect::from_min_size(
+        ui.cursor().min,
+        Vec2::new(width, 24.0),
+    );
+    ui.allocate_rect(search_rect, Sense::hover());
+    ui.painter()
+        .rect_filled(search_rect, 4.0, theme::IDE_BG);
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(search_rect.min.x + 12.0, search_rect.center().y),
+            Vec2::splat(13.0),
+        ),
+        Icon::Search,
+        theme::TEXT_FAINT,
+    );
+    let text_rect = Rect::from_min_max(
+        Pos2::new(search_rect.min.x + 24.0, search_rect.min.y + 3.0),
+        Pos2::new(search_rect.max.x - 22.0, search_rect.max.y - 3.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.add(
+        egui::TextEdit::singleline(&mut state.search)
+            .id(search_id)
+            .hint_text(
+                RichText::new("Buscar en el Explorador de soluciones")
+                    .size(10.8)
+                    .color(theme::TEXT_FAINT),
+            )
+            .frame(false)
+            .desired_width(text_rect.width())
+            .text_color(theme::TEXT)
+            .font(FontId::proportional(11.5)),
+    );
+    if !state.search.is_empty() {
+        let clear_rect = Rect::from_center_size(
+            Pos2::new(search_rect.max.x - 12.0, search_rect.center().y),
+            Vec2::splat(16.0),
+        );
+        let resp = ui.interact(clear_rect, egui::Id::new("vcs_explorer_clear"), Sense::click());
+        if resp.clicked() {
+            state.search.clear();
+        }
+        icons::paint(
+            ui.painter(),
+            clear_rect.shrink(3.0),
+            Icon::Close,
+            if resp.hovered() {
+                theme::TEXT
+            } else {
+                theme::TEXT_FAINT
+            },
+        );
+    }
+    ui.add_space(4.0);
+
+    // ---------------------------------------------------------------- vulnerability banner
+    if !vulnerable.is_empty() {
+        let count = unique_vulnerable_packages(vulnerable);
+        let message = if count == 1 {
+            "1 paquete con vulnerabilidades conocidas".to_string()
+        } else {
+            format!("{count} paquetes con vulnerabilidades conocidas")
+        };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+        ui.painter()
+            .rect_filled(rect, 4.0, theme::WARN_BANNER_BG);
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0_f32, theme::WARN_BANNER_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(
+                Pos2::new(rect.min.x + 16.0, rect.center().y),
+                Vec2::splat(14.0),
+            ),
+            Icon::Warning,
+            theme::WARNING,
+        );
+        ui.painter().text(
+            Pos2::new(rect.min.x + 30.0, rect.center().y - 7.0),
+            Align2::LEFT_CENTER,
+            message,
+            FontId::proportional(10.8),
+            theme::WARN_BANNER_TEXT,
+        );
+        ui.painter().text(
+            Pos2::new(rect.min.x + 30.0, rect.center().y + 8.0),
+            Align2::LEFT_CENTER,
+            "Haz clic para ver los detalles y actualizar",
+            FontId::proportional(9.6),
+            theme::WARN_BANNER_TEXT.gamma_multiply(0.8),
+        );
+        if resp.clicked() {
+            output.open_vulnerabilities = true;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.add_space(4.0);
+    } else if audit_done && has_packages {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(
+                Pos2::new(rect.min.x + 12.0, rect.center().y),
+                Vec2::splat(12.0),
+            ),
+            Icon::Shield,
+            theme::SUCCESS,
+        );
+        ui.painter().text(
+            Pos2::new(rect.min.x + 24.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "Sin vulnerabilidades conocidas",
+            FontId::proportional(10.5),
+            theme::TEXT_DIM,
+        );
+        ui.add_space(2.0);
+    } else if has_packages && has_solution && !audit_done {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(
+                Pos2::new(rect.min.x + 12.0, rect.center().y),
+                Vec2::splat(12.0),
+            ),
+            Icon::Info,
+            theme::INFO,
+        );
+        ui.painter().text(
+            Pos2::new(rect.min.x + 24.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "Analizando paquetes NuGet…",
+            FontId::proportional(10.5),
+            theme::TEXT_DIM,
+        );
+        ui.add_space(2.0);
+    }
+
+    ui.separator();
+
+    // ---------------------------------------------------------------- flatten rows
+    let query = state.search.trim().to_lowercase();
+    let mut rows: Vec<VisibleRow> = Vec::new();
+    collect_rows(tree, &query, &state.expanded, 0, None, &mut rows);
+
+    // Clamp selection.
+    state.selected = state
+        .selected
+        .clone()
+        .filter(|id| rows.iter().any(|row| row.node.id == *id));
+
+    // ---------------------------------------------------------------- keyboard
+    if has_focus && !rows.is_empty() {
+        let current = state
+            .selected
+            .as_ref()
+            .and_then(|id| rows.iter().position(|row| row.node.id == *id));
+        let mut new_selection: Option<usize> = None;
+        let mut toggle: Option<usize> = None;
+        let mut activate_idx: Option<usize> = None;
+
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+            new_selection = Some(match current {
+                Some(index) => (index + 1).min(rows.len() - 1),
+                None => 0,
+            });
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+            new_selection = Some(match current {
+                Some(index) => index.saturating_sub(1),
+                None => 0,
+            });
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Home)) {
+            new_selection = Some(0);
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::End)) {
+            new_selection = Some(rows.len() - 1);
+        }
+        if let Some(index) = current {
+            let row = &rows[index];
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)) {
+                if row.has_children {
+                    if !row.expanded {
+                        toggle = Some(index);
+                    } else if index + 1 < rows.len() {
+                        new_selection = Some(index + 1);
+                    }
+                }
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)) {
+                if row.has_children && row.expanded && query.is_empty() {
+                    toggle = Some(index);
+                } else if let Some(parent) = row.parent {
+                    new_selection = Some(parent);
+                }
+            }
+            if ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+            }) {
+                activate_idx = Some(index);
+            }
+        }
+
+        if let Some(index) = new_selection {
+            state.selected = Some(rows[index].node.id.clone());
+            state.scroll_to_selected = true;
+        }
+        if let Some(index) = toggle {
+            let row = &rows[index];
+            if state.expanded.contains(&row.node.id) {
+                state.expanded.remove(&row.node.id);
+            } else {
+                state.expanded.insert(row.node.id.clone());
+            }
+        }
+        if let Some(index) = activate_idx {
+            activate_node(&rows[index].node, state, &mut output, true);
+        }
+    }
+
+    // ---------------------------------------------------------------- tree
+    let mut toggles: Vec<String> = Vec::new();
+    let mut context_actions: Vec<ContextAction> = Vec::new();
+    egui::ScrollArea::vertical()
+        .id_salt("vcs_explorer_tree")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if rows.is_empty() {
+                ui.add_space(18.0);
+                let text = if !query.is_empty() {
+                    "No se encontraron coincidencias."
+                } else if tree.is_empty() {
+                    "No hay ninguna solución abierta."
+                } else {
+                    "Sin elementos."
+                };
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(text).size(11.5).color(theme::TEXT_DIM));
+                    if tree.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Abre un proyecto o una carpeta desde Archivo.")
+                                .size(10.5)
+                                .color(theme::TEXT_FAINT),
+                        );
+                    }
+                });
+                return;
+            }
+
+            for row in rows.iter() {
+                let node = row.node;
+                let selected = state.selected.as_deref() == Some(node.id.as_str());
+                let is_active = active_path
+                    .and_then(|path| node.path.as_deref().map(|p| (path, p)))
+                    .map(|(a, b)| eq_path(a, b))
+                    .unwrap_or(false);
+                let is_startup = node.kind == NodeKind::Project
+                    && startup_project
+                        .and_then(|path| node.path.as_deref().map(|p| (path, p)))
+                        .map(|(a, b)| eq_path(a, b))
+                        .unwrap_or(false);
+
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
+                let hovered = response.hovered();
+                if selected {
+                    ui.painter().rect_filled(rect, 0.0, theme::SELECTED);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
+                        0.0,
+                        theme::ACCENT,
+                    );
+                } else if hovered {
+                    ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+                }
+                if is_active && !selected {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, theme::SELECTED.gamma_multiply(0.45));
+                }
+
+                let x = rect.min.x + 6.0 + row.depth as f32 * INDENT;
+                // Indent guides.
+                for guide in 0..row.depth {
+                    let gx = rect.min.x + 6.0 + guide as f32 * INDENT + CHEVRON_AREA / 2.0;
+                    ui.painter().line_segment(
+                        [Pos2::new(gx, rect.min.y), Pos2::new(gx, rect.max.y)],
+                        Stroke::new(1.0_f32, theme::BORDER_SOFT.gamma_multiply(0.75)),
+                    );
+                }
+
+                // Chevron.
+                let chevron_rect = Rect::from_center_size(
+                    Pos2::new(x + CHEVRON_AREA / 2.0, rect.center().y),
+                    Vec2::splat(14.0),
+                );
+                if row.has_children {
+                    let glyph = if row.expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    icons::paint(
+                        ui.painter(),
+                        chevron_rect.shrink(2.0),
+                        glyph,
+                        if selected || hovered {
+                            theme::TEXT
+                        } else {
+                            theme::TEXT_DIM
+                        },
+                    );
+                    let chevron_response = ui.interact(
+                        chevron_rect,
+                        egui::Id::new(("vcs_explorer_chevron", &node.id)),
+                        Sense::click(),
+                    );
+                    if chevron_response.clicked() {
+                        toggles.push(node.id.clone());
+                    }
+                    chevron_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+
+                // Icon.
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(x + CHEVRON_AREA + 10.0, rect.center().y),
+                    Vec2::splat(16.0),
+                );
+                let icon = file_icon_for_row(node, row.expanded);
+                icons::paint(ui.painter(), icon_rect, icon, icon.tint());
+
+                // Label.
+                let text_x = x + CHEVRON_AREA + 22.0;
+                let right_reserved = 72.0;
+                let clip = Rect::from_min_max(
+                    Pos2::new(text_x, rect.min.y),
+                    Pos2::new(rect.max.x - right_reserved, rect.max.y),
+                );
+                let text_color = if selected || is_active {
+                    theme::TEXT_BRIGHT
+                } else {
+                    theme::TEXT
+                };
+                let font = if node.kind == NodeKind::Project || node.kind == NodeKind::Solution {
+                    FontId::new(12.0, FontFamily::Name(theme::FONT_UI_SEMIBOLD.into()))
+                } else {
+                    FontId::proportional(12.0)
+                };
+                let label = node.label.clone();
+                ui.painter().with_clip_rect(clip).text(
+                    Pos2::new(text_x, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &label,
+                    font,
+                    text_color,
+                );
+
+                // Startup project play marker.
+                let mut right_x = rect.max.x - 8.0;
+                if is_startup {
+                    icons::paint(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            Pos2::new(right_x - 6.0, rect.center().y),
+                            Vec2::splat(12.0),
+                        ),
+                        Icon::Play,
+                        theme::SUCCESS,
+                    );
+                    right_x -= 20.0;
+                }
+
+                // Warning marker.
+                if node.warning.is_some() {
+                    icons::paint(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            Pos2::new(right_x - 6.0, rect.center().y),
+                            Vec2::splat(13.0),
+                        ),
+                        Icon::Warning,
+                        theme::WARNING,
+                    );
+                    right_x -= 18.0;
+                }
+                // Badge (package version or project count).
+                if let Some(badge) = &node.badge {
+                    let clip = Rect::from_min_max(
+                        Pos2::new(text_x + 40.0, rect.min.y),
+                        Pos2::new(right_x, rect.max.y),
+                    );
+                    let badge_text: String = badge.chars().take(26).collect();
+                    ui.painter().with_clip_rect(clip).text(
+                        Pos2::new(right_x, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        badge_text,
+                        FontId::proportional(10.0),
+                        theme::TEXT_FAINT,
+                    );
+                }
+
+                // Interaction.
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let mut response = response;
+                if let Some(warning) = &node.warning {
+                    response = response.on_hover_text(warning);
+                } else if let Some(path) = &node.path {
+                    if node.kind == NodeKind::File {
+                        response = response.on_hover_text(path.to_string_lossy());
+                    }
+                }
+                if response.clicked() {
+                    state.selected = Some(node.id.clone());
+                    focus_response.request_focus();
+                }
+                if response.double_clicked() {
+                    state.selected = Some(node.id.clone());
+                    focus_response.request_focus();
+                    activate_node(node, state, &mut output, false);
+                }
+                if state.scroll_to_selected && selected {
+                    response.scroll_to_me(Some(Align::Center));
+                }
+
+                response.context_menu(|ui| {
+                    ui.set_min_width(220.0);
+                    match node.kind {
+                        NodeKind::File => {
+                            if ui.button("Abrir").clicked() {
+                                context_actions.push(ContextAction::Open(node.path.clone()));
+                                ui.close_menu();
+                            }
+                            if ui.button("Abrir carpeta contenedora").clicked() {
+                                context_actions
+                                    .push(ContextAction::Reveal(node.path.clone()));
+                                ui.close_menu();
+                            }
+                            if let Some(path) = &node.path {
+                                if ui.button("Copiar ruta de acceso").clicked() {
+                                    ui.ctx().copy_text(path.to_string_lossy().to_string());
+                                    ui.close_menu();
+                                }
+                            }
+                        }
+                        NodeKind::Project => {
+                            if ui.button("Establecer como proyecto de inicio").clicked() {
+                                context_actions
+                                    .push(ContextAction::Startup(node.path.clone()));
+                                ui.close_menu();
+                            }
+                            if ui.button("Compilar").clicked() {
+                                context_actions
+                                    .push(ContextAction::Build(node.path.clone()));
+                                ui.close_menu();
+                            }
+                            if ui.button("Abrir carpeta contenedora").clicked() {
+                                context_actions
+                                    .push(ContextAction::Reveal(node.path.clone()));
+                                ui.close_menu();
+                            }
+                        }
+                        _ => {
+                            if row.has_children {
+                                if ui.button("Expandir todo").clicked() {
+                                    toggle_subtree(node, &mut state.expanded, true);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Contraer todo").clicked() {
+                                    toggle_subtree(node, &mut state.expanded, false);
+                                    ui.close_menu();
+                                }
+                            }
+                            if let Some(path) = &node.path {
+                                if node.kind == NodeKind::Folder
+                                    && ui.button("Abrir carpeta contenedora").clicked()
+                                {
+                                    context_actions
+                                        .push(ContextAction::Reveal(Some(path.clone())));
+                                    ui.close_menu();
+                                }
+                            }
+                            if node.icon == Icon::Package {
+                                if node.warning.is_some()
+                                    && ui
+                                        .button("Ver vulnerabilidades")
+                                        .clicked()
+                                {
+                                    output.open_vulnerabilities = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Administrar paquetes NuGet").clicked() {
+                                    output.open_vulnerabilities = true;
+                                    ui.close_menu();
+                                }
+                            }
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Actualizar").clicked() {
+                        output.refresh = true;
+                        ui.close_menu();
+                    }
+                });
+
+                // Row rendered.
+            }
+        });
+    state.scroll_to_selected = false;
+
+    for id in toggles {
+        if state.expanded.contains(&id) {
+            state.expanded.remove(&id);
+        } else {
+            state.expanded.insert(id);
+        }
+    }
+    for action in context_actions {
+        match action {
+            ContextAction::Open(path) => {
+                if let Some(path) = path {
+                    output.open_file = Some(path);
+                }
+            }
+            ContextAction::Reveal(path) => {
+                if let Some(path) = path {
+                    output.reveal_path = Some(path);
+                }
+            }
+            ContextAction::Startup(path) => {
+                if let Some(path) = path {
+                    output.startup_project = Some(path);
+                }
+            }
+            ContextAction::Build(path) => {
+                if let Some(path) = path {
+                    output.build_project = Some(path);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- footer
+    ui.separator();
+    ui.horizontal(|ui| {
+        if let Some(branch) = git_branch {
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(
+                    Pos2::new(ui.cursor().min.x + 8.0, ui.cursor().min.y + 9.0),
+                    Vec2::splat(12.0),
+                ),
+                Icon::Git,
+                theme::GIT_ORANGE,
+            );
+            ui.add_space(18.0);
+            ui.label(
+                RichText::new(branch)
+                    .size(10.8)
+                    .color(theme::TEXT_DIM),
+            );
+        } else {
+            ui.label(
+                RichText::new("Agregar al control de código fuente")
+                    .size(10.8)
+                    .color(theme::TEXT_DIM),
+            );
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(name) = solution_name {
+                ui.label(
+                    RichText::new(format!("Inicio: {name}"))
+                        .size(10.0)
+                        .color(theme::TEXT_FAINT),
+                );
+            }
+        });
+    });
+
+    output
+}
+
+enum ContextAction {
+    Open(Option<PathBuf>),
+    Reveal(Option<PathBuf>),
+    Startup(Option<PathBuf>),
+    Build(Option<PathBuf>),
+}
+
+fn activate_node(
+    node: &ExplorerNode,
+    state: &mut ExplorerState,
+    output: &mut ExplorerOutput,
+    from_keyboard: bool,
+) {
+    match node.kind {
+        NodeKind::File => {
+            if let Some(path) = &node.path {
+                output.open_file = Some(path.clone());
+            }
+        }
+        NodeKind::Solution | NodeKind::Project | NodeKind::Folder | NodeKind::Virtual => {
+            if node.children.is_empty() {
+                return;
+            }
+            if from_keyboard {
+                if state.expanded.contains(&node.id) {
+                    state.expanded.remove(&node.id);
+                } else {
+                    state.expanded.insert(node.id.clone());
+                }
+            } else if state.expanded.contains(&node.id) {
+                state.expanded.remove(&node.id);
+            } else {
+                state.expanded.insert(node.id.clone());
+            }
+        }
+    }
+}
+
+fn collect_rows<'a>(
+    nodes: &'a [ExplorerNode],
+    query: &str,
+    expanded: &HashSet<String>,
+    depth: usize,
+    parent: Option<usize>,
+    out: &mut Vec<VisibleRow<'a>>,
+) {
+    for node in nodes {
+        if !query.is_empty() && !subtree_matches(node, query) {
+            continue;
+        }
+        let has_children = !node.children.is_empty();
+        let is_expanded =
+            has_children && ((query.is_empty() && expanded.contains(&node.id)) || !query.is_empty());
+        let index = out.len();
+        out.push(VisibleRow {
+            node,
+            depth,
+            parent,
+            has_children,
+            expanded: is_expanded,
+        });
+        if is_expanded {
+            collect_rows(&node.children, query, expanded, depth + 1, Some(index), out);
+        }
+    }
+}
+
+fn subtree_matches(node: &ExplorerNode, query: &str) -> bool {
+    if node.label.to_lowercase().contains(query)
+        || node
+            .badge
+            .as_deref()
+            .map(|badge| badge.to_lowercase().contains(query))
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    node.children.iter().any(|child| subtree_matches(child, query))
+}
+
+fn toggle_subtree(node: &ExplorerNode, expanded: &mut HashSet<String>, value: bool) {
+    fn walk(node: &ExplorerNode, expanded: &mut HashSet<String>, value: bool) {
+        if !node.children.is_empty() {
+            if value {
+                expanded.insert(node.id.clone());
+            } else {
+                expanded.remove(&node.id);
+            }
+        }
+        for child in &node.children {
+            walk(child, expanded, value);
+        }
+    }
+    walk(node, expanded, value);
+}
+
+fn file_icon_for_row(node: &ExplorerNode, expanded: bool) -> Icon {
+    if node.kind == NodeKind::Folder && node.icon == Icon::Folder {
+        if expanded {
+            Icon::FolderOpen
+        } else {
+            Icon::Folder
+        }
+    } else {
+        node.icon
+    }
+}
+
+fn unique_vulnerable_packages(vulnerable: &[VulnerablePackage]) -> usize {
+    let mut ids: HashSet<String> = HashSet::new();
+    for package in vulnerable {
+        ids.insert(package.id.to_lowercase());
+    }
+    ids.len().max(1)
+}
+
+fn key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text.to_string()
+    }
+}
+
+fn eq_path(a: &Path, b: &Path) -> bool {
+    key(a) == key(b)
+}

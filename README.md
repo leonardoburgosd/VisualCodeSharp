@@ -1,19 +1,50 @@
 # VisualCodeSharp
 
-IDE ligero para C# escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. El objetivo es ofrecer la experiencia de Visual Studio (IntelliSense, diagnósticos, atajos, gestión de soluciones, NuGet…) en un editor mucho más ligero y multiplataforma.
+IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
-Estado actual: **Fase 1 (PoC funcional)**.
+Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 
 ## Lo que ya funciona
 
-- Ventana nativa con layout tipo IDE: menú, explorador de archivos, pestañas, editor, panel de Problemas/Salida y barra de estado.
-- Apertura de una carpeta, solución (`.sln`/`.slnx`) o proyecto (`.csproj`) y carga del workspace con `MSBuildWorkspace`.
-- Explorador de archivos con árbol de carpetas (ignora `bin`, `obj`, `.git`, etc.).
-- Editor propio: escritura, selección con ratón/teclado, copiar/cortar/pegar, deshacer/rehacer, navegación, guardado.
+### Ventana de inicio
+- Página **Introducción** de «Visual Studio Sharp» con el icono de la app, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
+- Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto.
+- Acciones laterales: **Crear proyecto**, **Abrir proyecto o solución**, **Abrir carpeta local**, **Abrir área de trabajo** y **Clonar repositorio**.
+- Banner de actualizaciones y botón **Continuar sin código** (abre el IDE vacío).
+
+### Ventana principal
+- Paleta de colores basada en el logotipo de la app, con el morado oscuro `#443479` como color principal (fondos, selección, paneles, editor y resaltado de sintaxis).
+- Icono propio de la aplicación (`crates/app/assets/icon.png`) en la ventana y la barra de tareas.
+- Barra de menús completa en español: Archivo, Editar, Ver, Git, Proyecto, Compilar, Depurar, Prueba, Analizar, Herramientas, Extensiones, Ventana y Ayuda.
+- Barra de herramientas estilo Visual Studio (navegación, guardar, deshacer/rehacer, buscar, compilar, ejecutar/detener, configuración Debug/Release, búsqueda rápida `Ctrl+Q`).
+- Pestañas de documentos, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter.
+- **Explorador de soluciones** construido directamente desde `.sln`, `.slnx` y `.csproj` (soluciones, proyectos, dependencias, propiedades y archivos), con búsqueda y banner de vulnerabilidades NuGet.
+- Panel inferior con pestañas **Lista de errores** y **Salida** (streaming de compilación, ejecución, NuGet, Git, emuladores y Roslyn).
+- Barra de estado oscura con información del proyecto/archivo y acciones de Git: **Agregar al control de código fuente**, **Seleccionar repositorio**, rama y estado sucio.
+- Atajos de flechas en todos los menús, listas, diálogos y el autocompletado.
+
+### Edición y lenguaje
+- Editor propio: escritura, selección con ratón/teclado, copiar/cortar/pegar, deshacer/rehacer, navegación, guardado y guardar todo.
 - Resaltado de sintaxis C# con tree-sitter (inmediato, local).
-- **Diagnósticos** de Roslyn (errores/avisos) con subrayado en el editor y listado clicable en el panel de Problemas.
+- **Diagnósticos** de Roslyn (errores/avisos) con subrayado en el editor y listado clicable en la Lista de errores; también se analizan los diagnósticos de compilación (`MSBuild`).
 - **Autocompletado IntelliSense** con Roslyn: se abre al escribir `.` o identificadores, o con `Ctrl+Space`; navegación con flechas, `Enter`/`Tab` para aceptar, `Esc` para cerrar.
-- Temas y colores inspirados en Visual Studio (oscuro).
+- **Buscar y reemplazar** (`Ctrl+F` / `Ctrl+H`) con opción de mayúsculas/minúsculas, **Reemplazar**, **Reemplazar todo** en un solo paso de deshacer y buscar siguiente (`F3`).
+- **Ir a definición** (`F12`) con Roslyn: salta al archivo y símbolo de la definición (también entre archivos de la solución) y avisa si el símbolo está en metadatos.
+- **Dar formato al documento** (`Ctrl+K, Ctrl+D`) con Roslyn, conservando el cursor y en un solo paso de deshacer.
+- Ir a línea (`Ctrl+G`), comentar/descomentar (`Ctrl+/`), duplicar línea (`Ctrl+D`), eliminar línea (`Ctrl+Shift+K`), seleccionar línea (`Ctrl+L`), mover líneas (`Alt+↑`/`Alt+↓`).
+- Pestañas: siguiente/anterior (`Ctrl+Tab` / `Ctrl+Shift+Tab` o `Ctrl+PageDown`/`Ctrl+PageUp`).
+
+### Compilar, ejecutar y proyectos
+- **Compilar** (`Ctrl+Shift+B`), **Recompilar**, **Limpiar** y **Prueba** desde el menú Compilar/Prueba.
+- **Ejecutar** (`F5` o `Ctrl+F5`): guarda, compila y ejecuta el proyecto de inicio encadenando trabajos en segundo plano; **Detener** (`Shift+F5`) mata el árbol de procesos.
+- **Crear proyecto** desde la ventana de inicio con plantillas `console`, `classlib`, `webapi`, `blazor`, `webapp`, `maui`, `wpf`, `winforms` y `xunit`, para `net10.0`, `net9.0` o `net8.0` (ejecuta `dotnet new`, crea la solución y agrega el proyecto automáticamente).
+- **Clonar repositorio** con `git clone` y apertura automática de la carpeta clonada.
+- Ejecución de comandos en segundo plano con salida transmitida en vivo a **Salida**, sin ventanas de consola.
+
+### NuGet, MAUI, Android y Git
+- **NuGet**: administrar paquetes, restaurar, buscar actualizaciones y **auditoría de vulnerabilidades** automática al abrir un espacio con paquetes (`dotnet list ... package --vulnerable --include-transitive --format json`). Las vulnerabilidades se muestran en un banner del Explorador de soluciones y en el diálogo de NuGet.
+- **MAUI / Android**: instalar la carga de trabajo MAUI, listar/crear/iniciar emuladores Android (AVD) y abrir el diálogo de emulador desde Herramientas.
+- **Git**: estado y rama, inicializar repositorio, preparar todo (`git add -A`), confirmar, actualizar (`pull`), insertar (`push`), clonar y diálogo de estado en el menú Git.
 
 ## Requisitos
 
@@ -39,31 +70,54 @@ Variables de entorno opcionales:
 
 ### Primeros pasos en la app
 
-1. `Archivo > Abrir carpeta...` y elige `samples\HelloWorld` (o la raíz del repositorio).
-2. Haz clic en `Program.cs` en el explorador.
+1. Al arrancar verás la ventana de inicio. Haz clic en **Abrir carpeta local** y elige `samples\HelloWorld` (o la raíz del repositorio), o usa **Crear proyecto** con la plantilla «Aplicación de consola».
+2. Haz clic en `Program.cs` en el Explorador de soluciones.
 3. Escribe `Console.Wri` dentro de `Main`: aparecerá el desplegable con `WriteLine`, etc.
-4. Prueba a quitar un `;` o escribir un identificador inexistente para ver los diagnósticos y el panel de Problemas.
-5. `Ctrl+S` guarda el archivo.
+4. Prueba a quitar un `;` o escribir un identificador inexistente para ver los diagnósticos en el editor y en la Lista de errores.
+5. Pulsa `F5` para compilar y ejecutar; la salida aparece en el panel **Salida**.
+6. `Ctrl+S` guarda el archivo. `Ctrl+Shift+E` / `Ctrl+Shift+U` alternan Lista de errores y Salida.
 
 ## Atajos de teclado
 
 | Atajo | Acción |
 |---|---|
-| `Ctrl+O` | Abrir carpeta |
-| `Ctrl+Shift+O` | Abrir solución o proyecto |
+| `Ctrl+O` | Abrir archivo |
+| `Ctrl+Shift+O` | Abrir proyecto o solución |
+| `Ctrl+Alt+O` | Abrir carpeta local |
+| `Ctrl+Shift+N` | Nuevo proyecto |
 | `Ctrl+S` / `Ctrl+Shift+S` | Guardar / Guardar todo |
-| `Ctrl+W` | Cerrar pestaña |
+| `Ctrl+Alt+S` | Guardar como |
+| `Ctrl+W` / `Ctrl+Shift+W` | Cerrar pestaña / Cerrar solución |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Siguiente / anterior pestaña |
 | `Ctrl+Z` / `Ctrl+Y` | Deshacer / Rehacer |
-| `Ctrl+Space` | Autocompletar |
+| `Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A` | Cortar / Copiar / Pegar / Seleccionar todo |
+| `Ctrl+F` / `Ctrl+H` | Buscar y reemplazar / Reemplazar |
+| `F3` | Buscar siguiente |
+| `F12` | Ir a definición |
+| `Ctrl+K, Ctrl+D` | Dar formato al documento |
+| `Ctrl+G` | Ir a línea |
+| `Ctrl+/` | Comentar o quitar comentario |
+| `Ctrl+D` / `Ctrl+Shift+K` | Duplicar línea / Eliminar línea |
+| `Alt+↑` / `Alt+↓` | Mover línea o selección |
+| `Ctrl+Space` | Autocompletar (IntelliSense) |
 | `↑` / `↓` / `Enter` / `Tab` / `Esc` | Navegar / aceptar / cerrar el autocompletado |
+| `Ctrl+Shift+B` | Compilar solución |
+| `F5` / `Ctrl+F5` | Compilar y ejecutar |
+| `Shift+F5` | Detener ejecución |
+| `Ctrl+Alt+L` | Ir al Explorador de soluciones |
+| `Ctrl+Shift+E` / `Ctrl+Shift+U` | Mostrar Lista de errores / Salida |
+| `Ctrl+Q` | Búsqueda rápida |
+| `Alt+U` | Buscar en recientes (ventana de inicio) |
+| `Alt+F4` | Salir |
 
 ## Estructura
 
 ```
 crates/
-  core/    Documento (ropey), cursor/selección, undo/redo, posiciones UTF-16
+  core/    Documento (ropey), cursor/selección, undo/redo, posiciones UTF-16, operaciones de línea
   csharp/  Cliente JSON-RPC del sidecar, tipos de protocolo, localización de dotnet/sidecar
-  app/     UI egui: app.rs, editor.rs, highlight.rs
+  app/     UI egui: app.rs, launch.rs, explorer.rs, editor.rs, highlight.rs,
+           solution.rs, runner.rs, recents.rs, icons.rs, theme.rs, main.rs
 src-dotnet/
   RoslynBridge/  Sidecar .NET: workspace MSBuild, diagnósticos, autocompletado
 samples/
@@ -71,19 +125,19 @@ samples/
 scripts/         build.ps1, run.ps1
 ```
 
-El protocolo entre Rust y el sidecar es JSON-RPC 2.0 con un mensaje JSON por línea a través de stdio. Métodos actuales: `initialize`, `workspace/open`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`, `textDocument/completion`, `shutdown`; notificaciones del sidecar: `textDocument/publishDiagnostics`, `window/logMessage`.
+El protocolo entre Rust y el sidecar es JSON-RPC 2.0 con un mensaje JSON por línea a través de stdio. Métodos actuales: `initialize`, `workspace/open`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`, `textDocument/completion`, `textDocument/definition`, `textDocument/formatting`, `shutdown`; notificaciones del sidecar: `textDocument/publishDiagnostics`, `window/logMessage`.
 
-## Limitaciones conocidas (Fase 1)
+## Limitaciones conocidas
 
-- Sin terminal integrada, NuGet UI, compilar/ejecutar, depuración, ir a definición, hover, renombrar, formato o code actions (fases siguientes).
-- Los diagnósticos provienen de `SemanticModel.GetDiagnostics` (sintaxis + semántica); no se ejecutan analizadores del proyecto.
+- Sin depuración con puntos de interrupción (DAP) todavía; `F5` compila y ejecuta el proyecto.
+- Sin terminal integrada ni multi-cursor.
+- Los diagnósticos de Roslyn provienen de `SemanticModel.GetDiagnostics` (sintaxis + semántica); los analizadores del proyecto se reflejan al compilar.
 - Los archivos `.cs` que no pertenecen a ningún proyecto cargado se editan y resaltan, pero no tienen IntelliSense.
 - El autocompletado sustituye el prefijo de palabra actual por el texto de inserción de Roslyn.
-- Un solo cursor; sin búsqueda/reemplazo todavía.
+- Las funciones de Git, emuladores Android y cargas de trabajo MAUI requieren las herramientas correspondientes instaladas (`git`, Android SDK, `dotnet workload`).
 
 ## Roadmap
 
-- **Fase 2**: hover, ir a definición, referencias, renombrar, formato, code actions, buscar/reemplazar, multi-cursor, compilar/ejecutar, terminal, NuGet.
-- **Fase 3**: paridad funcional VS (temas, atajos configurables, snippets, pruebas, Git).
+- **Fase 3**: paridad funcional VS (temas configurables, atajos configurables, snippets, pruebas integradas, historial de Git).
 - **Fase 4**: depuración DAP (`netcoredbg`).
 - **Fase 5**: empaquetado y distribución.

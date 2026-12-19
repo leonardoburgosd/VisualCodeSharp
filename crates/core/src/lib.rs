@@ -411,6 +411,262 @@ impl Document {
         self.set_cursor(len, extend);
     }
 
+    /// Current line range including its line ending (if any).
+    pub fn line_range_with_ending(&self, line: usize) -> (usize, usize) {
+        if self.rope.len_lines() == 0 {
+            return (0, 0);
+        }
+        let line = line.min(self.rope.len_lines() - 1);
+        let start = self.rope.line_to_char(line);
+        (start, start + self.rope.line(line).len_chars())
+    }
+
+    /// Line range covered by the current selection (or the cursor line).
+    fn block_line_bounds(&self) -> (usize, usize) {
+        let (start_pos, end_pos) = self.selection().unwrap_or((self.cursor, self.cursor));
+        let (mut start_line, _) = self.char_to_line_col(start_pos);
+        let (mut end_line, end_col) = self.char_to_line_col(end_pos);
+        if end_pos > start_pos && end_col == 0 && end_line > start_line {
+            end_line -= 1;
+        }
+        if start_line > end_line {
+            std::mem::swap(&mut start_line, &mut end_line);
+        }
+        (start_line, end_line)
+    }
+
+    /// Moves the current line (or every selected line) up/down, VS style (Alt+Up/Down).
+    pub fn move_lines(&mut self, up: bool) -> bool {
+        let (start_line, end_line) = self.block_line_bounds();
+        let line_count = self.rope.len_lines();
+        if up && start_line == 0 {
+            return false;
+        }
+        if !up && end_line + 1 >= line_count {
+            return false;
+        }
+
+        let (block_start, _) = self.line_char_range(start_line);
+        let (_, block_end) = self.line_char_range(end_line);
+        let block_text = self.rope.slice(block_start..block_end).to_string();
+        let eol = self.line_ending();
+        let old_cursor = self.cursor;
+        let old_anchor = self.anchor;
+
+        let delta: isize;
+        if up {
+            let previous_line = start_line - 1;
+            let (previous_start, _) = self.line_char_range(previous_line);
+            let previous_text = self.line_text(previous_line);
+            let replacement = format!("{block_text}{eol}{previous_text}");
+            self.replace_range(previous_start, block_end, &replacement);
+            delta = -((previous_text.chars().count() + eol.chars().count()) as isize);
+        } else {
+            let next_line = end_line + 1;
+            let (_, next_end) = self.line_char_range(next_line);
+            let next_text = self.line_text(next_line);
+            let replacement = format!("{next_text}{eol}{block_text}");
+            self.replace_range(block_start, next_end, &replacement);
+            delta = (next_text.chars().count() + eol.chars().count()) as isize;
+        }
+
+        self.cursor = shifted_position(old_cursor, block_start, delta);
+        self.anchor = old_anchor.map(|anchor| shifted_position(anchor, block_start, delta));
+        true
+    }
+
+    /// Duplicates the current line (or selected lines) below, VS style (Ctrl+D).
+    pub fn duplicate_lines(&mut self) -> bool {
+        let (start_line, end_line) = self.block_line_bounds();
+        let (block_start, _) = self.line_char_range(start_line);
+        let (_, block_end) = self.line_char_range(end_line);
+        let block_text = self.rope.slice(block_start..block_end).to_string();
+        let eol = self.line_ending();
+        let old_cursor = self.cursor;
+        let old_anchor = self.anchor;
+        let insert_at = block_end;
+        let replacement = format!("{eol}{block_text}");
+        // Insert right after the selected block without replacing it.
+        self.replace_range(insert_at, insert_at, &replacement);
+        let delta = (block_text.chars().count() + eol.chars().count()) as isize;
+        self.cursor = shifted_position(old_cursor, block_start, delta);
+        self.anchor = old_anchor.map(|anchor| shifted_position(anchor, block_start, delta));
+        true
+    }
+
+    /// Deletes the current line including its ending, VS style (Ctrl+Shift+K / Ctrl+L).
+    pub fn delete_current_line(&mut self) -> bool {
+        let (line, _) = self.char_to_line_col(self.cursor);
+        let (line_start, line_end) = self.line_char_range(line);
+        let (_, with_ending_end) = self.line_range_with_ending(line);
+        let (delete_start, delete_end) = if with_ending_end > line_end {
+            (line_start, with_ending_end)
+        } else if line_start > 0 {
+            // Last line without a trailing newline: also remove the previous ending
+            // so we don't leave an empty line behind.
+            let mut start = line_start;
+            if start > 0 && self.rope.char(start - 1) == '\n' {
+                start -= 1;
+                if start > 0 && self.rope.char(start - 1) == '\r' {
+                    start -= 1;
+                }
+            }
+            (start, line_end)
+        } else {
+            (line_start, line_end)
+        };
+        if delete_end <= delete_start {
+            return false;
+        }
+        self.replace_range(delete_start, delete_end, "");
+        self.cursor = delete_start.min(self.rope.len_chars());
+        self.anchor = None;
+        true
+    }
+
+    /// Selects the current line (Ctrl+L).
+    pub fn select_current_line(&mut self) {
+        let (line, _) = self.char_to_line_col(self.cursor);
+        let (start, end) = self.line_char_range(line);
+        self.anchor = Some(start);
+        self.cursor = end;
+        self.coalesce_typing = false;
+    }
+
+    /// Removes up to four leading spaces (or one tab) from the current line (Shift+Tab).
+    pub fn outdent_current_line(&mut self) -> bool {
+        let (line, _) = self.char_to_line_col(self.cursor);
+        let (start, end) = self.line_char_range(line);
+        let text = self.rope.slice(start..end).to_string();
+        let remove = if text.starts_with('\t') {
+            1
+        } else {
+            text.chars().take(4).take_while(|c| *c == ' ').count()
+        };
+        if remove == 0 {
+            return false;
+        }
+        let old_cursor = self.cursor;
+        self.replace_range(start, start + remove, "");
+        self.cursor = old_cursor.saturating_sub(remove).max(start);
+        self.anchor = None;
+        true
+    }
+
+    /// Indents (Tab) or outdents (Shift+Tab) every line touched by the selection.
+    /// The selection is preserved and adjusted, like in Visual Studio.
+    pub fn indent_lines(&mut self, outdent: bool) -> bool {
+        let (start_line, end_line) = self.block_line_bounds();
+        let old_cursor = self.cursor;
+        let old_anchor = self.anchor;
+        // (start, removed chars, inserted chars)
+        let mut edits: Vec<(usize, usize, usize)> = Vec::new();
+        for line in start_line..=end_line {
+            let (start, end) = self.line_char_range(line);
+            let text = self.rope.slice(start..end).to_string();
+            if outdent {
+                let remove = if text.starts_with('\t') {
+                    1
+                } else {
+                    text.chars().take(4).take_while(|c| *c == ' ').count()
+                };
+                if remove > 0 {
+                    edits.push((start, remove, 0));
+                }
+            } else if !text.trim().is_empty() {
+                edits.push((start, 0, 4));
+            }
+        }
+        if edits.is_empty() {
+            return false;
+        }
+
+        self.snapshot(false);
+        for (start, remove, insert) in edits.iter().rev() {
+            self.rope.remove(*start..*start + *remove);
+            if *insert > 0 {
+                self.rope.insert(*start, "    ");
+            }
+        }
+        self.finish_edit();
+
+        let adjust = |position: usize| -> usize {
+            let mut delta: isize = 0;
+            for (start, remove, insert) in &edits {
+                if position >= start + remove {
+                    delta += *insert as isize - *remove as isize;
+                } else if position > *start {
+                    return ((*start as isize) + delta).max(0) as usize;
+                }
+            }
+            (position as isize + delta).max(0) as usize
+        };
+        self.cursor = adjust(old_cursor);
+        self.anchor = old_anchor.map(adjust);
+        true
+    }
+
+    /// Toggles `//` line comments on every line touched by the selection.
+    pub fn toggle_comment_lines(&mut self) -> bool {
+        let (start_line, end_line) = self.block_line_bounds();
+        let lines: Vec<usize> = (start_line..=end_line)
+            .filter(|line| !self.line_text(*line).trim().is_empty())
+            .collect();
+        if lines.is_empty() {
+            return false;
+        }
+        let all_commented = lines.iter().all(|line| {
+            self.line_text(*line)
+                .trim_start()
+                .starts_with("//")
+        });
+
+        let old_cursor = self.cursor;
+        let old_anchor = self.anchor;
+        // (start, removed chars, inserted text)
+        let mut edits: Vec<(usize, usize, &'static str)> = Vec::new();
+        for line in &lines {
+            let (start, end) = self.line_char_range(*line);
+            let text = self.rope.slice(start..end).to_string();
+            if all_commented {
+                let trimmed = text.trim_start();
+                let indent_chars = text.chars().count() - trimmed.chars().count();
+                let remove = if trimmed.starts_with("// ") { 3 } else { 2 };
+                edits.push((start + indent_chars, remove, ""));
+            } else {
+                let indent_chars = text
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
+                edits.push((start + indent_chars, 0, "// "));
+            }
+        }
+
+        self.snapshot(false);
+        for (start, remove, insert) in edits.iter().rev() {
+            self.rope.remove(*start..*start + *remove);
+            if !insert.is_empty() {
+                self.rope.insert(*start, insert);
+            }
+        }
+        self.finish_edit();
+
+        let adjust = |position: usize| -> usize {
+            let mut delta: isize = 0;
+            for (start, remove, insert) in &edits {
+                if position >= start + remove {
+                    delta += insert.chars().count() as isize - *remove as isize;
+                } else if position > *start {
+                    return ((*start as isize) + delta).max(0) as usize;
+                }
+            }
+            (position as isize + delta).max(0) as usize
+        };
+        self.cursor = adjust(old_cursor);
+        self.anchor = old_anchor.map(adjust);
+        true
+    }
+
     /// Identifier/word characters immediately before `at` (what completion replaces).
     pub fn word_before(&self, at: usize) -> (usize, String) {
         let at = at.min(self.rope.len_chars());
@@ -431,10 +687,224 @@ impl Document {
             "\n"
         }
     }
+
+    // ------------------------------------------------------------------ search & replace
+
+    /// Finds the first non-empty `query` at or after `from`, wrapping around to the
+    /// beginning of the document. Returns the match as a char range `(start, end)`.
+    pub fn find(&self, query: &str, from: usize, case_sensitive: bool) -> Option<(usize, usize)> {
+        let needle_raw: Vec<char> = query.chars().collect();
+        if needle_raw.is_empty() {
+            return None;
+        }
+        let hay_raw: Vec<char> = self.rope.chars().collect();
+        let hay = fold_chars(&hay_raw, case_sensitive);
+        let needle = fold_chars(&needle_raw, case_sensitive);
+        if needle.len() > hay.len() {
+            return None;
+        }
+        let lps = kmp_table(&needle);
+        let len = hay.len();
+        let max_start = len - needle.len();
+        let start = from.min(len);
+        let found = find_from(&hay, &needle, &lps, start, max_start).or_else(|| {
+            if start > 0 {
+                find_from(&hay, &needle, &lps, 0, start - 1)
+            } else {
+                None
+            }
+        });
+        found.map(|idx| (idx, idx + needle.len()))
+    }
+
+    /// Whether the current selection has exactly the same text as `query`.
+    pub fn selection_matches(&self, query: &str, case_sensitive: bool) -> bool {
+        let Some((start, end)) = self.selection() else {
+            return false;
+        };
+        let selected: Vec<char> = self.rope.slice(start..end).chars().collect();
+        let needle: Vec<char> = query.chars().collect();
+        if needle.is_empty() || selected.len() != needle.len() {
+            return false;
+        }
+        selected
+            .iter()
+            .zip(needle.iter())
+            .all(|(a, b)| chars_equal(*a, *b, case_sensitive))
+    }
+
+    /// Replaces every non-overlapping occurrence of `query` with `replacement`,
+    /// left to right, in a single undo step. Returns the number of replacements.
+    pub fn replace_all(&mut self, query: &str, replacement: &str, case_sensitive: bool) -> usize {
+        let needle_raw: Vec<char> = query.chars().collect();
+        if needle_raw.is_empty() {
+            return 0;
+        }
+        let original: Vec<char> = self.rope.chars().collect();
+        let hay = fold_chars(&original, case_sensitive);
+        let needle = fold_chars(&needle_raw, case_sensitive);
+        let matches = find_all_non_overlapping(&hay, &needle);
+        if matches.is_empty() {
+            return 0;
+        }
+
+        let replacement_chars: Vec<char> = replacement.chars().collect();
+        let mut new_text = String::new();
+        let mut new_len = 0usize;
+        let mut last = 0usize;
+        // (old_start, old_end, new_start, new_end)
+        let mut segments: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(matches.len());
+        for &(start, end) in &matches {
+            new_text.extend(&original[last..start]);
+            new_len += start - last;
+            let new_start = new_len;
+            new_text.extend(&replacement_chars);
+            new_len += replacement_chars.len();
+            segments.push((start, end, new_start, new_len));
+            last = end;
+        }
+        new_text.extend(&original[last..]);
+        let new_total = new_len + (original.len() - last);
+
+        let map_position = |position: usize| -> usize {
+            let mut delta: isize = 0;
+            for &(old_start, old_end, new_start, new_end) in &segments {
+                if position < old_start {
+                    return ((position as isize) + delta).max(0) as usize;
+                }
+                if position <= old_end {
+                    if position == old_end {
+                        return new_end;
+                    }
+                    return new_start;
+                }
+                delta += new_end as isize - new_start as isize - (old_end as isize - old_start as isize);
+            }
+            (((position as isize) + delta).max(0) as usize).min(new_total)
+        };
+
+        let new_cursor = map_position(self.cursor).min(new_total);
+        let new_anchor = self.anchor.map(|anchor| map_position(anchor).min(new_total));
+
+        self.snapshot(false);
+        self.rope = Rope::from_str(&new_text);
+        self.cursor = new_cursor;
+        self.anchor = None;
+        self.coalesce_typing = false;
+        self.finish_edit();
+        self.anchor = new_anchor;
+
+        matches.len()
+    }
 }
 
 pub fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+fn shifted_position(position: usize, from: usize, delta: isize) -> usize {
+    if position >= from {
+        (position as isize + delta).max(0) as usize
+    } else {
+        position
+    }
+}
+
+fn fold_char(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+fn chars_equal(a: char, b: char, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        a == b
+    } else {
+        fold_char(a) == fold_char(b)
+    }
+}
+
+fn fold_chars(chars: &[char], case_sensitive: bool) -> Vec<char> {
+    if case_sensitive {
+        chars.to_vec()
+    } else {
+        chars.iter().map(|c| fold_char(*c)).collect()
+    }
+}
+
+/// KMP prefix table for `needle` (must be non-empty).
+fn kmp_table(needle: &[char]) -> Vec<usize> {
+    let mut lps = vec![0usize; needle.len()];
+    let mut len = 0usize;
+    let mut i = 1usize;
+    while i < needle.len() {
+        if needle[i] == needle[len] {
+            len += 1;
+            lps[i] = len;
+            i += 1;
+        } else if len > 0 {
+            len = lps[len - 1];
+        } else {
+            lps[i] = 0;
+            i += 1;
+        }
+    }
+    lps
+}
+
+/// First match whose start is in `from..=max_start` (linear in `hay.len()`).
+fn find_from(
+    hay: &[char],
+    needle: &[char],
+    lps: &[usize],
+    from: usize,
+    max_start: usize,
+) -> Option<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return None;
+    }
+    let max_start = max_start.min(hay.len() - needle.len());
+    if from > max_start {
+        return None;
+    }
+    let mut matched = 0usize;
+    for (offset, &ch) in hay[from..].iter().enumerate() {
+        while matched > 0 && ch != needle[matched] {
+            matched = lps[matched - 1];
+        }
+        if ch == needle[matched] {
+            matched += 1;
+        }
+        if matched == needle.len() {
+            let start = from + offset + 1 - needle.len();
+            if start <= max_start {
+                return Some(start);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn find_all_non_overlapping(hay: &[char], needle: &[char]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return out;
+    }
+    let lps = kmp_table(needle);
+    let mut matched = 0usize;
+    for (idx, &ch) in hay.iter().enumerate() {
+        while matched > 0 && ch != needle[matched] {
+            matched = lps[matched - 1];
+        }
+        if ch == needle[matched] {
+            matched += 1;
+        }
+        if matched == needle.len() {
+            let start = idx + 1 - needle.len();
+            out.push((start, idx + 1));
+            matched = 0;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -507,5 +977,179 @@ mod tests {
         assert_eq!(doc.text(), "ac");
         doc.delete_forward();
         assert_eq!(doc.text(), "a");
+    }
+
+    #[test]
+    fn move_lines_up_and_down() {
+        let mut doc = Document::from_text("a.cs", "alpha\nbeta\ngamma");
+        doc.set_cursor(8, false); // inside "beta"
+        assert!(doc.move_lines(true));
+        assert_eq!(doc.text(), "beta\nalpha\ngamma");
+        assert_eq!(doc.char_to_line_col(doc.cursor).0, 0);
+        assert!(doc.move_lines(false));
+        assert_eq!(doc.text(), "alpha\nbeta\ngamma");
+        assert_eq!(doc.char_to_line_col(doc.cursor).0, 1);
+        doc.set_cursor(0, false);
+        assert!(!doc.move_lines(true));
+    }
+
+    #[test]
+    fn duplicate_and_delete_lines() {
+        let mut doc = Document::from_text("a.cs", "one\ntwo");
+        doc.set_cursor(5, false); // inside "two"
+        assert!(doc.duplicate_lines());
+        assert_eq!(doc.text(), "one\ntwo\ntwo");
+        assert_eq!(doc.char_to_line_col(doc.cursor).0, 2);
+        assert!(doc.delete_current_line());
+        assert_eq!(doc.text(), "one\ntwo");
+        assert!(doc.delete_current_line());
+        assert_eq!(doc.text(), "one");
+    }
+
+    #[test]
+    fn outdent_line() {
+        let mut doc = Document::from_text("a.cs", "    hello");
+        doc.set_cursor(8, false);
+        assert!(doc.outdent_current_line());
+        assert_eq!(doc.text(), "hello");
+    }
+
+    #[test]
+    fn indent_and_outdent_selection() {
+        let mut doc = Document::from_text("a.cs", "one\ntwo\nthree");
+        doc.set_cursor(1, false);
+        doc.anchor = Some(8); // covers "one" and "two" (selection ends at start of "three")
+        assert!(doc.indent_lines(false));
+        assert_eq!(doc.text(), "    one\n    two\nthree");
+        // Selection still covers the same logical block.
+        let (start, end) = doc.selection().unwrap();
+        assert_eq!((start, end), (5, 16));
+        assert!(doc.indent_lines(true));
+        assert_eq!(doc.text(), "one\ntwo\nthree");
+    }
+
+    #[test]
+    fn toggle_comments() {
+        let mut doc = Document::from_text("a.cs", "class A\n{\n}\n");
+        doc.set_cursor(0, false);
+        doc.anchor = Some(doc.len_chars());
+        assert!(doc.toggle_comment_lines());
+        assert_eq!(doc.text(), "// class A\n// {\n// }\n");
+        assert!(doc.toggle_comment_lines());
+        assert_eq!(doc.text(), "class A\n{\n}\n");
+    }
+
+    #[test]
+    fn find_case_sensitive_and_wraps() {
+        let doc = Document::from_text("a.cs", "Hola mundo hola");
+        assert_eq!(doc.find("hola", 0, false), Some((0, 4)));
+        assert_eq!(doc.find("hola", 1, false), Some((11, 15)));
+        assert_eq!(doc.find("hola", 12, false), Some((0, 4)));
+        assert_eq!(doc.find("Hola", 0, true), Some((0, 4)));
+        assert_eq!(doc.find("hola", 0, true), Some((11, 15)));
+        assert_eq!(doc.find("HOLA", 0, true), None);
+        assert_eq!(doc.find("", 0, false), None);
+        assert_eq!(doc.find("ausente", 0, false), None);
+    }
+
+    #[test]
+    fn find_unicode_and_wrap_boundaries() {
+        let doc = Document::from_text("a.cs", "año Ñandú 😀x 😀x");
+        // Case-insensitive match across accented uppercase characters.
+        assert_eq!(doc.find("AÑO", 0, false), Some((0, 3)));
+        assert_eq!(doc.find("ñandú", 0, false), Some((4, 9)));
+        assert_eq!(doc.find("ñandú", 4, true), None);
+        let (first_start, first_end) = doc.find("😀x", 0, false).unwrap();
+        assert_eq!((first_start, first_end), (10, 12));
+        assert_eq!(doc.find("😀x", first_end, false), Some((13, 15)));
+        assert_eq!(doc.find("😀x", 15, false), Some((10, 12)));
+        // Selection at the very end of the document must not panic.
+        assert_eq!(doc.find("x", doc.len_chars(), false), Some((11, 12)));
+    }
+
+    #[test]
+    fn selection_matches_respects_case_flag() {
+        let mut doc = Document::from_text("a.cs", "Foo foo");
+        assert!(!doc.selection_matches("foo", false));
+        doc.set_cursor(0, false);
+        doc.set_cursor(3, true);
+        assert!(doc.selection_matches("foo", false));
+        assert!(doc.selection_matches("FOO", false));
+        assert!(doc.selection_matches("Foo", true));
+        assert!(!doc.selection_matches("foo", true));
+        assert!(!doc.selection_matches("", false));
+        doc.set_cursor(5, false);
+        assert!(!doc.selection_matches("foo", false));
+    }
+
+    #[test]
+    fn replace_all_is_single_undo_step() {
+        let mut doc = Document::from_text("a.cs", "foo foo\nfoo");
+        assert_eq!(doc.replace_all("foo", "bar", false), 3);
+        assert_eq!(doc.text(), "bar bar\nbar");
+        assert!(doc.dirty);
+        assert!(doc.undo());
+        assert_eq!(doc.text(), "foo foo\nfoo");
+        assert!(doc.redo());
+        assert_eq!(doc.text(), "bar bar\nbar");
+    }
+
+    #[test]
+    fn replace_all_zero_matches_does_not_dirty() {
+        let mut doc = Document::from_text("a.cs", "foo");
+        assert_eq!(doc.replace_all("zzz", "x", false), 0);
+        assert_eq!(doc.text(), "foo");
+        assert!(!doc.dirty);
+        assert!(!doc.undo());
+        assert_eq!(doc.replace_all("", "x", false), 0);
+        assert!(!doc.dirty);
+    }
+
+    #[test]
+    fn replace_all_case_and_non_overlapping() {
+        let mut doc = Document::from_text("a.cs", "Aa aa AA");
+        assert_eq!(doc.replace_all("aa", "X", false), 3);
+        assert_eq!(doc.text(), "X X X");
+
+        let mut doc = Document::from_text("a.cs", "Aa aa AA");
+        assert_eq!(doc.replace_all("aa", "Y", true), 1);
+        assert_eq!(doc.text(), "Aa Y AA");
+
+        let mut doc = Document::from_text("a.cs", "aaaa");
+        assert_eq!(doc.replace_all("aa", "b", false), 2);
+        assert_eq!(doc.text(), "bb");
+    }
+
+    #[test]
+    fn replace_all_replacement_containing_query() {
+        let mut doc = Document::from_text("a.cs", "foo foo");
+        assert_eq!(doc.replace_all("foo", "foofoo", false), 2);
+        assert_eq!(doc.text(), "foofoo foofoo");
+    }
+
+    #[test]
+    fn replace_all_maps_cursor_and_preserves_crlf() {
+        let mut doc = Document::from_text("a.cs", "one\r\ntwo\r\ntwo");
+        // Cursor inside the first "two" (index 7 = after 't').
+        doc.set_cursor(7, false);
+        assert_eq!(doc.replace_all("two", "2", false), 2);
+        assert_eq!(doc.text(), "one\r\n2\r\n2");
+        assert_eq!(doc.cursor, 5); // start of the replacement
+        assert_eq!(doc.rope.char(3), '\r');
+        assert_eq!(doc.rope.char(5), '2');
+
+        // Cursor after a match is shifted by the length delta.
+        let mut doc = Document::from_text("a.cs", "foo end");
+        doc.set_cursor(7, false);
+        assert_eq!(doc.replace_all("foo", "longer", false), 1);
+        assert_eq!(doc.text(), "longer end");
+        assert_eq!(doc.cursor, 10);
+
+        // Cursor at the end of the document is clamped.
+        let mut doc = Document::from_text("a.cs", "aaaa");
+        doc.set_cursor(4, false);
+        assert_eq!(doc.replace_all("aa", "", false), 2);
+        assert_eq!(doc.text(), "");
+        assert_eq!(doc.cursor, 0);
     }
 }

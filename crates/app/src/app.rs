@@ -1,66 +1,212 @@
-//! Main application: chrome, explorer, tabs, completion popup and sidecar lifecycle.
+//! Main application: launch window, IDE chrome, explorer, tabs, editor,
+//! completion popup, build/run/NuGet/Android/Git integration and sidecar lifecycle.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
+};
 use serde_json::{json, Value};
 
 use vcs_core::Document;
 use vcs_csharp::{
-    completion_items, workspace_info, CompletionItem, Diagnostic, Event as SidecarEvent, Sidecar,
+    completion_items, definition_result, format_result, workspace_info, CompletionItem,
+    DefinitionLocation, Diagnostic, Event as SidecarEvent, Sidecar,
 };
 
 use crate::editor::{self, CompletionAction};
+use crate::explorer::{self, ExplorerState};
 use crate::highlight::{HighlightState, Highlighter, COL_TEXT};
+use crate::icons::{self, Icon};
+use crate::launch::{
+    self, CloneRepoRequest, CreateProjectRequest, LaunchAction, LaunchState,
+};
+use crate::recents::{self, Recents};
+use crate::runner::{
+    self, BuildDiagnostic, DiagnosticSeverity, JobKind, Runner, RunnerEvent, VulnerablePackage,
+};
+use crate::solution::{self, ExplorerNode, ProjectInfo, SolutionInfo};
+use crate::theme::{self, ERROR, INFO, SUCCESS, WARNING};
 
-const CHROME_BG: Color32 = Color32::from_rgb(0x25, 0x25, 0x26);
-const MENU_BG: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x30);
-const TEXT: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
-const TEXT_DIM: Color32 = Color32::from_rgb(0x9A, 0x9A, 0x9A);
-const ACCENT: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
-const BORDER: Color32 = Color32::from_rgb(0x3F, 0x3F, 0x46);
-const WARN: Color32 = Color32::from_rgb(0xE5, 0xB7, 0x3B);
-const ERROR: Color32 = Color32::from_rgb(0xF1, 0x4E, 0x4E);
-const POPUP_BG: Color32 = Color32::from_rgb(0x25, 0x25, 0x26);
-const POPUP_HOVER: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x30);
-const POPUP_SELECTED: Color32 = Color32::from_rgb(0x04, 0x3E, 0x6B);
+// ---------------------------------------------------------------------- state types
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UiAction {
-    OpenFolder,
-    OpenSolution,
-    Save,
-    SaveAll,
-    CloseTab,
-    Quit,
-    Undo,
-    Redo,
-    ToggleProblems,
-    ToggleOutput,
-    ClearLogs,
-    RequestCompletion,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Launch,
+    Ide,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum BottomTab {
-    Problems,
+    Errors,
     Output,
 }
 
-struct FileNode {
-    name: String,
-    path: PathBuf,
-    is_dir: bool,
-    children: Vec<FileNode>,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LogSource {
+    App,
+    Roslyn,
+    Build,
+    Run,
+    Audit,
+    Git,
+    Android,
 }
 
-struct WorkspaceState {
+impl LogSource {
+    fn label(self) -> &'static str {
+        match self {
+            LogSource::App => "IDE",
+            LogSource::Roslyn => "Roslyn",
+            LogSource::Build => "Compilación",
+            LogSource::Run => "Ejecución",
+            LogSource::Audit => "NuGet",
+            LogSource::Git => "Git",
+            LogSource::Android => "Android",
+        }
+    }
+
+    fn for_job(kind: JobKind) -> Self {
+        match kind {
+            JobKind::Build
+            | JobKind::Rebuild
+            | JobKind::Clean
+            | JobKind::Test
+            | JobKind::ProjectCreate => LogSource::Build,
+            JobKind::Run => LogSource::Run,
+            JobKind::Audit
+            | JobKind::Restore
+            | JobKind::Outdated
+            | JobKind::PackageUpdate => LogSource::Audit,
+            JobKind::GitClone
+            | JobKind::GitInit
+            | JobKind::GitStatus
+            | JobKind::GitAdd
+            | JobKind::GitCommit
+            | JobKind::GitPull
+            | JobKind::GitPush => LogSource::Git,
+            JobKind::WorkloadInstall
+            | JobKind::AndroidDependencies
+            | JobKind::EmulatorCreate
+            | JobKind::EmulatorStart
+            | JobKind::AvdList => LogSource::Android,
+            JobKind::Other => LogSource::App,
+        }
+    }
+}
+
+struct LogLine {
+    source: LogSource,
+    color: Color32,
+    text: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    None,
+    NuGet,
+    Emulator,
+    Git,
+    Find,
+    GoToLine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmKind {
+    CloseTab(usize),
+    CloseSolution,
+    Exit,
+}
+
+struct Workspace {
+    open_path: PathBuf,
     root: PathBuf,
-    solution_path: Option<String>,
-    projects: Vec<String>,
-    tree: Vec<FileNode>,
+    solution: Option<SolutionInfo>,
+    tree: Vec<ExplorerNode>,
+    vulnerable: Vec<VulnerablePackage>,
+    has_packages: bool,
+    audit_done: bool,
+    audit_running: bool,
+    git_is_repo: bool,
+    git_branch: Option<String>,
+    git_dirty: bool,
+    git_status_lines: Vec<String>,
+}
+
+struct ProjectCreateChain {
+    request: CreateProjectRequest,
+    project_dir: PathBuf,
+    solution_dir: PathBuf,
+    project_file: PathBuf,
+    solution_file: Option<PathBuf>,
+    stage: u8,
+    job: Option<u64>,
+}
+
+struct CloneChain {
+    request: CloneRepoRequest,
+    job: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UiAction {
+    NewProject,
+    OpenFolder,
+    OpenSolution,
+    OpenFile,
+    CloneRepo,
+    NextTab,
+    PrevTab,
+    Save,
+    SaveAs,
+    SaveAll,
+    CloseTab,
+    CloseSolution,
+    Exit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Find,
+    Replace,
+    FindNext,
+    GoToLine,
+    GoToDefinition,
+    FormatDocument,
+    ToggleComment,
+    DuplicateLine,
+    DeleteLine,
+    FocusExplorer,
+    ToggleErrors,
+    ToggleOutput,
+    ClearOutput,
+    Build,
+    Rebuild,
+    Clean,
+    Run,
+    Test,
+    Stop,
+    OpenNuGet,
+    RestorePackages,
+    AuditPackages,
+    OutdatedPackages,
+    OpenEmulator,
+    InstallMaui,
+    OpenGit,
+    GitInit,
+    GitAdd,
+    GitCommit,
+    GitPull,
+    GitPush,
+    OpenStartWindow,
+    InstallAndroidTools,
+    RequestCompletion,
+    ShowAbout,
+    ShowShortcuts,
 }
 
 enum Pending {
@@ -68,6 +214,12 @@ enum Pending {
     OpenWorkspace { root: PathBuf },
     DidOpen { path: PathBuf },
     Completion { seq: u64, explicit: bool },
+    Definition {
+        path: PathBuf,
+        line: usize,
+        character: usize,
+    },
+    Format { path: PathBuf },
 }
 
 struct CompletionState {
@@ -80,11 +232,21 @@ struct CompletionState {
     seq: u64,
 }
 
+// ---------------------------------------------------------------------- App
+
 pub struct App {
+    view: View,
+    launch: LaunchState,
+    recents: Recents,
+    /// Application icon texture shown in the launch window header.
+    app_icon: Option<egui::TextureHandle>,
+    started: Instant,
+    initial_path: Option<PathBuf>,
+
     sidecar: Option<Sidecar>,
     sidecar_status: String,
     pending: HashMap<u64, Pending>,
-    workspace: Option<WorkspaceState>,
+    workspace: Option<Workspace>,
     workspace_loaded: bool,
     workspace_loading: bool,
     docs: Vec<Document>,
@@ -96,18 +258,77 @@ pub struct App {
     highlighter: Highlighter,
     highlight: HighlightState,
     highlight_key: Option<(String, u64)>,
-    logs: Vec<String>,
+
     status: String,
+    logs: Vec<LogLine>,
     bottom_tab: BottomTab,
     bottom_visible: bool,
-    started: Instant,
-    initial_path: Option<PathBuf>,
+    output_filter: Option<LogSource>,
+    explorer: ExplorerState,
+    scroll_to_cursor: bool,
+    dialog: Dialog,
+    dialog_focus: bool,
+    pending_confirm: Option<ConfirmKind>,
+
+    // NuGet dialog
+    nuget_tab: u8,
+    // Emulator dialog
+    emulator_name: String,
+    emulator_image: String,
+    emulator_sdk: Option<PathBuf>,
+    avds: Vec<String>,
+    avd_list_job: Option<u64>,
+    avd_buffer: String,
+    // Git dialog
+    git_commit_message: String,
+    git_status_buffer: String,
+    quick_search: String,
+    // Find / Replace / GoTo
+    find_query: String,
+    find_replace: String,
+    find_case_sensitive: bool,
+    find_message: String,
+    find_focus_replace: bool,
+    goto_query: String,
+    chord_prefix: Option<Instant>,
+
+    // Runner / jobs
+    runner: Runner,
+    config: String,
+    build_project: Option<PathBuf>,
+    startup_project: Option<PathBuf>,
+    build_then_run: bool,
+    build_diags: Vec<BuildDiagnostic>,
+    audit_job: Option<u64>,
+    audit_buffer: String,
+    refresh_after_audit: bool,
+    project_chain: Option<ProjectCreateChain>,
+    clone_chain: Option<CloneChain>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
-        configure_style(&cc.egui_ctx);
+        theme::configure(&cc.egui_ctx);
+        let recents = Recents::load();
+        let app_icon = eframe::icon_data::from_png_bytes(crate::APP_ICON_PNG)
+            .ok()
+            .map(|data| {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [data.width as usize, data.height as usize],
+                    &data.rgba,
+                );
+                cc.egui_ctx.load_texture(
+                    "vcs_app_icon",
+                    image,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
         Self {
+            view: View::Launch,
+            launch: LaunchState::default(),
+            recents,
+            app_icon,
+            started: Instant::now(),
             initial_path,
             sidecar: None,
             sidecar_status: "Roslyn: sin iniciar".into(),
@@ -124,133 +345,420 @@ impl App {
             highlighter: Highlighter::new(),
             highlight: HighlightState::default(),
             highlight_key: None,
-            logs: vec!["VisualCodeSharp 0.1.0 — Fase 1 (PoC)".into()],
-            status: "Listo. Abre una carpeta o una solución para empezar.".into(),
-            bottom_tab: BottomTab::Problems,
-            bottom_visible: false,
-            started: Instant::now(),
+            status: "Listo".into(),
+            logs: vec![LogLine {
+                source: LogSource::App,
+                color: theme::TEXT_DIM,
+                text: "Visual Studio 2026 — VisualCodeSharp".into(),
+            }],
+            bottom_tab: BottomTab::Errors,
+            bottom_visible: true,
+            output_filter: None,
+            explorer: ExplorerState::default(),
+            scroll_to_cursor: false,
+            dialog: Dialog::None,
+            dialog_focus: false,
+            pending_confirm: None,
+            nuget_tab: 0,
+            emulator_name: "Pixel_API_35".into(),
+            emulator_image: "system-images;android-35;google_apis;x86_64".into(),
+            emulator_sdk: find_android_sdk(),
+            avds: Vec::new(),
+            avd_list_job: None,
+            avd_buffer: String::new(),
+            git_commit_message: String::new(),
+            git_status_buffer: String::new(),
+            quick_search: String::new(),
+            find_query: String::new(),
+            find_replace: String::new(),
+            find_case_sensitive: false,
+            find_message: String::new(),
+            find_focus_replace: false,
+            goto_query: String::new(),
+            chord_prefix: None,
+            runner: Runner::new(cc.egui_ctx.clone()),
+            config: "Debug".into(),
+            build_project: None,
+            startup_project: None,
+            build_then_run: false,
+            build_diags: Vec::new(),
+            audit_job: None,
+            audit_buffer: String::new(),
+            refresh_after_audit: false,
+            project_chain: None,
+            clone_chain: None,
         }
     }
 
-    fn log(&mut self, message: impl Into<String>) {
-        let line = format!("[{:7.2}s] {}", self.started.elapsed().as_secs_f32(), message.into());
+    // ------------------------------------------------------------------ logging / status
+
+    fn log(&mut self, source: LogSource, color: Color32, message: impl Into<String>) {
+        let line = format!(
+            "[{:7.2}s] {}",
+            self.started.elapsed().as_secs_f32(),
+            message.into()
+        );
         eprintln!("{line}");
-        self.logs.push(line);
-        if self.logs.len() > 1000 {
-            self.logs.remove(0);
+        self.push_log(source, color, line);
+    }
+
+    fn push_log(&mut self, source: LogSource, color: Color32, text: String) {
+        self.logs.push(LogLine {
+            source,
+            color,
+            text,
+        });
+        if self.logs.len() > 4000 {
+            let excess = self.logs.len() - 4000;
+            self.logs.drain(0..excess);
         }
     }
 
-    // ------------------------------------------------------------------ actions
-
-    fn process_actions(&mut self, ctx: &egui::Context, actions: Vec<UiAction>) {
-        let mut repaint = false;
-        for action in actions {
-            repaint = true;
-            match action {
-                UiAction::OpenFolder => {
-                    if let Some(folder) = rfd::FileDialog::new()
-                        .set_title("Abrir carpeta")
-                        .pick_folder()
-                    {
-                        self.open_workspace_path(folder, ctx);
-                    }
-                }
-                UiAction::OpenSolution => {
-                    if let Some(file) = rfd::FileDialog::new()
-                        .set_title("Abrir solución o proyecto")
-                        .add_filter("Solución o proyecto C#", &["sln", "slnx", "csproj"])
-                        .pick_file()
-                    {
-                        self.open_workspace_path(file, ctx);
-                    }
-                }
-                UiAction::Save => self.save_active(),
-                UiAction::SaveAll => self.save_all(),
-                UiAction::CloseTab => {
-                    if let Some(idx) = self.active {
-                        self.close_tab(idx);
-                    }
-                }
-                UiAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                UiAction::Undo => self.history(true),
-                UiAction::Redo => self.history(false),
-                UiAction::ToggleProblems => {
-                    if self.bottom_visible && self.bottom_tab == BottomTab::Problems {
-                        self.bottom_visible = false;
-                    } else {
-                        self.bottom_tab = BottomTab::Problems;
-                        self.bottom_visible = true;
-                    }
-                }
-                UiAction::ToggleOutput => {
-                    if self.bottom_visible && self.bottom_tab == BottomTab::Output {
-                        self.bottom_visible = false;
-                    } else {
-                        self.bottom_tab = BottomTab::Output;
-                        self.bottom_visible = true;
-                    }
-                }
-                UiAction::ClearLogs => self.logs.clear(),
-                UiAction::RequestCompletion => {
-                    self.request_completion(true);
-                }
-            }
-        }
-        if repaint {
-            ctx.request_repaint();
-        }
+    fn log_process_line(&mut self, source: LogSource, color: Color32, text: &str) {
+        self.push_log(source, color, text.to_string());
     }
 
-    fn save_active(&mut self) {
-        let Some(idx) = self.active else { return };
-        let path = self.docs[idx].path.clone();
-        match self.docs[idx].save() {
-            Ok(()) => {
-                self.log(format!("Guardado: {}", path.display()));
-                self.status = format!("Guardado {}", path.display());
-            }
-            Err(err) => {
-                self.log(format!("Error al guardar {}: {err}", path.display()));
-                self.status = format!("Error al guardar {}", path.display());
-            }
-        }
+    fn set_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
     }
 
-    fn save_all(&mut self) {
-        for idx in 0..self.docs.len() {
-            if self.docs[idx].dirty {
-                let path = self.docs[idx].path.clone();
-                match self.docs[idx].save() {
-                    Ok(()) => self.log(format!("Guardado: {}", path.display())),
-                    Err(err) => self.log(format!("Error al guardar {}: {err}", path.display())),
-                }
-            }
-        }
-        self.status = "Todos los archivos guardados".into();
+    fn show_output(&mut self) {
+        self.bottom_visible = true;
+        self.bottom_tab = BottomTab::Output;
     }
 
-    fn history(&mut self, undo: bool) {
-        let Some(idx) = self.active else { return };
-        let changed = if undo {
-            self.docs[idx].undo()
-        } else {
-            self.docs[idx].redo()
+    fn show_errors(&mut self) {
+        self.bottom_visible = true;
+        self.bottom_tab = BottomTab::Errors;
+    }
+
+    // ------------------------------------------------------------------ workspace helpers
+
+    fn workspace_root(&self) -> Option<PathBuf> {
+        self.workspace.as_ref().map(|ws| ws.root.clone())
+    }
+
+    fn package_target(&self) -> Option<PathBuf> {
+        let ws = self.workspace.as_ref()?;
+        let sol = ws.solution.as_ref()?;
+        if let Some(path) = &sol.path {
+            return Some(path.clone());
+        }
+        sol.projects.first().map(|p| p.path.clone())
+    }
+
+    fn project_for_name(&self, name: &str) -> Option<PathBuf> {
+        let ws = self.workspace.as_ref()?;
+        let sol = ws.solution.as_ref()?;
+        sol.projects
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .map(|p| p.path.clone())
+    }
+
+    fn startup_project_info(&self) -> Option<ProjectInfo> {
+        let ws = self.workspace.as_ref()?;
+        let sol = ws.solution.as_ref()?;
+        if let Some(path) = &self.startup_project {
+            if let Some(project) = sol.project_by_path(path) {
+                return Some(project.clone());
+            }
+        }
+        if let Some(project) = sol.startup_project() {
+            return Some(project.clone());
+        }
+        if let Some(project) = sol.project_by_path(&ws.open_path) {
+            return Some(project.clone());
+        }
+        None
+    }
+
+    fn rebuild_tree(&mut self) {
+        let Some(ws) = self.workspace.as_mut() else {
+            return;
         };
-        if changed {
-            self.highlight_key = None;
-            self.completion = None;
-            self.completion_seq += 1;
-            self.send_document_for_active();
-            self.status = if undo {
-                "Deshacer".into()
-            } else {
-                "Rehacer".into()
-            };
+        if let Some(sol) = &ws.solution {
+            ws.tree = solution::build_solution_tree(sol);
+        } else {
+            ws.tree = solution::build_filesystem_tree(&ws.root);
+        }
+        let ids: HashSet<String> = ws
+            .vulnerable
+            .iter()
+            .map(|pkg| pkg.id.to_lowercase())
+            .collect();
+        solution::apply_vulnerabilities(&mut ws.tree, &ids);
+    }
+
+    fn refresh_solution_metadata(&mut self) {
+        let Some(ws) = self.workspace.as_mut() else {
+            return;
+        };
+        let discovered = SolutionInfo::discover(&ws.open_path);
+        if let Some(sol) = discovered {
+            ws.root = sol.root.clone();
+            ws.has_packages = sol.projects.iter().any(|p| !p.packages.is_empty());
+            ws.solution = Some(sol);
+        }
+        if let Some(sol) = &ws.solution {
+            ws.tree = solution::build_solution_tree(sol);
+        }
+        let ids: HashSet<String> = ws
+            .vulnerable
+            .iter()
+            .map(|pkg| pkg.id.to_lowercase())
+            .collect();
+        solution::apply_vulnerabilities(&mut ws.tree, &ids);
+    }
+}
+
+// ---------------------------------------------------------------------- launch/workspace lifecycle
+
+impl App {
+    fn handle_launch_action(&mut self, action: LaunchAction, ctx: &egui::Context) {
+        match action {
+            LaunchAction::OpenRecent(path) => {
+                if path.exists() {
+                    self.open_from_path(path, ctx);
+                } else {
+                    self.log(
+                        LogSource::App,
+                        ERROR,
+                        format!("La ruta reciente ya no existe: {}", path.display()),
+                    );
+                    self.view = View::Ide;
+                    self.show_output();
+                    self.set_status(format!("No se encontró {}", path.display()));
+                }
+            }
+            LaunchAction::OpenProjectSolution => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_title("Abrir solución o proyecto")
+                    .add_filter("Solución o proyecto C#", &["sln", "slnx", "csproj"])
+                    .pick_file()
+                {
+                    self.open_from_path(file, ctx);
+                }
+            }
+            LaunchAction::OpenFolder | LaunchAction::OpenWorkspace => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Abrir carpeta")
+                    .pick_folder()
+                {
+                    self.open_from_path(folder, ctx);
+                }
+            }
+            LaunchAction::CreateProject(request) => self.start_project_create(request),
+            LaunchAction::CloneRepo(request) => self.start_clone(request),
+            LaunchAction::ContinueWithoutCode => {
+                self.view = View::Ide;
+                self.set_status("Listo. Abre una carpeta o un archivo para empezar.");
+            }
+            LaunchAction::InstallMauiWorkload => {
+                self.view = View::Ide;
+                self.show_output();
+                self.spawn_maui_workload();
+            }
         }
     }
 
-    // ------------------------------------------------------------------ workspace / sidecar
+    fn open_from_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let path = solution::normalize(&path);
+        if !path.exists() {
+            self.log(
+                LogSource::App,
+                ERROR,
+                format!("No se encontró la ruta: {}", path.display()),
+            );
+            self.view = View::Ide;
+            self.show_output();
+            self.set_status(format!("No se encontró {}", path.display()));
+            return;
+        }
+        let ext = solution::extension(&path);
+        if path.is_file() && !matches!(ext.as_str(), "sln" | "slnx" | "csproj") {
+            if let Some(parent) = path.parent() {
+                self.open_workspace(parent.to_path_buf(), ctx, Some(path));
+            }
+        } else {
+            self.open_workspace(path, ctx, None);
+        }
+    }
+
+    fn open_workspace(
+        &mut self,
+        path: PathBuf,
+        ctx: &egui::Context,
+        focus_file: Option<PathBuf>,
+    ) {
+        let path = solution::normalize(&path);
+        if !path.exists() {
+            self.log(
+                LogSource::App,
+                ERROR,
+                format!("No se encontró la ruta: {}", path.display()),
+            );
+            self.set_status(format!("No se encontró {}", path.display()));
+            return;
+        }
+        let solution = SolutionInfo::discover(&path);
+        let root = if let Some(sol) = &solution {
+            sol.root.clone()
+        } else if path.is_dir() {
+            path.clone()
+        } else {
+            path.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| path.clone())
+        };
+        let tree = if let Some(sol) = &solution {
+            solution::build_solution_tree(sol)
+        } else {
+            solution::build_filesystem_tree(&root)
+        };
+        let has_packages = solution
+            .as_ref()
+            .map(|sol| sol.projects.iter().any(|p| !p.packages.is_empty()))
+            .unwrap_or(false);
+        let startup = solution
+            .as_ref()
+            .and_then(|sol| sol.startup_project())
+            .map(|p| p.path.clone());
+
+        self.close_all_docs();
+        self.diagnostics.clear();
+        self.startup_project = startup;
+        self.build_project = None;
+        self.build_then_run = false;
+        self.build_diags.clear();
+        self.audit_job = None;
+        self.audit_buffer.clear();
+        self.refresh_after_audit = false;
+        self.git_status_buffer.clear();
+        self.pending_confirm = None;
+        self.project_chain = None;
+        self.clone_chain = None;
+        self.view = View::Ide;
+
+        let workspace = Workspace {
+            open_path: path.clone(),
+            root: root.clone(),
+            solution,
+            tree,
+            vulnerable: Vec::new(),
+            has_packages,
+            audit_done: false,
+            audit_running: false,
+            git_is_repo: false,
+            git_branch: None,
+            git_dirty: false,
+            git_status_lines: Vec::new(),
+        };
+        self.workspace = Some(workspace);
+        if let Some(ws) = &self.workspace {
+            self.explorer.reset_for(&ws.tree);
+        }
+
+        self.recents.add(
+            &path,
+            recents::display_name(&path),
+            recents::kind_for_path(&path),
+        );
+        self.recents.save();
+        self.log(
+            LogSource::App,
+            theme::TEXT,
+            format!("Abriendo espacio de trabajo: {}", path.display()),
+        );
+        let solution_log = self
+            .workspace
+            .as_ref()
+            .and_then(|ws| ws.solution.as_ref())
+            .filter(|sol| !sol.projects.is_empty())
+            .map(|sol| {
+                format!(
+                    "Solución '{}' con {} proyecto(s): {}",
+                    sol.name,
+                    sol.projects.len(),
+                    sol.projects
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
+        if let Some(message) = solution_log {
+            self.log(LogSource::App, theme::TEXT_DIM, message);
+        }
+        self.set_status(format!("Abriendo {}…", recents::display_name(&path)));
+
+        self.workspace_loaded = false;
+        self.workspace_loading = true;
+        self.ensure_sidecar(ctx);
+        let sidecar_path = if path.is_file() && solution::extension(&path) == "cs" {
+            path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.clone())
+        } else {
+            path.clone()
+        };
+        let request = self.sidecar.as_mut().map(|sc| {
+            sc.request(
+                "workspace/open",
+                json!({ "path": sidecar_path.to_string_lossy() }),
+            )
+        });
+        if let Some(id) = request {
+            self.pending.insert(id, Pending::OpenWorkspace { root: root.clone() });
+            self.sidecar_status = "Roslyn: cargando solución...".into();
+        } else {
+            self.workspace_loading = false;
+        }
+
+        self.spawn_git_status(root.clone());
+        if has_packages {
+            self.spawn_audit();
+        }
+
+        if let Some(file) = focus_file {
+            self.open_file(file, ctx);
+        }
+    }
+
+    fn close_all_docs(&mut self) {
+        self.docs.clear();
+        self.active = None;
+        self.synced.clear();
+        self.completion = None;
+        self.completion_seq += 1;
+        self.highlight_key = None;
+        self.scroll_to_cursor = false;
+    }
+
+    fn close_workspace(&mut self) {
+        self.runner.stop_all();
+        self.close_all_docs();
+        self.diagnostics.clear();
+        self.workspace = None;
+        self.workspace_loaded = false;
+        self.workspace_loading = false;
+        self.startup_project = None;
+        self.build_project = None;
+        self.build_diags.clear();
+        self.build_then_run = false;
+        self.audit_job = None;
+        self.audit_buffer.clear();
+        self.explorer = ExplorerState::default();
+        self.dialog = Dialog::None;
+        self.pending_confirm = None;
+        self.view = View::Launch;
+        self.set_status("Listo");
+        self.launch.focus_search();
+    }
+
+    fn has_dirty_docs(&self) -> bool {
+        self.docs.iter().any(|doc| doc.dirty)
+    }
+
+    // ------------------------------------------------------------------ sidecar
 
     fn ensure_sidecar(&mut self, ctx: &egui::Context) {
         if self.sidecar.is_some() {
@@ -258,7 +766,11 @@ impl App {
         }
         let Some(dll) = vcs_csharp::locate_sidecar() else {
             self.sidecar_status = "Roslyn: sidecar no encontrado".into();
-            self.log("No se encontró RoslynBridge.dll. Compila src-dotnet/RoslynBridge o define VCS_SIDECAR.");
+            self.log(
+                LogSource::Roslyn,
+                WARNING,
+                "No se encontró RoslynBridge.dll. Compila src-dotnet/RoslynBridge o define VCS_SIDECAR.",
+            );
             return;
         };
         let (dotnet, root) = vcs_csharp::find_dotnet();
@@ -270,72 +782,24 @@ impl App {
                 let id = sidecar.request("initialize", json!({}));
                 self.pending.insert(id, Pending::Initialize);
                 self.sidecar_status = "Roslyn: iniciando...".into();
-                self.log(format!(
-                    "Sidecar iniciado: {} (dotnet: {})",
-                    dll.display(),
-                    dotnet.display()
-                ));
+                self.log(
+                    LogSource::Roslyn,
+                    theme::TEXT_DIM,
+                    format!(
+                        "Sidecar iniciado: {} (dotnet: {})",
+                        dll.display(),
+                        dotnet.display()
+                    ),
+                );
                 self.sidecar = Some(sidecar);
             }
             Err(err) => {
                 self.sidecar_status = "Roslyn: error de arranque".into();
-                self.log(format!("No se pudo iniciar el sidecar: {err}"));
-            }
-        }
-    }
-
-    fn open_workspace_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        let path = normalize_path(&path);
-        let root = if path.is_dir() {
-            path.clone()
-        } else {
-            path.parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| path.clone())
-        };
-        let tree = build_tree(&root, 0);
-        self.workspace = Some(WorkspaceState {
-            root: root.clone(),
-            solution_path: None,
-            projects: Vec::new(),
-            tree,
-        });
-        self.workspace_loaded = false;
-        self.workspace_loading = true;
-        self.synced.clear();
-        self.diagnostics.clear();
-        self.completion = None;
-        self.completion_seq += 1;
-        self.status = format!("Cargando {}...", path.display());
-        self.log(format!("Abriendo workspace: {}", path.display()));
-
-        self.ensure_sidecar(ctx);
-        let params = json!({ "path": path.to_string_lossy() });
-        let request = self
-            .sidecar
-            .as_mut()
-            .map(|sc| sc.request("workspace/open", params));
-        if let Some(id) = request {
-            self.pending.insert(id, Pending::OpenWorkspace { root });
-            self.sidecar_status = "Roslyn: cargando solución...".into();
-        } else {
-            self.workspace_loading = false;
-            self.status = "Roslyn no está disponible".into();
-        }
-    }
-
-    fn sync_open_documents(&mut self) {
-        let paths: Vec<PathBuf> = self.docs.iter().map(|d| d.path.clone()).collect();
-        for path in paths {
-            self.send_document(path);
-        }
-    }
-
-    fn send_document_for_active(&mut self) {
-        if let Some(idx) = self.active {
-            if let Some(doc) = self.docs.get(idx) {
-                let path = doc.path.clone();
-                self.send_document(path);
+                self.log(
+                    LogSource::Roslyn,
+                    ERROR,
+                    format!("No se pudo iniciar el sidecar: {err}"),
+                );
             }
         }
     }
@@ -344,12 +808,12 @@ impl App {
         if !self.workspace_loaded {
             return;
         }
-        let key = path_key(&path);
-        let Some(idx) = self.docs.iter().position(|d| path_key(&d.path) == key) else {
+        let key = solution::path_key(&path);
+        let Some(idx) = self.docs.iter().position(|d| solution::path_key(&d.path) == key) else {
             return;
         };
         let was_synced = self.synced.contains(&key);
-        let norm = normalize_path(&self.docs[idx].path);
+        let norm = solution::normalize(&self.docs[idx].path);
         let method = if was_synced {
             "textDocument/didChange"
         } else {
@@ -367,29 +831,59 @@ impl App {
         self.synced.insert(key);
     }
 
+    fn send_document_for_active(&mut self) {
+        if let Some(idx) = self.active {
+            if let Some(doc) = self.docs.get(idx) {
+                let path = doc.path.clone();
+                self.send_document(path);
+            }
+        }
+    }
+
+    fn sync_open_documents(&mut self) {
+        let paths: Vec<PathBuf> = self.docs.iter().map(|d| d.path.clone()).collect();
+        for path in paths {
+            self.send_document(path);
+        }
+    }
+
+    // ------------------------------------------------------------------ documents & editor
+
     fn open_file(&mut self, path: PathBuf, ctx: &egui::Context) {
-        let norm = normalize_path(&path);
-        let key = path_key(&norm);
-        if let Some(idx) = self.docs.iter().position(|d| path_key(&d.path) == key) {
+        let norm = solution::normalize(&path);
+        let key = solution::path_key(&norm);
+        if let Some(idx) = self.docs.iter().position(|d| solution::path_key(&d.path) == key) {
             self.switch_to(idx);
             ctx.request_repaint();
             return;
         }
         match Document::open(&norm) {
             Ok(doc) => {
-                self.log(format!("Abierto: {}", norm.display()));
+                self.log(
+                    LogSource::App,
+                    theme::TEXT_DIM,
+                    format!("Abierto: {}", norm.display()),
+                );
                 self.docs.push(doc);
                 let idx = self.docs.len() - 1;
                 self.active = Some(idx);
                 self.highlight_key = None;
                 self.completion = None;
                 self.completion_seq += 1;
-                self.send_document(norm);
+                self.scroll_to_cursor = true;
+                self.send_document(norm.clone());
+                if let Some(ws) = &self.workspace {
+                    self.explorer.reveal(&ws.tree, &norm);
+                }
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
             }
             Err(err) => {
-                self.log(format!("No se pudo abrir {}: {err}", norm.display()));
-                self.status = format!("Error al abrir {}", norm.display());
+                self.log(
+                    LogSource::App,
+                    ERROR,
+                    format!("No se pudo abrir {}: {err}", norm.display()),
+                );
+                self.set_status(format!("Error al abrir {}", norm.display()));
             }
         }
         ctx.request_repaint();
@@ -401,15 +895,22 @@ impl App {
             self.completion = None;
             self.completion_seq += 1;
             self.highlight_key = None;
+            self.scroll_to_cursor = true;
+            if let Some(doc) = self.docs.get(idx) {
+                let path = doc.path.clone();
+                if let Some(ws) = &self.workspace {
+                    self.explorer.reveal(&ws.tree, &path);
+                }
+            }
         }
     }
 
-    fn close_tab(&mut self, idx: usize) {
+    fn close_tab_now(&mut self, idx: usize) {
         if idx >= self.docs.len() {
             return;
         }
         let removed = self.docs.remove(idx);
-        self.synced.remove(&path_key(&removed.path));
+        self.synced.remove(&solution::path_key(&removed.path));
         self.completion = None;
         self.completion_seq += 1;
         self.highlight_key = None;
@@ -424,6 +925,476 @@ impl App {
             Some(a) if a > idx => Some(a - 1),
             other => other,
         };
+        if self.docs.is_empty() {
+            self.set_status("Listo");
+        }
+    }
+
+    fn request_close_tab(&mut self, idx: usize) {
+        if idx >= self.docs.len() {
+            return;
+        }
+        if self.docs[idx].dirty {
+            self.pending_confirm = Some(ConfirmKind::CloseTab(idx));
+        } else {
+            self.close_tab_now(idx);
+        }
+    }
+
+    fn save_active(&mut self) {
+        let Some(idx) = self.active else {
+            return;
+        };
+        let path = self.docs[idx].path.clone();
+        match self.docs[idx].save() {
+            Ok(()) => {
+                let message = format!("Guardado: {}", path.display());
+                self.log(LogSource::App, theme::TEXT_DIM, message);
+                self.set_status(format!("Guardado {}", path.display()));
+                if let Some(root) = self.workspace_root() {
+                    self.spawn_git_status(root);
+                }
+            }
+            Err(err) => {
+                let message = format!("Error al guardar {}: {err}", path.display());
+                self.log(LogSource::App, ERROR, message);
+                self.set_status(format!("Error al guardar {}", path.display()));
+            }
+        }
+    }
+
+    fn save_all(&mut self) {
+        for idx in 0..self.docs.len() {
+            if self.docs[idx].dirty {
+                let path = self.docs[idx].path.clone();
+                match self.docs[idx].save() {
+                    Ok(()) => {
+                        let message = format!("Guardado: {}", path.display());
+                        self.log(LogSource::App, theme::TEXT_DIM, message);
+                    }
+                    Err(err) => {
+                        let message = format!("Error al guardar {}: {err}", path.display());
+                        self.log(LogSource::App, ERROR, message);
+                    }
+                }
+            }
+        }
+        self.set_status("Todos los archivos guardados");
+        if let Some(root) = self.workspace_root() {
+            self.spawn_git_status(root);
+        }
+    }
+
+    fn save_as(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.active else {
+            return;
+        };
+        let current = self.docs[idx].path.clone();
+        let file_name = current
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Archivo.cs".into());
+        let Some(target) = rfd::FileDialog::new()
+            .set_title("Guardar como")
+            .set_file_name(&file_name)
+            .save_file()
+        else {
+            return;
+        };
+        let target = solution::normalize(&target);
+        let text = self.docs[idx].text();
+        match std::fs::write(&target, &text) {
+            Ok(()) => {
+                let old_key = solution::path_key(&current);
+                self.synced.remove(&old_key);
+                self.docs[idx] = Document::from_text(&target, &text);
+                self.highlight_key = None;
+                self.completion = None;
+                self.completion_seq += 1;
+                self.log(
+                    LogSource::App,
+                    theme::TEXT,
+                    format!("Guardado como: {}", target.display()),
+                );
+                self.set_status(format!("Guardado como {}", target.display()));
+                self.send_document(target.clone());
+                if let Some(ws) = &self.workspace {
+                    self.explorer.reveal(&ws.tree, &target);
+                }
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+            }
+            Err(err) => {
+                self.log(
+                    LogSource::App,
+                    ERROR,
+                    format!("Error al guardar como {}: {err}", target.display()),
+                );
+            }
+        }
+    }
+
+    fn history(&mut self, undo: bool) {
+        let Some(idx) = self.active else {
+            return;
+        };
+        let changed = if undo {
+            self.docs[idx].undo()
+        } else {
+            self.docs[idx].redo()
+        };
+        if changed {
+            self.highlight_key = None;
+            self.completion = None;
+            self.completion_seq += 1;
+            self.send_document_for_active();
+            self.set_status(if undo { "Deshacer" } else { "Rehacer" });
+        }
+    }
+
+    fn edit_copy(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.active else { return };
+        if let Some(text) = self.docs[idx].selected_text() {
+            if !text.is_empty() {
+                ctx.copy_text(text);
+                self.set_status("Copiado al portapapeles");
+            }
+        }
+    }
+
+    fn edit_cut(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.active else { return };
+        let Some((start, end)) = self.docs[idx].selection() else {
+            return;
+        };
+        if let Some(text) = self.docs[idx].selected_text() {
+            if !text.is_empty() {
+                ctx.copy_text(text);
+            }
+        }
+        self.docs[idx].replace_range(start, end, "");
+        self.send_document_for_active();
+        self.highlight_key = None;
+        self.completion = None;
+        self.completion_seq += 1;
+    }
+
+    fn edit_paste(&mut self, ctx: &egui::Context) {
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
+    fn edit_select_all(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.active else { return };
+        self.docs[idx].select_all();
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+    }
+
+    fn edit_toggle_comment(&mut self) {
+        let Some(idx) = self.active else { return };
+        if self.docs[idx].toggle_comment_lines() {
+            self.highlight_key = None;
+            self.send_document_for_active();
+        }
+    }
+
+    fn edit_duplicate_line(&mut self) {
+        let Some(idx) = self.active else { return };
+        if self.docs[idx].duplicate_lines() {
+            self.highlight_key = None;
+            self.send_document_for_active();
+        }
+    }
+
+    fn edit_delete_line(&mut self) {
+        let Some(idx) = self.active else { return };
+        if self.docs[idx].delete_current_line() {
+            self.highlight_key = None;
+            self.send_document_for_active();
+        }
+    }
+
+    // ------------------------------------------------------------------ find / goto
+
+    fn open_dialog(&mut self, dialog: Dialog) {
+        self.dialog = dialog;
+        self.dialog_focus = true;
+        self.chord_prefix = None;
+        self.invalidate_completion();
+    }
+
+    fn open_find_dialog(&mut self, focus_replace: bool) {
+        self.find_focus_replace = focus_replace;
+        self.find_message.clear();
+        self.open_dialog(Dialog::Find);
+    }
+
+    fn open_emulator_dialog(&mut self) {
+        self.emulator_sdk = find_android_sdk();
+        self.open_dialog(Dialog::Emulator);
+        self.spawn_avd_list();
+    }
+
+    fn find_next(&mut self) {
+        let query = self.find_query.clone();
+        if query.is_empty() {
+            self.open_find_dialog(false);
+            return;
+        }
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            self.set_status("No hay ningún documento activo");
+            return;
+        };
+        let cursor = self.docs[idx].cursor;
+        let selection = self.docs[idx].selection();
+        let from = selection.map(|(_, end)| end).unwrap_or(cursor);
+        let found = self.docs[idx].find(&query, from, self.find_case_sensitive);
+        if let Some((start, end)) = found {
+            self.docs[idx].set_cursor(start, false);
+            self.docs[idx].set_cursor(end, true);
+            self.scroll_to_cursor = true;
+            let (line, col) = self.docs[idx].char_to_line_col(start);
+            self.set_status(format!("Coincidencia en L{}, C{}", line + 1, col + 1));
+            self.completion = None;
+            self.completion_seq += 1;
+        } else {
+            self.set_status(format!("No se encontró «{query}»"));
+        }
+    }
+
+    /// Shared bookkeeping after a programmatic edit (replace / format):
+    /// invalidate cached highlighting and completion, sync with Roslyn and
+    /// request a repaint.
+    fn after_document_edit(&mut self, ctx: &egui::Context) {
+        self.highlight_key = None;
+        self.invalidate_completion();
+        self.send_document_for_active();
+        self.scroll_to_cursor = true;
+        ctx.request_repaint();
+    }
+
+    fn replace_next(&mut self, ctx: &egui::Context) {
+        let query = self.find_query.clone();
+        if query.is_empty() {
+            self.find_message = "Escribe el texto que quieres buscar".into();
+            self.set_status(self.find_message.clone());
+            return;
+        }
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            self.find_message = "No hay ningún documento activo".into();
+            self.set_status(self.find_message.clone());
+            return;
+        };
+        let replacement = self.find_replace.clone();
+        let case_sensitive = self.find_case_sensitive;
+
+        if self.docs[idx].selection_matches(&query, case_sensitive) {
+            let Some((start, end)) = self.docs[idx].selection() else {
+                return;
+            };
+            self.docs[idx].replace_range(start, end, &replacement);
+            let after = start + replacement.chars().count();
+            self.after_document_edit(ctx);
+            if let Some((next_start, next_end)) = self.docs[idx].find(&query, after, case_sensitive)
+            {
+                self.docs[idx].set_cursor(next_start, false);
+                self.docs[idx].set_cursor(next_end, true);
+                let (line, col) = self.docs[idx].char_to_line_col(next_start);
+                self.find_message = format!(
+                    "Reemplazado. Siguiente coincidencia en L{}, C{}",
+                    line + 1,
+                    col + 1
+                );
+                self.set_status(format!("Coincidencia en L{}, C{}", line + 1, col + 1));
+            } else {
+                self.find_message = "Reemplazado. No hay más coincidencias".into();
+                self.set_status("Reemplazo realizado");
+            }
+            return;
+        }
+
+        let from = {
+            let doc = &self.docs[idx];
+            doc.selection().map(|(_, end)| end).unwrap_or(doc.cursor)
+        };
+        if let Some((start, end)) = self.docs[idx].find(&query, from, case_sensitive) {
+            self.docs[idx].set_cursor(start, false);
+            self.docs[idx].set_cursor(end, true);
+            self.scroll_to_cursor = true;
+            self.invalidate_completion();
+            let (line, col) = self.docs[idx].char_to_line_col(start);
+            self.find_message = format!(
+                "Coincidencia en L{}, C{}. Pulsa Reemplazar para sustituirla.",
+                line + 1,
+                col + 1
+            );
+            self.set_status(format!("Coincidencia en L{}, C{}", line + 1, col + 1));
+        } else {
+            self.find_message = format!("No se encontró «{query}»");
+            self.set_status(self.find_message.clone());
+        }
+    }
+
+    fn replace_all(&mut self, ctx: &egui::Context) {
+        let query = self.find_query.clone();
+        if query.is_empty() {
+            self.find_message = "Escribe el texto que quieres buscar".into();
+            self.set_status(self.find_message.clone());
+            return;
+        }
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            self.find_message = "No hay ningún documento activo".into();
+            self.set_status(self.find_message.clone());
+            return;
+        };
+        let replacement = self.find_replace.clone();
+        let count = self
+            .docs[idx]
+            .replace_all(&query, &replacement, self.find_case_sensitive);
+        if count == 0 {
+            self.find_message = format!("No se encontró «{query}»");
+            self.set_status(self.find_message.clone());
+            return;
+        }
+        self.after_document_edit(ctx);
+        self.find_message = format!("{count} reemplazo(s) realizados");
+        self.set_status(self.find_message.clone());
+    }
+
+    fn go_to_definition(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            self.set_status("No hay ningún documento activo");
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.set_status("Roslyn aún no está listo para ir a la definición");
+            return;
+        }
+        let key = solution::path_key(&self.docs[idx].path);
+        if !self.synced.contains(&key) {
+            self.set_status("El documento no está sincronizado con Roslyn");
+            return;
+        }
+        let (line, character) = {
+            let doc = &self.docs[idx];
+            doc.char_to_roslyn_pos(doc.cursor)
+        };
+        let norm = solution::normalize(&self.docs[idx].path);
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/definition",
+            json!({
+                "path": norm.to_string_lossy(),
+                "line": line,
+                "character": character,
+            }),
+        );
+        self.pending.insert(
+            id,
+            Pending::Definition {
+                path: norm,
+                line,
+                character,
+            },
+        );
+        self.set_status("Buscando definición…");
+    }
+
+    fn goto_location(&mut self, location: &DefinitionLocation, ctx: &egui::Context) {
+        if location.path.is_empty() {
+            self.set_status("La definición no tiene una ubicación válida");
+            return;
+        }
+        let norm = solution::normalize(Path::new(&location.path));
+        let key = solution::path_key(&norm);
+        self.open_file(norm, ctx);
+        let Some(idx) = self
+            .docs
+            .iter()
+            .position(|doc| solution::path_key(&doc.path) == key)
+        else {
+            return;
+        };
+        self.switch_to(idx);
+        let (line, col, name) = {
+            let doc = &mut self.docs[idx];
+            let start = doc.roslyn_pos_to_char(location.line, location.col);
+            let end = if location.end_line == location.line {
+                doc.roslyn_pos_to_char(location.end_line, location.end_col)
+                    .max(start)
+            } else {
+                start
+            };
+            doc.set_cursor(start, false);
+            if end > start {
+                doc.set_cursor(end, true);
+            }
+            let (line, col) = doc.char_to_line_col(start);
+            let name = doc
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| doc.path.display().to_string());
+            (line, col, name)
+        };
+        self.scroll_to_cursor = true;
+        self.highlight_key = None;
+        self.invalidate_completion();
+        self.set_status(format!("Definición: {name} (L{}, C{})", line + 1, col + 1));
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+        ctx.request_repaint();
+    }
+
+    fn format_document(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            self.set_status("No hay ningún documento activo");
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.set_status("Roslyn aún no está listo para dar formato");
+            return;
+        }
+        let key = solution::path_key(&self.docs[idx].path);
+        if !self.synced.contains(&key) {
+            self.set_status("El documento no está sincronizado con Roslyn");
+            return;
+        }
+        let norm = solution::normalize(&self.docs[idx].path);
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/formatting",
+            json!({ "path": norm.to_string_lossy() }),
+        );
+        self.pending.insert(id, Pending::Format { path: norm });
+        self.set_status("Aplicando formato al documento…");
+    }
+
+    fn goto_line(&mut self, ctx: &egui::Context) {
+        let Ok(number) = self.goto_query.trim().parse::<usize>() else {
+            self.set_status("Escribe un número de línea válido");
+            return;
+        };
+        let Some(idx) = self.active else {
+            self.set_status("No hay ningún documento activo");
+            return;
+        };
+        let lines = self.docs[idx].line_count();
+        if lines == 0 {
+            return;
+        }
+        let line = number.clamp(1, lines) - 1;
+        let offset = self.docs[idx].line_col_to_char(line, 0);
+        self.docs[idx].set_cursor(offset, false);
+        self.scroll_to_cursor = true;
+        self.highlight_key = None;
+        self.completion = None;
+        self.completion_seq += 1;
+        self.set_status(format!("Línea {}", line + 1));
+        self.dialog = Dialog::None;
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
     }
 
     // ------------------------------------------------------------------ completion
@@ -431,9 +1402,12 @@ impl App {
     fn request_completion(&mut self, explicit: bool) {
         let Some(idx) = self.active else { return };
         if !self.workspace_loaded {
+            if explicit {
+                self.set_status("Roslyn aún no está listo");
+            }
             return;
         }
-        let key = path_key(&self.docs[idx].path);
+        let key = solution::path_key(&self.docs[idx].path);
         if !self.synced.contains(&key) {
             return;
         }
@@ -444,7 +1418,7 @@ impl App {
         let seq = self.completion_seq;
         let doc = &self.docs[idx];
         let (line, character) = doc.char_to_roslyn_pos(doc.cursor);
-        let norm = normalize_path(&doc.path);
+        let norm = solution::normalize(&doc.path);
         let id = sidecar.request(
             "textDocument/completion",
             json!({
@@ -455,10 +1429,7 @@ impl App {
         );
         self.pending.insert(
             id,
-            Pending::Completion {
-                seq,
-                explicit,
-            },
+            Pending::Completion { seq, explicit },
         );
         if let Some(comp) = self.completion.as_mut() {
             comp.selected = 0;
@@ -492,6 +1463,7 @@ impl App {
         let cursor = doc.cursor;
         let (start, _) = doc.word_before(cursor);
         doc.replace_range(start, cursor, &insert_text);
+        self.highlight_key = None;
         self.send_document_for_active();
     }
 
@@ -499,10 +1471,995 @@ impl App {
         self.completion = None;
         self.completion_seq += 1;
     }
+}
 
-    // ------------------------------------------------------------------ events
+// ---------------------------------------------------------------------- actions & process jobs
 
-    fn handle_event(&mut self, event: SidecarEvent) {
+impl App {
+    fn process_action(&mut self, action: UiAction, ctx: &egui::Context) {
+        match action {
+            UiAction::NewProject => {
+                self.view = View::Launch;
+                self.launch.open_create_dialog();
+            }
+            UiAction::OpenFolder => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Abrir carpeta")
+                    .pick_folder()
+                {
+                    self.open_from_path(folder, ctx);
+                }
+            }
+            UiAction::OpenSolution => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_title("Abrir solución o proyecto")
+                    .add_filter("Solución o proyecto C#", &["sln", "slnx", "csproj"])
+                    .pick_file()
+                {
+                    self.open_from_path(file, ctx);
+                }
+            }
+            UiAction::OpenFile => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_title("Abrir archivo")
+                    .add_filter(
+                        "Archivos de código",
+                        &["cs", "razor", "cshtml", "xaml", "json", "xml", "csproj", "sln", "slnx", "txt", "md"],
+                    )
+                    .pick_file()
+                {
+                    let file = solution::normalize(&file);
+                    let in_workspace = self
+                        .workspace
+                        .as_ref()
+                        .map(|ws| solution::path_key(&file).starts_with(&solution::path_key(&ws.root)))
+                        .unwrap_or(false);
+                    if in_workspace {
+                        self.open_file(file, ctx);
+                    } else {
+                        self.open_from_path(file, ctx);
+                    }
+                }
+            }
+            UiAction::CloneRepo => {
+                self.view = View::Launch;
+                self.launch.open_clone_dialog();
+            }
+            UiAction::NextTab => {
+                if !self.docs.is_empty() {
+                    let next = match self.active {
+                        Some(i) => (i + 1) % self.docs.len(),
+                        None => 0,
+                    };
+                    self.switch_to(next);
+                }
+            }
+            UiAction::PrevTab => {
+                if !self.docs.is_empty() {
+                    let prev = match self.active {
+                        Some(i) => (i + self.docs.len() - 1) % self.docs.len(),
+                        None => self.docs.len() - 1,
+                    };
+                    self.switch_to(prev);
+                }
+            }
+            UiAction::Save => self.save_active(),
+            UiAction::SaveAs => self.save_as(ctx),
+            UiAction::SaveAll => self.save_all(),
+            UiAction::CloseTab => {
+                if let Some(idx) = self.active {
+                    self.request_close_tab(idx);
+                }
+            }
+            UiAction::CloseSolution => {
+                if self.has_dirty_docs() {
+                    self.pending_confirm = Some(ConfirmKind::CloseSolution);
+                } else {
+                    self.close_workspace();
+                }
+            }
+            UiAction::Exit => {
+                if self.has_dirty_docs() {
+                    self.pending_confirm = Some(ConfirmKind::Exit);
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            UiAction::Undo => self.history(true),
+            UiAction::Redo => self.history(false),
+            UiAction::Cut => self.edit_cut(ctx),
+            UiAction::Copy => self.edit_copy(ctx),
+            UiAction::Paste => self.edit_paste(ctx),
+            UiAction::SelectAll => self.edit_select_all(ctx),
+            UiAction::Find => self.open_find_dialog(false),
+            UiAction::Replace => self.open_find_dialog(true),
+            UiAction::FindNext => self.find_next(),
+            UiAction::GoToDefinition => self.go_to_definition(),
+            UiAction::FormatDocument => self.format_document(),
+            UiAction::GoToLine => {
+                self.goto_query.clear();
+                self.open_dialog(Dialog::GoToLine);
+            }
+            UiAction::ToggleComment => self.edit_toggle_comment(),
+            UiAction::DuplicateLine => self.edit_duplicate_line(),
+            UiAction::DeleteLine => self.edit_delete_line(),
+            UiAction::FocusExplorer => {
+                if self.workspace.is_some() {
+                    self.explorer.focus();
+                }
+            }
+            UiAction::ToggleErrors => {
+                if self.bottom_visible && self.bottom_tab == BottomTab::Errors {
+                    self.bottom_visible = false;
+                } else {
+                    self.show_errors();
+                }
+            }
+            UiAction::ToggleOutput => {
+                if self.bottom_visible && self.bottom_tab == BottomTab::Output {
+                    self.bottom_visible = false;
+                } else {
+                    self.show_output();
+                }
+            }
+            UiAction::ClearOutput => self.logs.clear(),
+            UiAction::Build => self.start_build(JobKind::Build, None, false),
+            UiAction::Rebuild => self.start_build(JobKind::Rebuild, None, false),
+            UiAction::Clean => self.start_build(JobKind::Clean, None, false),
+            UiAction::Run => self.run_project(),
+            UiAction::Test => self.start_build(JobKind::Test, None, false),
+            UiAction::Stop => self.stop_run(),
+            UiAction::OpenNuGet => {
+                self.nuget_tab = 0;
+                self.open_dialog(Dialog::NuGet);
+            }
+            UiAction::RestorePackages => self.spawn_restore(),
+            UiAction::AuditPackages => self.spawn_audit(),
+            UiAction::OutdatedPackages => self.spawn_outdated(),
+            UiAction::OpenEmulator => self.open_emulator_dialog(),
+            UiAction::InstallMaui => self.spawn_maui_workload(),
+            UiAction::OpenGit => self.open_dialog(Dialog::Git),
+            UiAction::GitInit => {
+                self.spawn_git_operation(JobKind::GitInit, "Inicializar repositorio Git", vec!["init".into()]);
+            }
+            UiAction::GitAdd => {
+                self.spawn_git_operation(JobKind::GitAdd, "Preparar cambios (git add)", vec!["add".into(), "-A".into()]);
+            }
+            UiAction::GitCommit => {
+                let message = self.git_commit_message.trim().to_string();
+                if message.is_empty() {
+                    self.open_dialog(Dialog::Git);
+                    self.set_status("Escribe un mensaje de confirmación para el commit");
+                } else {
+                    self.spawn_git_operation(
+                        JobKind::GitCommit,
+                        "Confirmar cambios (git commit)",
+                        vec!["commit".into(), "-m".into(), message],
+                    );
+                }
+            }
+            UiAction::GitPull => {
+                self.spawn_git_operation(JobKind::GitPull, "Actualizar desde el remoto (git pull)", vec!["pull".into()]);
+            }
+            UiAction::GitPush => {
+                self.spawn_git_operation(JobKind::GitPush, "Insertar cambios (git push)", vec!["push".into()]);
+            }
+            UiAction::OpenStartWindow => {
+                self.view = View::Launch;
+                self.launch.focus_search();
+            }
+            UiAction::InstallAndroidTools => self.spawn_install_android_tools(),
+            UiAction::RequestCompletion => self.request_completion(true),
+            UiAction::ShowAbout => {
+                self.log(
+                    LogSource::App,
+                    theme::TEXT,
+                    "Visual Studio 2026 — VisualCodeSharp · IDE ligero para C# y .NET (Rust + egui + Roslyn)",
+                );
+                self.show_output();
+                self.set_status("Visual Studio 2026 — VisualCodeSharp");
+            }
+            UiAction::ShowShortcuts => {
+                self.log(
+                    LogSource::App,
+                    theme::TEXT_DIM,
+                    "Atajos: Ctrl+O abrir archivo · Ctrl+Shift+O abrir solución · Ctrl+Alt+O abrir carpeta · Ctrl+S guardar · Ctrl+Shift+S guardar todo · Ctrl+Z/Ctrl+Y deshacer/rehacer · Ctrl+F buscar · Ctrl+H reemplazar · F3 buscar siguiente · F12 ir a definición · Ctrl+K, Ctrl+D dar formato al documento · Ctrl+G ir a línea · Ctrl+Space IntelliSense · Ctrl+Shift+B compilar · F5 ejecutar · Shift+F5 detener · Ctrl+Alt+L explorador · Ctrl+Tab siguiente documento",
+                );
+                self.show_output();
+                self.set_status("Atajos de teclado mostrados en Salida");
+            }
+        }
+    }
+
+    /// Executes a selected save confirmation and performs the deferred action.
+    fn apply_confirm(&mut self, kind: ConfirmKind, save: bool, ctx: &egui::Context) {
+        if save {
+            match kind {
+                ConfirmKind::CloseTab(idx) => {
+                    if let Some(doc) = self.docs.get_mut(idx) {
+                        if let Err(err) = doc.save() {
+                            self.log(LogSource::App, ERROR, format!("Error al guardar: {err}"));
+                            return;
+                        }
+                    }
+                }
+                _ => self.save_all(),
+            }
+        }
+        match kind {
+            ConfirmKind::CloseTab(idx) => self.close_tab_now(idx),
+            ConfirmKind::CloseSolution => self.close_workspace(),
+            ConfirmKind::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    // ------------------------------------------------------------------ spawning
+
+    fn spawn_job(
+        &mut self,
+        kind: JobKind,
+        label: impl Into<String>,
+        program: &Path,
+        args: Vec<String>,
+        cwd: Option<&Path>,
+        stdin: Option<&str>,
+    ) -> Option<u64> {
+        let label = label.into();
+        let source = LogSource::for_job(kind);
+        let background = matches!(kind, JobKind::GitStatus | JobKind::AvdList);
+        if !background {
+            let command = if args.is_empty() {
+                program.display().to_string()
+            } else {
+                format!("{} {}", program.display(), args.join(" "))
+            };
+            self.log(source, theme::ACCENT_BLUE, format!("> {command}"));
+        }
+        match self
+            .runner
+            .spawn(kind, label.clone(), program, &args, cwd, stdin, &[])
+        {
+            Ok(id) => {
+                if !background {
+                    self.set_status(format!("{label}…"));
+                }
+                Some(id)
+            }
+            Err(err) => {
+                self.log(
+                    source,
+                    ERROR,
+                    format!("No se pudo iniciar «{label}»: {err}"),
+                );
+                if !background {
+                    self.set_status(format!("No se pudo iniciar {label}: {err}"));
+                }
+                None
+            }
+        }
+    }
+
+    fn spawn_dotnet(
+        &mut self,
+        kind: JobKind,
+        label: impl Into<String>,
+        args: Vec<String>,
+        cwd: Option<PathBuf>,
+        stdin: Option<&str>,
+    ) -> Option<u64> {
+        let (dotnet, _) = vcs_csharp::find_dotnet();
+        self.spawn_job(kind, label, &dotnet, args, cwd.as_deref(), stdin)
+    }
+
+    fn build_target(&self) -> Option<PathBuf> {
+        let ws = self.workspace.as_ref()?;
+        let sol = ws.solution.as_ref()?;
+        if let Some(path) = &sol.path {
+            return Some(path.clone());
+        }
+        if sol.projects.len() == 1 {
+            return Some(sol.projects[0].path.clone());
+        }
+        sol.projects.first().map(|p| p.path.clone())
+    }
+
+    fn start_build(&mut self, kind: JobKind, target_override: Option<PathBuf>, then_run: bool) {
+        if self.workspace.is_none() {
+            self.set_status("Abre una solución o carpeta para compilar");
+            return;
+        }
+        let target = target_override.or_else(|| self.build_target());
+        let Some(target) = target else {
+            self.log(
+                LogSource::Build,
+                WARNING,
+                "No hay ningún proyecto C# en el espacio de trabajo",
+            );
+            self.set_status("No hay proyectos para compilar");
+            return;
+        };
+        let args = match kind {
+            JobKind::Rebuild => vec![
+                "build".to_string(),
+                "--no-incremental".to_string(),
+                target.to_string_lossy().to_string(),
+                "-c".to_string(),
+                self.config.clone(),
+                "--nologo".to_string(),
+            ],
+            JobKind::Clean => vec![
+                "clean".to_string(),
+                target.to_string_lossy().to_string(),
+                "-c".to_string(),
+                self.config.clone(),
+                "--nologo".to_string(),
+            ],
+            JobKind::Test => vec![
+                "test".to_string(),
+                target.to_string_lossy().to_string(),
+                "-c".to_string(),
+                self.config.clone(),
+                "--nologo".to_string(),
+            ],
+            _ => vec![
+                "build".to_string(),
+                target.to_string_lossy().to_string(),
+                "-c".to_string(),
+                self.config.clone(),
+                "--nologo".to_string(),
+            ],
+        };
+        if matches!(kind, JobKind::Build | JobKind::Rebuild) {
+            self.build_diags.clear();
+        }
+        self.build_then_run = then_run && kind == JobKind::Build;
+        self.build_project = match kind {
+            JobKind::Build => target_override_for_state(&self.build_project, &target),
+            _ => None,
+        };
+        self.show_output();
+        let cwd = self.workspace_root();
+        let label = kind.label().to_string();
+        if self
+            .spawn_dotnet(kind, label, args, cwd, None)
+            .is_none()
+        {
+            self.build_then_run = false;
+        }
+    }
+
+    fn spawn_run_job(&mut self) {
+        let Some(project) = self.startup_project_info() else {
+            self.log(
+                LogSource::Run,
+                WARNING,
+                "No hay ningún proyecto de inicio ejecutable",
+            );
+            self.set_status("No hay proyecto de inicio");
+            return;
+        };
+        self.startup_project = Some(project.path.clone());
+        if project.use_maui && project.is_android_capable() {
+            self.log(
+                LogSource::Run,
+                INFO,
+                "Proyecto MAUI Android detectado: para ejecutarlo en un emulador abre Herramientas > Emulador de Android.",
+            );
+        }
+        let args = vec![
+            "run".to_string(),
+            "--project".to_string(),
+            project.path.to_string_lossy().to_string(),
+            "-c".to_string(),
+            self.config.clone(),
+            "--no-build".to_string(),
+        ];
+        self.show_output();
+        self.spawn_dotnet(
+            JobKind::Run,
+            format!("Ejecutar {}", project.name),
+            args,
+            Some(project.directory.clone()),
+            None,
+        );
+    }
+
+    fn run_project(&mut self) {
+        if self.workspace.is_none() {
+            self.set_status("Abre una solución o proyecto para ejecutar");
+            return;
+        }
+        if self.startup_project_info().is_none() {
+            self.log(
+                LogSource::Run,
+                WARNING,
+                "No se encontró un proyecto de inicio ejecutable",
+            );
+            self.set_status("No hay proyecto de inicio");
+            return;
+        }
+        self.start_build(JobKind::Build, None, true);
+    }
+
+    fn stop_run(&mut self) {
+        if self.runner.is_kind_active(JobKind::Run) {
+            self.runner.stop_kind(JobKind::Run);
+            self.set_status("Deteniendo ejecución…");
+        } else if self.runner.is_kind_active(JobKind::Build) {
+            self.runner.stop_kind(JobKind::Build);
+            self.build_then_run = false;
+            self.set_status("Compilación cancelada");
+        }
+    }
+
+    fn spawn_audit(&mut self) {
+        let Some(target) = self.package_target() else {
+            self.set_status("No hay solución o proyecto para analizar");
+            return;
+        };
+        if self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.audit_running)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let args = vec![
+            "list".to_string(),
+            target.to_string_lossy().to_string(),
+            "package".to_string(),
+            "--vulnerable".to_string(),
+            "--include-transitive".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+        ];
+        self.audit_buffer.clear();
+        let cwd = self.workspace_root();
+        let previous_status = self.status.clone();
+        let id = self.spawn_dotnet(JobKind::Audit, "Auditoría de paquetes NuGet", args, cwd, None);
+        if let Some(id) = id {
+            self.audit_job = Some(id);
+            if let Some(ws) = self.workspace.as_mut() {
+                ws.audit_running = true;
+            }
+            self.status = previous_status;
+            self.log(
+                LogSource::Audit,
+                theme::TEXT_DIM,
+                "Analizando paquetes NuGet en busca de vulnerabilidades conocidas…",
+            );
+        }
+    }
+
+    fn spawn_restore(&mut self) {
+        let Some(target) = self.package_target() else {
+            self.set_status("No hay solución o proyecto para restaurar");
+            return;
+        };
+        let args = vec![
+            "restore".to_string(),
+            target.to_string_lossy().to_string(),
+            "--nologo".to_string(),
+        ];
+        let cwd = self.workspace_root();
+        self.show_output();
+        self.spawn_dotnet(JobKind::Restore, "Restaurar paquetes NuGet", args, cwd, None);
+    }
+
+    fn spawn_outdated(&mut self) {
+        let Some(target) = self.package_target() else {
+            self.set_status("No hay solución o proyecto para consultar");
+            return;
+        };
+        let args = vec![
+            "list".to_string(),
+            target.to_string_lossy().to_string(),
+            "package".to_string(),
+            "--outdated".to_string(),
+        ];
+        let cwd = self.workspace_root();
+        self.show_output();
+        self.spawn_dotnet(
+            JobKind::Outdated,
+            "Buscar paquetes NuGet desactualizados",
+            args,
+            cwd,
+            None,
+        );
+    }
+
+    fn spawn_package_update(&mut self, project: &str, package: &str) {
+        let Some(path) = self.project_for_name(project) else {
+            self.log(
+                LogSource::Audit,
+                ERROR,
+                format!("No se encontró el proyecto {project}"),
+            );
+            return;
+        };
+        let args = vec![
+            "add".to_string(),
+            path.to_string_lossy().to_string(),
+            "package".to_string(),
+            package.to_string(),
+        ];
+        let cwd = self.workspace_root();
+        self.show_output();
+        self.spawn_dotnet(
+            JobKind::PackageUpdate,
+            format!("Actualizar {package}"),
+            args,
+            cwd,
+            None,
+        );
+    }
+
+    fn spawn_maui_workload(&mut self) {
+        self.show_output();
+        self.log(
+            LogSource::Android,
+            INFO,
+            "Instalando la carga de trabajo .NET MAUI (puede requerir permisos de administrador)…",
+        );
+        let args = vec![
+            "workload".to_string(),
+            "install".to_string(),
+            "maui".to_string(),
+        ];
+        let cwd = self.workspace_root();
+        self.spawn_dotnet(
+            JobKind::WorkloadInstall,
+            "Instalar carga de trabajo MAUI",
+            args,
+            cwd,
+            None,
+        );
+    }
+
+    // ------------------------------------------------------------------ Git
+
+    fn spawn_git_status(&mut self, root: PathBuf) {
+        if self.runner.is_kind_active(JobKind::GitStatus) {
+            return;
+        }
+        self.git_status_buffer.clear();
+        self.spawn_job(
+            JobKind::GitStatus,
+            "Estado de Git",
+            Path::new("git"),
+            vec![
+                "status".to_string(),
+                "--short".to_string(),
+                "--branch".to_string(),
+            ],
+            Some(&root),
+            None,
+        );
+    }
+
+    fn spawn_git_operation(&mut self, kind: JobKind, label: &str, args: Vec<String>) {
+        let Some(root) = self.workspace_root() else {
+            self.set_status("Abre una carpeta o solución para usar Git");
+            return;
+        };
+        self.show_output();
+        self.spawn_job(kind, label, Path::new("git"), args, Some(&root), None);
+    }
+
+    fn finish_git_status(&mut self, success: bool) {
+        let text = std::mem::take(&mut self.git_status_buffer);
+        let Some(ws) = self.workspace.as_mut() else {
+            return;
+        };
+        if !success || text.trim().is_empty() {
+            ws.git_is_repo = false;
+            ws.git_branch = None;
+            ws.git_dirty = false;
+            ws.git_status_lines.clear();
+            return;
+        }
+        let mut lines = Vec::new();
+        let mut is_repo = false;
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if let Some(rest) = line.strip_prefix("## ") {
+                is_repo = true;
+                let branch_part = rest.split("...").next().unwrap_or(rest);
+                let branch = branch_part
+                    .trim_start_matches("No commits yet on ")
+                    .trim_start_matches("Initial commit on ")
+                    .trim();
+                ws.git_branch = if branch.is_empty() {
+                    None
+                } else {
+                    Some(branch.to_string())
+                };
+            } else if !line.trim().is_empty() {
+                lines.push(line.to_string());
+            }
+        }
+        if is_repo {
+            ws.git_is_repo = true;
+            ws.git_dirty = !lines.is_empty();
+            ws.git_status_lines = lines;
+            if ws.git_branch.is_none() {
+                ws.git_branch = Some("HEAD".into());
+            }
+        } else {
+            ws.git_is_repo = false;
+            ws.git_branch = None;
+            ws.git_dirty = false;
+            ws.git_status_lines.clear();
+        }
+    }
+
+    // ------------------------------------------------------------------ Android / emulator
+
+    fn spawn_avd_list(&mut self) {
+        if self.avd_list_job.is_some() {
+            return;
+        }
+        if self.emulator_sdk.is_none() {
+            self.emulator_sdk = find_android_sdk();
+        }
+        let Some(sdk) = self.emulator_sdk.clone() else {
+            self.avds.clear();
+            return;
+        };
+        let Some(emu) = emulator_exe(&sdk) else {
+            self.avds.clear();
+            return;
+        };
+        self.avd_buffer.clear();
+        let id = self.spawn_job(
+            JobKind::AvdList,
+            "Listar emuladores",
+            &emu,
+            vec!["-list-avds".to_string()],
+            None,
+            None,
+        );
+        self.avd_list_job = id;
+    }
+
+    fn spawn_create_avd(&mut self) {
+        let name = self.emulator_name.trim().to_string();
+        if name.is_empty() {
+            self.set_status("Escribe un nombre para el emulador");
+            return;
+        }
+        let Some(sdk) = self.emulator_sdk.clone().or_else(find_android_sdk) else {
+            self.set_status("No se encontró el SDK de Android");
+            return;
+        };
+        let Some(refresh_bat) = sdk_tool(&sdk, "avdmanager") else {
+            self.log(
+                LogSource::Android,
+                ERROR,
+                "avdmanager no está instalado. Instala las herramientas de línea de comandos de Android.",
+            );
+            self.set_status("Faltan las herramientas de Android");
+            return;
+        };
+        let args = vec![
+            "create".to_string(),
+            "avd".to_string(),
+            "-n".to_string(),
+            name.clone(),
+            "-k".to_string(),
+            self.emulator_image.clone(),
+            "--force".to_string(),
+        ];
+        let (program, full_args) = batch_invocation(&refresh_bat, &args);
+        self.show_output();
+        self.spawn_job(
+            JobKind::EmulatorCreate,
+            format!("Crear emulador {name}"),
+            &program,
+            full_args,
+            None,
+            Some("no\n"),
+        );
+    }
+
+    fn spawn_start_avd(&mut self, name: &str) {
+        let Some(sdk) = self.emulator_sdk.clone().or_else(find_android_sdk) else {
+            self.set_status("No se encontró el SDK de Android");
+            return;
+        };
+        let Some(emu) = emulator_exe(&sdk) else {
+            self.set_status("El emulador de Android no está instalado");
+            return;
+        };
+        self.show_output();
+        self.spawn_job(
+            JobKind::EmulatorStart,
+            format!("Emulador {name}"),
+            &emu,
+            vec!["-avd".to_string(), name.to_string()],
+            None,
+            None,
+        );
+    }
+
+    fn spawn_install_android_tools(&mut self) {
+        if self.emulator_sdk.is_none() {
+            self.emulator_sdk = find_android_sdk();
+        }
+        let Some(sdk) = self.emulator_sdk.clone() else {
+            self.log(
+                LogSource::Android,
+                ERROR,
+                "No se encontró el SDK de Android. Instala las herramientas de línea de comandos y define ANDROID_HOME.",
+            );
+            self.set_status("SDK de Android no encontrado");
+            return;
+        };
+        let Some(bat) = sdk_tool(&sdk, "sdkmanager") else {
+            self.log(
+                LogSource::Android,
+                ERROR,
+                "sdkmanager no está instalado. Instala las herramientas de línea de comandos de Android.",
+            );
+            self.set_status("Faltan las herramientas de Android");
+            return;
+        };
+        let args = vec![
+            "emulator".to_string(),
+            "platform-tools".to_string(),
+            "platforms;android-35".to_string(),
+            "system-images;android-35;google_apis;x86_64".to_string(),
+        ];
+        let (program, full_args) = batch_invocation(&bat, &args);
+        self.show_output();
+        self.spawn_job(
+            JobKind::AndroidDependencies,
+            "Instalar herramientas de Android",
+            &program,
+            full_args,
+            None,
+            Some("y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n"),
+        );
+    }
+
+    // ------------------------------------------------------------------ project creation / clone chains
+
+    fn start_project_create(&mut self, request: CreateProjectRequest) {
+        let base = request.location.clone();
+        let solution_dir = if request.same_directory {
+            base.join(&request.name)
+        } else {
+            base.join(&request.solution_name)
+        };
+        let project_dir = base.join(&request.name);
+        let project_file = project_dir.join(format!("{}.csproj", request.name));
+        let mut args = vec![
+            "new".to_string(),
+            request.template.template_id().to_string(),
+            "-n".to_string(),
+            request.name.clone(),
+            "-o".to_string(),
+            project_dir.to_string_lossy().to_string(),
+        ];
+        if !request.framework.is_empty() {
+            args.push("--framework".to_string());
+            args.push(request.framework.clone());
+        }
+        self.view = View::Ide;
+        self.show_output();
+        self.log(
+            LogSource::App,
+            theme::TEXT,
+            format!(
+                "Creando proyecto '{}' ({}) en {}",
+                request.name,
+                request.template.title(),
+                base.display()
+            ),
+        );
+        if request.template.requires_maui_workload() {
+            self.log(
+                LogSource::Android,
+                INFO,
+                "La plantilla MAUI requiere la carga de trabajo 'maui'. Si la compilación falla, instálala desde Herramientas > Emulador de Android.",
+            );
+        }
+        let cwd = if base.is_dir() { Some(base.clone()) } else { None };
+        let chain = ProjectCreateChain {
+            project_dir,
+            solution_dir,
+            project_file,
+            solution_file: None,
+            stage: 0,
+            job: None,
+            request,
+        };
+        match self.spawn_dotnet(JobKind::ProjectCreate, "Crear proyecto", args, cwd, None) {
+            Some(id) => {
+                let mut chain = chain;
+                chain.job = Some(id);
+                self.project_chain = Some(chain);
+            }
+            None => {
+                self.set_status("No se pudo iniciar la creación del proyecto");
+            }
+        }
+    }
+
+    fn advance_project_create(&mut self, job: u64, success: bool, ctx: &egui::Context) {
+        let Some(mut chain) = self.project_chain.take() else {
+            return;
+        };
+        if chain.job != Some(job) {
+            self.project_chain = Some(chain);
+            return;
+        }
+        if !success {
+            let stage = chain.stage;
+            let name = chain.request.name.clone();
+            let message = match stage {
+                0 => format!("No se pudo crear el proyecto {name}"),
+                1 => format!("No se pudo crear la solución para {name}"),
+                _ => format!("No se pudo agregar el proyecto {name} a la solución"),
+            };
+            self.log(LogSource::App, ERROR, message);
+            self.set_status("Error al crear el proyecto");
+            self.show_output();
+            return;
+        }
+        match chain.stage {
+            0 => {
+                if !chain.project_file.exists() {
+                    if let Some(found) = first_file_with_ext(&chain.project_dir, "csproj") {
+                        chain.project_file = found;
+                    }
+                }
+                if !chain.project_file.exists() {
+                    self.log(
+                        LogSource::App,
+                        ERROR,
+                        format!(
+                            "No se encontró el archivo de proyecto en {}",
+                            chain.project_dir.display()
+                        ),
+                    );
+                    self.set_status("Error al crear el proyecto");
+                    return;
+                }
+                let args = vec![
+                    "new".to_string(),
+                    "sln".to_string(),
+                    "-n".to_string(),
+                    chain.request.solution_name.clone(),
+                    "-o".to_string(),
+                    chain.solution_dir.to_string_lossy().to_string(),
+                ];
+                let cwd = if chain.request.location.is_dir() {
+                    Some(chain.request.location.clone())
+                } else {
+                    None
+                };
+                chain.stage = 1;
+                chain.job = self.spawn_dotnet(JobKind::ProjectCreate, "Crear solución", args, cwd, None);
+                if chain.job.is_none() {
+                    self.set_status("Error al crear la solución");
+                    return;
+                }
+                self.project_chain = Some(chain);
+            }
+            1 => {
+                let sln = first_file_with_ext(&chain.solution_dir, "slnx")
+                    .or_else(|| first_file_with_ext(&chain.solution_dir, "sln"));
+                let Some(sln) = sln else {
+                    self.log(
+                        LogSource::App,
+                        ERROR,
+                        format!(
+                            "No se encontró el archivo de solución en {}",
+                            chain.solution_dir.display()
+                        ),
+                    );
+                    self.set_status("Error al crear la solución");
+                    return;
+                };
+                chain.solution_file = Some(sln.clone());
+                let args = vec![
+                    "sln".to_string(),
+                    sln.to_string_lossy().to_string(),
+                    "add".to_string(),
+                    chain.project_file.to_string_lossy().to_string(),
+                ];
+                let cwd = Some(chain.solution_dir.clone());
+                chain.stage = 2;
+                chain.job = self.spawn_dotnet(JobKind::ProjectCreate, "Agregar proyecto a la solución", args, cwd, None);
+                if chain.job.is_none() {
+                    self.set_status("Error al agregar el proyecto a la solución");
+                    return;
+                }
+                self.project_chain = Some(chain);
+            }
+            _ => {
+                let target = chain
+                    .solution_file
+                    .clone()
+                    .unwrap_or_else(|| chain.project_file.clone());
+                let name = chain.request.name.clone();
+                self.log(
+                    LogSource::App,
+                    SUCCESS,
+                    format!("Proyecto '{name}' creado correctamente"),
+                );
+                self.open_workspace(target, ctx, None);
+                self.set_status(format!("Proyecto {name} creado"));
+            }
+        }
+    }
+
+    fn start_clone(&mut self, request: CloneRepoRequest) {
+        let mut args = vec!["clone".to_string()];
+        if request.recursive {
+            args.push("--recursive".to_string());
+        }
+        args.push(request.url.clone());
+        args.push(request.path.to_string_lossy().to_string());
+        self.view = View::Ide;
+        self.show_output();
+        self.log(
+            LogSource::Git,
+            theme::TEXT,
+            format!("Clonando {} en {}", request.url, request.path.display()),
+        );
+        let id = self.spawn_job(
+            JobKind::GitClone,
+            "Clonar repositorio",
+            Path::new("git"),
+            args,
+            None,
+            None,
+        );
+        if let Some(id) = id {
+            self.clone_chain = Some(CloneChain {
+                request,
+                job: Some(id),
+            });
+        }
+    }
+
+    fn finish_clone(&mut self, job: u64, success: bool, ctx: &egui::Context) {
+        let Some(chain) = self.clone_chain.take() else {
+            return;
+        };
+        if chain.job != Some(job) {
+            self.clone_chain = Some(chain);
+            return;
+        }
+        if success {
+            let path = chain.request.path.clone();
+            self.open_workspace(path, ctx, None);
+            self.log(
+                LogSource::Git,
+                SUCCESS,
+                "Repositorio clonado y abierto en el IDE",
+            );
+        } else {
+            self.show_output();
+            self.set_status("No se pudo clonar el repositorio");
+        }
+    }
+}
+
+fn target_override_for_state(existing: &Option<PathBuf>, target: &Path) -> Option<PathBuf> {
+    existing
+        .as_ref()
+        .filter(|path| solution::path_key(path) == solution::path_key(target))
+        .cloned()
+}
+
+// ---------------------------------------------------------------------- sidecar & runner events
+
+impl App {
+    fn handle_sidecar_event(&mut self, event: SidecarEvent, ctx: &egui::Context) {
         match event {
             SidecarEvent::Response { id, result } => {
                 let Some(pending) = self.pending.remove(&id) else {
@@ -512,9 +2469,11 @@ impl App {
                     Pending::Initialize => match result {
                         Ok(_) => {
                             self.sidecar_status = "Roslyn: listo".into();
-                            self.log("Sidecar inicializado");
+                            self.log(LogSource::Roslyn, theme::TEXT_DIM, "Sidecar inicializado");
                         }
-                        Err(err) => self.log(format!("initialize: {err}")),
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, ERROR, format!("initialize: {err}"));
+                        }
                     },
                     Pending::OpenWorkspace { root } => {
                         self.workspace_loading = false;
@@ -523,55 +2482,78 @@ impl App {
                                 let info = workspace_info(&value);
                                 self.workspace_loaded = true;
                                 self.sidecar_status = "Roslyn: listo".into();
-                                if let Some(ws) = self.workspace.as_mut() {
-                                    if ws.root == root {
-                                        ws.solution_path = info.solution_path.clone();
-                                        ws.projects = info.projects.clone();
+                                let matches = self
+                                    .workspace
+                                    .as_ref()
+                                    .map(|ws| ws.root == root)
+                                    .unwrap_or(false);
+                                if matches {
+                                    if let Some(message) = &info.message {
+                                        self.log(
+                                            LogSource::Roslyn,
+                                            theme::TEXT_DIM,
+                                            format!("Workspace: {message}"),
+                                        );
+                                    }
+                                    self.log(
+                                        LogSource::Roslyn,
+                                        theme::TEXT_DIM,
+                                        format!(
+                                            "Workspace cargado: {} proyecto(s) [{}], {} documento(s)",
+                                            info.projects.len(),
+                                            info.projects.join(", "),
+                                            info.document_count.unwrap_or(0)
+                                        ),
+                                    );
+                                    if !self.runner.is_active() {
+                                        if info.projects.is_empty() {
+                                            self.set_status(
+                                                "Sin proyectos C# cargados (puedes editar archivos, pero sin IntelliSense)",
+                                            );
+                                        } else {
+                                            self.set_status(format!(
+                                                "Proyectos: {} · {} archivo(s) abierto(s)",
+                                                info.projects.join(", "),
+                                                self.docs.len()
+                                            ));
+                                        }
                                     }
                                 }
-                                if let Some(message) = &info.message {
-                                    self.log(format!("Workspace: {message}"));
-                                }
-                                self.log(format!(
-                                    "Workspace cargado: {} proyecto(s) [{}], {} documento(s)",
-                                    info.projects.len(),
-                                    info.projects.join(", "),
-                                    info.document_count.unwrap_or(0)
-                                ));
-                                self.status = if info.projects.is_empty() {
-                                    "Sin proyectos C# cargados (puedes editar archivos, pero sin IntelliSense)".into()
-                                } else {
-                                    format!(
-                                        "Proyectos: {} · {} archivo(s) abierto(s)",
-                                        info.projects.join(", "),
-                                        self.docs.len()
-                                    )
-                                };
                                 self.sync_open_documents();
                             }
                             Err(err) => {
                                 self.workspace_loaded = false;
                                 self.sidecar_status = "Roslyn: error".into();
-                                self.status = "Error al cargar la solución".into();
-                                self.log(format!("workspace/open: {err}"));
+                                self.log(
+                                    LogSource::Roslyn,
+                                    ERROR,
+                                    format!("workspace/open: {err}"),
+                                );
+                                if !self.runner.is_active() {
+                                    self.set_status("Error al cargar la solución");
+                                }
                             }
                         }
                     }
                     Pending::DidOpen { path } => {
                         if let Err(err) = result {
-                            self.log(format!("didOpen {}: {err}", path.display()));
+                            self.log(
+                                LogSource::Roslyn,
+                                WARNING,
+                                format!("didOpen {}: {err}", path.display()),
+                            );
                         }
                     }
                     Pending::Completion { seq, explicit } => {
                         if seq != self.completion_seq {
-                            return; // stale response
+                            return;
                         }
                         match result {
                             Ok(value) => {
                                 let parsed = completion_items(&value);
                                 if parsed.items.is_empty() {
                                     if explicit {
-                                        self.status = "Sin sugerencias en esta posición".into();
+                                        self.set_status("Sin sugerencias en esta posición");
                                     }
                                     self.completion = None;
                                 } else {
@@ -584,11 +2566,154 @@ impl App {
                                 }
                             }
                             Err(err) => {
-                                self.log(format!("completion: {err}"));
+                                self.log(
+                                    LogSource::Roslyn,
+                                    WARNING,
+                                    format!("completion: {err}"),
+                                );
                                 self.completion = None;
                             }
                         }
                     }
+                    Pending::Definition {
+                        path,
+                        line,
+                        character,
+                    } => match result {
+                        Ok(value) => {
+                            let still_current = self
+                                .active
+                                .and_then(|idx| self.docs.get(idx))
+                                .map(|doc| {
+                                    solution::path_key(&doc.path) == solution::path_key(&path)
+                                        && doc.char_to_roslyn_pos(doc.cursor) == (line, character)
+                                })
+                                .unwrap_or(false);
+                            if !still_current {
+                                return;
+                            }
+                            let parsed = definition_result(&value);
+                            if let Some(location) = parsed.locations.first() {
+                                let location = location.clone();
+                                if parsed.locations.len() > 1 {
+                                    self.log(
+                                        LogSource::Roslyn,
+                                        theme::TEXT_DIM,
+                                        format!(
+                                            "Definición con {} ubicaciones; se muestra la primera",
+                                            parsed.locations.len()
+                                        ),
+                                    );
+                                }
+                                self.goto_location(&location, ctx);
+                            } else if parsed.metadata {
+                                let symbol = parsed
+                                    .symbol
+                                    .unwrap_or_else(|| "El símbolo".to_string());
+                                let message = format!(
+                                    "«{symbol}» está definido en metadatos; no hay un archivo fuente en la solución"
+                                );
+                                self.log(LogSource::Roslyn, theme::TEXT_DIM, message.clone());
+                                self.set_status(message);
+                            } else {
+                                let message = match parsed.reason.as_deref() {
+                                    Some("notInWorkspace") => {
+                                        "El archivo no pertenece al proyecto cargado en Roslyn"
+                                            .to_string()
+                                    }
+                                    Some(other) if other.starts_with("error:") => {
+                                        format!("No se pudo ir a la definición: {other}")
+                                    }
+                                    Some("noSymbol") | None => {
+                                        "No hay ningún símbolo en la posición del cursor"
+                                            .to_string()
+                                    }
+                                    Some(other) => {
+                                        format!("No se encontró una definición ({other})")
+                                    }
+                                };
+                                self.set_status(message);
+                            }
+                        }
+                        Err(err) => {
+                            self.log(
+                                LogSource::Roslyn,
+                                WARNING,
+                                format!("definition: {err}"),
+                            );
+                            self.set_status("No se pudo obtener la definición del símbolo");
+                        }
+                    },
+                    Pending::Format { path } => match result {
+                        Ok(value) => {
+                            let parsed = format_result(&value);
+                            if !parsed.ok {
+                                let message = match parsed.reason.as_deref() {
+                                    Some("notInWorkspace") => {
+                                        "El archivo no pertenece al proyecto cargado en Roslyn"
+                                            .to_string()
+                                    }
+                                    Some(other) => {
+                                        format!("No se pudo dar formato al documento: {other}")
+                                    }
+                                    None => "No se pudo dar formato al documento".to_string(),
+                                };
+                                self.set_status(message);
+                                return;
+                            }
+                            if !parsed.changed {
+                                self.set_status("El documento ya tiene el formato correcto");
+                                return;
+                            }
+                            let Some(text) = parsed.text else {
+                                self.set_status("Roslyn no devolvió el texto formateado");
+                                return;
+                            };
+                            let key = solution::path_key(&path);
+                            let Some(idx) = self
+                                .docs
+                                .iter()
+                                .position(|doc| solution::path_key(&doc.path) == key)
+                            else {
+                                self.set_status("El documento ya no está abierto");
+                                return;
+                            };
+                            if self.docs[idx].text() == text {
+                                self.set_status("El documento ya tiene el formato correcto");
+                                return;
+                            }
+                            let (line, col) = {
+                                let doc = &self.docs[idx];
+                                doc.char_to_line_col(doc.cursor)
+                            };
+                            {
+                                let doc = &mut self.docs[idx];
+                                let len = doc.len_chars();
+                                doc.replace_range(0, len, &text);
+                                let target = doc.line_col_to_char(line, col);
+                                doc.set_cursor(target, false);
+                            }
+                            self.highlight_key = None;
+                            self.invalidate_completion();
+                            self.send_document(path.clone());
+                            self.scroll_to_cursor = true;
+                            self.set_status("Formato aplicado al documento");
+                            if self.active == Some(idx) {
+                                ctx.memory_mut(|m| {
+                                    m.request_focus(egui::Id::new("vcs_code_editor"))
+                                });
+                            }
+                            ctx.request_repaint();
+                        }
+                        Err(err) => {
+                            self.log(
+                                LogSource::Roslyn,
+                                WARNING,
+                                format!("formatting: {err}"),
+                            );
+                            self.set_status("No se pudo dar formato al documento");
+                        }
+                    },
                 }
             }
             SidecarEvent::Notification { method, params } => match method.as_str() {
@@ -601,7 +2726,7 @@ impl App {
                         .get("diagnostics")
                         .and_then(|value| serde_json::from_value(value.clone()).ok())
                         .unwrap_or_default();
-                    self.diagnostics.insert(path_key(Path::new(path)), diags);
+                    self.diagnostics.insert(solution::path_key(Path::new(path)), diags);
                 }
                 "window/logMessage" => {
                     let level = params
@@ -612,7 +2737,11 @@ impl App {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    self.log(format!("[roslyn/{level}] {message}"));
+                    self.log(
+                        LogSource::Roslyn,
+                        theme::TEXT_DIM,
+                        format!("[roslyn/{level}] {message}"),
+                    );
                 }
                 _ => {}
             },
@@ -620,47 +2749,377 @@ impl App {
                 self.sidecar_status = "Roslyn: finalizado".into();
                 self.workspace_loaded = false;
                 self.sidecar = None;
-                self.log("El sidecar Roslyn terminó inesperadamente");
+                self.log(
+                    LogSource::Roslyn,
+                    WARNING,
+                    "El sidecar Roslyn terminó inesperadamente",
+                );
             }
+        }
+    }
+
+    fn handle_runner_event(&mut self, event: RunnerEvent, ctx: &egui::Context) {
+        match event {
+            RunnerEvent::Started { .. } => {}
+            RunnerEvent::Output {
+                kind, line, stderr, ..
+            } => self.handle_job_output(kind, line, stderr),
+            RunnerEvent::Finished {
+                job,
+                kind,
+                label,
+                code,
+                success,
+                cancelled,
+            } => self.handle_job_finished(job, kind, label, code, success, cancelled, ctx),
+        }
+    }
+
+    fn handle_job_output(&mut self, kind: JobKind, line: String, stderr: bool) {
+        let source = LogSource::for_job(kind);
+        match kind {
+            JobKind::Audit => {
+                self.audit_buffer.push_str(&line);
+                self.audit_buffer.push('\n');
+                if stderr {
+                    self.log_process_line(source, WARNING, &line);
+                }
+                return;
+            }
+            JobKind::AvdList => {
+                self.avd_buffer.push_str(&line);
+                self.avd_buffer.push('\n');
+                return;
+            }
+            JobKind::GitStatus => {
+                self.git_status_buffer.push_str(&line);
+                self.git_status_buffer.push('\n');
+                return;
+            }
+            _ => {}
+        }
+        if line.trim().is_empty() {
+            return;
+        }
+        if matches!(kind, JobKind::Build | JobKind::Rebuild | JobKind::Test) {
+            if let Some(diag) = runner::parse_build_line(&line) {
+                self.build_diags.push(diag);
+                if self.build_diags.len() > 500 {
+                    self.build_diags.remove(0);
+                }
+            }
+        }
+        let color = process_line_color(kind, &line, stderr);
+        self.log_process_line(source, color, &line);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_job_finished(
+        &mut self,
+        job: u64,
+        kind: JobKind,
+        label: String,
+        code: Option<i32>,
+        success: bool,
+        cancelled: bool,
+        ctx: &egui::Context,
+    ) {
+        let source = LogSource::for_job(kind);
+        let git_not_repo = matches!(kind, JobKind::GitStatus)
+            && !cancelled
+            && !success
+            && is_git_not_repo_failure(code, &self.git_status_buffer);
+        if cancelled {
+            self.log(source, WARNING, format!("{label}: cancelado"));
+        } else if success {
+            self.log(source, SUCCESS, format!("{label}: completado correctamente"));
+        } else if !git_not_repo {
+            let code_text = code
+                .map(|c| format!(" (código {c})"))
+                .unwrap_or_default();
+            self.log(
+                source,
+                ERROR,
+                format!("{label}: finalizó con errores{code_text}"),
+            );
+        }
+
+        match kind {
+            JobKind::Build => {
+                if !success {
+                    self.build_then_run = false;
+                    if !cancelled {
+                        self.show_errors();
+                        self.set_status("Compilación con errores");
+                    }
+                } else if self.build_then_run {
+                    self.build_then_run = false;
+                    self.spawn_run_job();
+                } else {
+                    self.set_status("Compilación correcta");
+                }
+            }
+            JobKind::Rebuild => {
+                if success {
+                    self.set_status("Recompilación correcta");
+                } else if !cancelled {
+                    self.show_errors();
+                    self.set_status("Recompilación con errores");
+                }
+            }
+            JobKind::Clean => {
+                self.set_status(if success {
+                    "Limpieza completada"
+                } else {
+                    "Error al limpiar la solución"
+                });
+            }
+            JobKind::Test => {
+                self.set_status(if success {
+                    "Pruebas completadas correctamente"
+                } else {
+                    "Las pruebas detectaron errores"
+                });
+            }
+            JobKind::Run => {
+                if cancelled {
+                    self.set_status("Ejecución detenida");
+                } else if success {
+                    self.set_status("Ejecución finalizada");
+                } else {
+                    self.set_status(format!(
+                        "La aplicación finalizó con código {}",
+                        code.unwrap_or(-1)
+                    ));
+                }
+            }
+            JobKind::Audit => self.finish_audit(success, cancelled),
+            JobKind::Restore => {
+                if success {
+                    self.set_status("Paquetes NuGet restaurados");
+                    self.spawn_audit();
+                } else {
+                    self.set_status("Error al restaurar los paquetes NuGet");
+                }
+            }
+            JobKind::Outdated => {
+                if success {
+                    self.set_status("Lista de paquetes desactualizados actualizada");
+                    self.show_output();
+                }
+            }
+            JobKind::PackageUpdate => {
+                if success {
+                    self.refresh_after_audit = true;
+                    self.log(
+                        LogSource::Audit,
+                        theme::TEXT_DIM,
+                        "Paquete actualizado. Volviendo a analizar las vulnerabilidades…",
+                    );
+                    self.spawn_audit();
+                } else {
+                    self.set_status("No se pudo actualizar el paquete");
+                }
+            }
+            JobKind::WorkloadInstall => {
+                self.set_status(if success {
+                    "Carga de trabajo MAUI instalada correctamente"
+                } else {
+                    "No se pudo instalar la carga de trabajo MAUI"
+                });
+            }
+            JobKind::AndroidDependencies => {
+                self.set_status(if success {
+                    "Herramientas de Android instaladas"
+                } else {
+                    "No se pudieron instalar las herramientas de Android"
+                });
+                if success {
+                    self.spawn_avd_list();
+                }
+            }
+            JobKind::EmulatorCreate => {
+                self.set_status(if success {
+                    "Emulador creado correctamente"
+                } else {
+                    "No se pudo crear el emulador"
+                });
+                if success {
+                    self.spawn_avd_list();
+                }
+            }
+            JobKind::EmulatorStart => {
+                self.set_status(if cancelled {
+                    "Emulador cerrado"
+                } else if success {
+                    "Emulador finalizado"
+                } else {
+                    "El emulador finalizó con errores"
+                });
+            }
+            JobKind::AvdList => {
+                self.avd_list_job = None;
+                let buffer = std::mem::take(&mut self.avd_buffer);
+                self.avds = buffer
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| {
+                        !line.is_empty()
+                            && !line.starts_with('[')
+                            && !line.starts_with("INFO")
+                            && !line.starts_with("WARNING")
+                    })
+                    .map(str::to_string)
+                    .collect();
+            }
+            JobKind::GitStatus => self.finish_git_status(success),
+            JobKind::GitInit
+            | JobKind::GitAdd
+            | JobKind::GitCommit
+            | JobKind::GitPull
+            | JobKind::GitPush => {
+                if success {
+                    match kind {
+                        JobKind::GitInit => {
+                            self.set_status("Repositorio Git inicializado");
+                        }
+                        JobKind::GitAdd => {
+                            self.set_status("Cambios preparados para confirmación");
+                        }
+                        JobKind::GitCommit => {
+                            self.set_status("Cambios confirmados en Git");
+                            self.git_commit_message.clear();
+                        }
+                        JobKind::GitPull => {
+                            if self.workspace.is_some() {
+                                self.refresh_solution_metadata();
+                            }
+                            self.set_status("Cambios actualizados desde el remoto");
+                        }
+                        JobKind::GitPush => {
+                            self.set_status("Cambios insertados en el remoto");
+                        }
+                        _ => {}
+                    }
+                } else {
+                    self.set_status(format!("Git: {label} falló"));
+                }
+                if let Some(root) = self.workspace_root() {
+                    self.spawn_git_status(root);
+                }
+            }
+            JobKind::ProjectCreate => self.advance_project_create(job, success, ctx),
+            JobKind::GitClone => self.finish_clone(job, success, ctx),
+            JobKind::Other => {}
+        }
+    }
+
+    fn finish_audit(&mut self, success: bool, cancelled: bool) {
+        self.audit_job = None;
+        let output = std::mem::take(&mut self.audit_buffer);
+        if let Some(ws) = self.workspace.as_mut() {
+            ws.audit_running = false;
+        }
+        if cancelled {
+            return;
+        }
+        let packages = runner::parse_vulnerabilities(&output);
+        let has_json = output.contains("\"projects\"");
+        if !success && !has_json && packages.is_empty() {
+            self.log(
+                LogSource::Audit,
+                ERROR,
+                "No se pudo completar la auditoría de paquetes NuGet",
+            );
+            self.set_status("Error en la auditoría NuGet");
+            return;
+        }
+        let unique_ids: HashSet<String> = packages.iter().map(|p| p.id.to_lowercase()).collect();
+        let unique_count = unique_ids.len();
+        if let Some(ws) = self.workspace.as_mut() {
+            ws.vulnerable = packages;
+            ws.audit_done = true;
+        }
+        let refresh = self.refresh_after_audit;
+        self.refresh_after_audit = false;
+        if refresh {
+            self.refresh_solution_metadata();
+        } else {
+            self.rebuild_tree();
+        }
+        if unique_count == 0 {
+            self.log(
+                LogSource::Audit,
+                SUCCESS,
+                "Auditoría NuGet: no se encontraron paquetes vulnerables conocidos",
+            );
+            self.set_status("Auditoría NuGet completada: sin vulnerabilidades conocidas");
+        } else {
+            self.log(
+                LogSource::Audit,
+                WARNING,
+                format!(
+                    "Auditoría NuGet: {unique_count} paquete(s) con vulnerabilidades conocidas. Revisa Herramientas > Administrar paquetes NuGet."
+                ),
+            );
+            self.set_status(format!(
+                "Atención: {unique_count} paquete(s) con vulnerabilidades conocidas"
+            ));
+            self.show_errors();
         }
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 1. Drain sidecar events.
-        let mut events = Vec::new();
-        if let Some(sidecar) = &self.sidecar {
-            while let Some(event) = sidecar.try_recv() {
-                events.push(event);
+// ---------------------------------------------------------------------- main frame & chrome
+
+impl App {
+    fn refresh_workspace(&mut self, _ctx: &egui::Context) {
+        let Some(open_path) = self.workspace.as_ref().map(|ws| ws.open_path.clone()) else {
+            return;
+        };
+        let discovered = SolutionInfo::discover(&open_path);
+        if let Some(ws) = self.workspace.as_mut() {
+            if let Some(sol) = discovered {
+                ws.root = sol.root.clone();
+                ws.has_packages = sol.projects.iter().any(|p| !p.packages.is_empty());
+                ws.solution = Some(sol);
             }
-        }
-        for event in events {
-            self.handle_event(event);
-        }
-
-        let mut actions: Vec<UiAction> = Vec::new();
-        let mut needs_repaint = false;
-
-        // 1b. Open the path passed on the command line (folder, solution, project or .cs file).
-        if let Some(path) = self.initial_path.take() {
-            let is_cs = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext.eq_ignore_ascii_case("cs"))
-                .unwrap_or(false);
-            if is_cs {
-                if let Some(parent) = path.parent() {
-                    self.open_workspace_path(parent.to_path_buf(), ctx);
-                }
-                self.open_file(path, ctx);
+            if let Some(sol) = &ws.solution {
+                ws.tree = solution::build_solution_tree(sol);
             } else {
-                self.open_workspace_path(path, ctx);
+                ws.tree = solution::build_filesystem_tree(&ws.root);
             }
-            needs_repaint = true;
+            let ids: HashSet<String> = ws
+                .vulnerable
+                .iter()
+                .map(|pkg| pkg.id.to_lowercase())
+                .collect();
+            solution::apply_vulnerabilities(&mut ws.tree, &ids);
         }
+        if let Some(ws) = &self.workspace {
+            self.explorer.reset_for(&ws.tree);
+        }
+        let message = self
+            .workspace
+            .as_ref()
+            .map(|ws| format!("Explorador actualizado: {}", ws.root.display()));
+        if let Some(message) = message {
+            self.log(LogSource::App, theme::TEXT_DIM, message);
+        }
+        if let Some(root) = self.workspace_root() {
+            self.spawn_git_status(root);
+        }
+        if self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.has_packages)
+            .unwrap_or(false)
+        {
+            self.spawn_audit();
+        }
+    }
 
-        // 2. Global shortcuts (VS-like defaults).
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
         let cmd = egui::Modifiers {
             command: true,
             ..Default::default()
@@ -670,380 +3129,1395 @@ impl eframe::App for App {
             shift: true,
             ..Default::default()
         };
+        let cmd_alt = egui::Modifiers {
+            command: true,
+            alt: true,
+            ..Default::default()
+        };
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        if let Some(started) = self.chord_prefix {
+            if now.duration_since(started) > Duration::from_secs(3) {
+                self.chord_prefix = None;
+            }
+        }
+        let chord_active = self.chord_prefix.is_some();
+        let mut chord_k = false;
+        let mut chord_d = false;
+        let mut other_key = false;
+        let mut focus_search = false;
         ctx.input_mut(|input| {
             let mut check = |modifiers: egui::Modifiers, key: egui::Key, action: UiAction| {
                 if input.consume_shortcut(&egui::KeyboardShortcut::new(modifiers, key)) {
                     actions.push(action);
                 }
             };
-            check(cmd, egui::Key::O, UiAction::OpenFolder);
+            check(cmd, egui::Key::O, UiAction::OpenFile);
             check(cmd_shift, egui::Key::O, UiAction::OpenSolution);
+            check(cmd_alt, egui::Key::O, UiAction::OpenFolder);
+            check(cmd_shift, egui::Key::N, UiAction::NewProject);
             check(cmd, egui::Key::S, UiAction::Save);
+            check(cmd_alt, egui::Key::S, UiAction::SaveAs);
             check(cmd_shift, egui::Key::S, UiAction::SaveAll);
             check(cmd, egui::Key::W, UiAction::CloseTab);
-            check(cmd, egui::Key::Z, UiAction::Undo);
-            check(cmd, egui::Key::Y, UiAction::Redo);
+            check(cmd_shift, egui::Key::W, UiAction::CloseSolution);
+            check(cmd, egui::Key::F, UiAction::Find);
+            check(cmd, egui::Key::H, UiAction::Replace);
+            check(egui::Modifiers::NONE, egui::Key::F3, UiAction::FindNext);
+            check(egui::Modifiers::NONE, egui::Key::F12, UiAction::GoToDefinition);
+            check(cmd, egui::Key::G, UiAction::GoToLine);
             check(cmd, egui::Key::Space, UiAction::RequestCompletion);
+            check(cmd_shift, egui::Key::B, UiAction::Build);
+            check(egui::Modifiers::NONE, egui::Key::F5, UiAction::Run);
+            check(cmd, egui::Key::F5, UiAction::Run);
+            check(shift, egui::Key::F5, UiAction::Stop);
+            check(cmd_alt, egui::Key::L, UiAction::FocusExplorer);
+            check(cmd_shift, egui::Key::E, UiAction::ToggleErrors);
+            check(cmd_shift, egui::Key::U, UiAction::ToggleOutput);
+            check(cmd, egui::Key::Tab, UiAction::NextTab);
+            check(cmd_shift, egui::Key::Tab, UiAction::PrevTab);
+            check(cmd, egui::Key::PageDown, UiAction::NextTab);
+            check(cmd, egui::Key::PageUp, UiAction::PrevTab);
+            if input.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Q)) {
+                focus_search = true;
+            }
+            if input.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::K)) {
+                chord_k = true;
+            }
+            if chord_active
+                && input.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::D))
+            {
+                chord_d = true;
+            }
+            other_key = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }));
         });
+        if chord_k {
+            self.chord_prefix = Some(now);
+            self.set_status("Ctrl+K: pulsa Ctrl+D para dar formato al documento");
+        } else if chord_d {
+            self.chord_prefix = None;
+            actions.push(UiAction::FormatDocument);
+        } else if chord_active && other_key {
+            self.chord_prefix = None;
+        }
+        if focus_search {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_toolbar_search")));
+        }
+    }
 
-        // 3. Menu bar.
+    fn show_menu_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
         egui::TopBottomPanel::top("vcs_menu")
+            .exact_height(26.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(MENU_BG)
-                    .inner_margin(egui::Margin::symmetric(6, 3)),
+                    .fill(theme::MENU_BG)
+                    .inner_margin(egui::Margin::symmetric(6, 2)),
             )
             .show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.menu_button("Archivo", |ui| {
-                        if ui.button("Abrir carpeta...            Ctrl+O").clicked() {
-                            actions.push(UiAction::OpenFolder);
-                            ui.close_menu();
-                        }
-                        if ui
-                            .button("Abrir solución o proyecto...  Ctrl+Shift+O")
-                            .clicked()
-                        {
-                            actions.push(UiAction::OpenSolution);
-                            ui.close_menu();
-                        }
+                    let (logo_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    icons::paint(ui.painter(), logo_rect, Icon::VSLogo, theme::ACCENT);
+                    ui.menu_button(RichText::new("Archivo").size(12.5), |ui| {
+                        ui.set_min_width(290.0);
+                        menu_action(ui, "Nuevo proyecto...", "Ctrl+Shift+N", UiAction::NewProject, actions);
+                        menu_action(ui, "Abrir archivo...", "Ctrl+O", UiAction::OpenFile, actions);
+                        menu_action(ui, "Abrir proyecto o solución...", "Ctrl+Shift+O", UiAction::OpenSolution, actions);
+                        menu_action(ui, "Abrir carpeta local...", "Ctrl+Alt+O", UiAction::OpenFolder, actions);
+                        menu_action(ui, "Clonar repositorio...", "", UiAction::CloneRepo, actions);
                         ui.separator();
-                        if ui.button("Guardar                     Ctrl+S").clicked() {
-                            actions.push(UiAction::Save);
-                            ui.close_menu();
-                        }
-                        if ui.button("Guardar todo                Ctrl+Shift+S").clicked() {
-                            actions.push(UiAction::SaveAll);
-                            ui.close_menu();
-                        }
+                        menu_action(ui, "Guardar", "Ctrl+S", UiAction::Save, actions);
+                        menu_action(ui, "Guardar como...", "Ctrl+Alt+S", UiAction::SaveAs, actions);
+                        menu_action(ui, "Guardar todo", "Ctrl+Shift+S", UiAction::SaveAll, actions);
                         ui.separator();
-                        if ui.button("Cerrar pestaña              Ctrl+W").clicked() {
-                            actions.push(UiAction::CloseTab);
-                            ui.close_menu();
-                        }
+                        menu_action(ui, "Cerrar pestaña", "Ctrl+W", UiAction::CloseTab, actions);
+                        menu_action(ui, "Cerrar solución", "Ctrl+Shift+W", UiAction::CloseSolution, actions);
                         ui.separator();
-                        if ui.button("Salir").clicked() {
-                            actions.push(UiAction::Quit);
-                            ui.close_menu();
-                        }
+                        menu_action(ui, "Salir", "Alt+F4", UiAction::Exit, actions);
                     });
-                    ui.menu_button("Edición", |ui| {
-                        if ui.button("Deshacer   Ctrl+Z").clicked() {
-                            actions.push(UiAction::Undo);
-                            ui.close_menu();
-                        }
-                        if ui.button("Rehacer    Ctrl+Y").clicked() {
-                            actions.push(UiAction::Redo);
-                            ui.close_menu();
-                        }
+                    ui.menu_button(RichText::new("Editar").size(12.5), |ui| {
+                        ui.set_min_width(290.0);
+                        menu_action(ui, "Deshacer", "Ctrl+Z", UiAction::Undo, actions);
+                        menu_action(ui, "Rehacer", "Ctrl+Y", UiAction::Redo, actions);
                         ui.separator();
-                        if ui.button("Autocompletar   Ctrl+Space").clicked() {
-                            actions.push(UiAction::RequestCompletion);
-                            ui.close_menu();
-                        }
+                        menu_action(ui, "Cortar", "Ctrl+X", UiAction::Cut, actions);
+                        menu_action(ui, "Copiar", "Ctrl+C", UiAction::Copy, actions);
+                        menu_action(ui, "Pegar", "Ctrl+V", UiAction::Paste, actions);
+                        menu_action(ui, "Seleccionar todo", "Ctrl+A", UiAction::SelectAll, actions);
+                        ui.separator();
+                        menu_action(ui, "Buscar...", "Ctrl+F", UiAction::Find, actions);
+                        menu_action(ui, "Reemplazar...", "Ctrl+H", UiAction::Replace, actions);
+                        menu_action(ui, "Buscar siguiente", "F3", UiAction::FindNext, actions);
+                        ui.separator();
+                        menu_action(ui, "Ir a definición", "F12", UiAction::GoToDefinition, actions);
+                        menu_action(ui, "Dar formato al documento", "Ctrl+K, Ctrl+D", UiAction::FormatDocument, actions);
+                        menu_action(ui, "Ir a...", "Ctrl+G", UiAction::GoToLine, actions);
+                        ui.separator();
+                        menu_action(ui, "Comentar o quitar comentario", "Ctrl+/", UiAction::ToggleComment, actions);
+                        menu_action(ui, "Duplicar línea", "Ctrl+D", UiAction::DuplicateLine, actions);
+                        menu_action(ui, "Eliminar línea", "Ctrl+Shift+K", UiAction::DeleteLine, actions);
+                        ui.separator();
+                        menu_action(ui, "IntelliSense: completar palabra", "Ctrl+Space", UiAction::RequestCompletion, actions);
                     });
-                    ui.menu_button("Ver", |ui| {
-                        if ui.button("Panel de problemas").clicked() {
-                            actions.push(UiAction::ToggleProblems);
-                            ui.close_menu();
-                        }
-                        if ui.button("Panel de salida").clicked() {
-                            actions.push(UiAction::ToggleOutput);
-                            ui.close_menu();
-                        }
+                    ui.menu_button(RichText::new("Ver").size(12.5), |ui| {
+                        ui.set_min_width(280.0);
+                        menu_action(ui, "Explorador de soluciones", "Ctrl+Alt+L", UiAction::FocusExplorer, actions);
+                        menu_action(ui, "Lista de errores", "Ctrl+Shift+E", UiAction::ToggleErrors, actions);
+                        menu_action(ui, "Salida", "Ctrl+Shift+U", UiAction::ToggleOutput, actions);
+                        menu_action(ui, "Limpiar salida", "", UiAction::ClearOutput, actions);
                         ui.separator();
-                        if ui.button("Limpiar salida").clicked() {
-                            actions.push(UiAction::ClearLogs);
-                            ui.close_menu();
-                        }
+                        menu_action(ui, "Ventana de inicio", "", UiAction::OpenStartWindow, actions);
+                    });
+                    ui.menu_button(RichText::new("Git").size(12.5), |ui| {
+                        ui.set_min_width(290.0);
+                        menu_action(ui, "Cambios y estado de Git...", "", UiAction::OpenGit, actions);
+                        ui.separator();
+                        menu_action(ui, "Inicializar repositorio", "", UiAction::GitInit, actions);
+                        menu_action(ui, "Preparar todo (git add -A)", "", UiAction::GitAdd, actions);
+                        menu_action(ui, "Confirmar cambios...", "", UiAction::GitCommit, actions);
+                        menu_action(ui, "Actualizar (git pull)", "", UiAction::GitPull, actions);
+                        menu_action(ui, "Insertar (git push)", "", UiAction::GitPush, actions);
+                        ui.separator();
+                        menu_action(ui, "Clonar repositorio...", "", UiAction::CloneRepo, actions);
+                    });
+                    ui.menu_button(RichText::new("Proyecto").size(12.5), |ui| {
+                        ui.set_min_width(300.0);
+                        menu_action(ui, "Nuevo proyecto...", "Ctrl+Shift+N", UiAction::NewProject, actions);
+                        ui.separator();
+                        menu_action(ui, "Administrar paquetes NuGet...", "", UiAction::OpenNuGet, actions);
+                        menu_action(ui, "Restaurar paquetes NuGet", "", UiAction::RestorePackages, actions);
+                        menu_action(ui, "Buscar actualizaciones de paquetes", "", UiAction::OutdatedPackages, actions);
+                        menu_action(ui, "Analizar vulnerabilidades NuGet", "", UiAction::AuditPackages, actions);
+                        ui.separator();
+                        menu_action(ui, "Instalar carga de trabajo MAUI", "", UiAction::InstallMaui, actions);
+                        menu_action(ui, "Emulador de Android...", "", UiAction::OpenEmulator, actions);
+                    });
+                    ui.menu_button(RichText::new("Compilar").size(12.5), |ui| {
+                        ui.set_min_width(280.0);
+                        menu_action(ui, "Compilar solución", "Ctrl+Shift+B", UiAction::Build, actions);
+                        menu_action(ui, "Recompilar solución", "", UiAction::Rebuild, actions);
+                        menu_action(ui, "Limpiar solución", "", UiAction::Clean, actions);
+                        ui.separator();
+                        menu_action(ui, "Ejecutar pruebas", "", UiAction::Test, actions);
+                    });
+                    ui.menu_button(RichText::new("Depurar").size(12.5), |ui| {
+                        ui.set_min_width(270.0);
+                        menu_action(ui, "Iniciar depuración", "F5", UiAction::Run, actions);
+                        menu_action(ui, "Iniciar sin depurar", "Ctrl+F5", UiAction::Run, actions);
+                        menu_action(ui, "Detener depuración", "Shift+F5", UiAction::Stop, actions);
+                    });
+                    ui.menu_button(RichText::new("Prueba").size(12.5), |ui| {
+                        ui.set_min_width(270.0);
+                        menu_action(ui, "Ejecutar todas las pruebas", "", UiAction::Test, actions);
+                        menu_action(ui, "Ejecutar pruebas de la solución", "", UiAction::Test, actions);
+                    });
+                    ui.menu_button(RichText::new("Analizar").size(12.5), |ui| {
+                        ui.set_min_width(310.0);
+                        menu_action(ui, "Analizar vulnerabilidades NuGet", "", UiAction::AuditPackages, actions);
+                        menu_action(ui, "Ver vulnerabilidades...", "", UiAction::OpenNuGet, actions);
+                        menu_action(ui, "Buscar paquetes desactualizados", "", UiAction::OutdatedPackages, actions);
+                        ui.separator();
+                        menu_action(ui, "Restaurar paquetes NuGet", "", UiAction::RestorePackages, actions);
+                    });
+                    ui.menu_button(RichText::new("Herramientas").size(12.5), |ui| {
+                        ui.set_min_width(320.0);
+                        menu_action(ui, "Administrar paquetes NuGet...", "", UiAction::OpenNuGet, actions);
+                        ui.separator();
+                        menu_action(ui, "Emulador de Android...", "", UiAction::OpenEmulator, actions);
+                        menu_action(ui, "Instalar herramientas de Android (SDK)", "", UiAction::InstallAndroidTools, actions);
+                        menu_action(ui, "Instalar carga de trabajo MAUI", "", UiAction::InstallMaui, actions);
+                        ui.separator();
+                        ui.menu_button("Configuración de compilación", |ui| {
+                            if ui.selectable_label(self.config == "Debug", "Debug").clicked() {
+                                self.config = "Debug".into();
+                                ui.close_menu();
+                            }
+                            if ui.selectable_label(self.config == "Release", "Release").clicked() {
+                                self.config = "Release".into();
+                                ui.close_menu();
+                            }
+                        });
+                        menu_action(ui, "Cambios de Git...", "", UiAction::OpenGit, actions);
+                    });
+                    ui.menu_button(RichText::new("Extensiones").size(12.5), |ui| {
+                        ui.set_min_width(250.0);
+                        ui.add_enabled(false, egui::Button::new("Administrar extensiones..."));
+                        ui.add_enabled(false, egui::Button::new("Buscar extensiones..."));
+                    });
+                    ui.menu_button(RichText::new("Ventana").size(12.5), |ui| {
+                        ui.set_min_width(270.0);
+                        menu_action(ui, "Ventana de inicio", "", UiAction::OpenStartWindow, actions);
+                        menu_action(ui, "Siguiente documento", "Ctrl+Tab", UiAction::NextTab, actions);
+                        menu_action(ui, "Documento anterior", "Ctrl+Shift+Tab", UiAction::PrevTab, actions);
+                        ui.separator();
+                        menu_action(ui, "Cerrar solución", "Ctrl+Shift+W", UiAction::CloseSolution, actions);
+                    });
+                    ui.menu_button(RichText::new("Ayuda").size(12.5), |ui| {
+                        ui.set_min_width(290.0);
+                        menu_action(ui, "Atajos de teclado", "", UiAction::ShowShortcuts, actions);
+                        ui.separator();
+                        menu_action(ui, "Acerca de Visual Studio 2026", "", UiAction::ShowAbout, actions);
                     });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(ws) = &self.workspace {
                             let name = ws
-                                .solution_path
-                                .as_deref()
-                                .and_then(|p| Path::new(p).file_name())
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| "sin solución".into());
+                                .solution
+                                .as_ref()
+                                .map(|sol| format!("Solución '{}'", sol.name))
+                                .unwrap_or_else(|| ws.root.display().to_string());
                             ui.label(
-                                RichText::new(format!("{}  ·  {}", name, ws.root.display()))
-                                    .color(TEXT_DIM)
-                                    .size(12.0),
+                                RichText::new(name)
+                                    .size(11.0)
+                                    .color(theme::TEXT_FAINT),
                             );
                         }
                     });
                 });
             });
+    }
 
-        // 4. Status bar (outermost bottom).
+    fn show_toolbar(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        let workspace_open = self.workspace.is_some();
+        let doc_open = self.active.is_some();
+        let run_active = self.runner.is_kind_active(JobKind::Run);
+        egui::TopBottomPanel::top("vcs_toolbar")
+            .exact_height(36.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::TOOLBAR_BG)
+                    .inner_margin(egui::Margin::symmetric(6, 4))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    icons::button(ui, Icon::Back, "Atrás", false);
+                    icons::button(ui, Icon::Forward, "Adelante", false);
+                    toolbar_sep(ui);
+                    if icons::button(ui, Icon::Undo, "Deshacer (Ctrl+Z)", doc_open).clicked() {
+                        actions.push(UiAction::Undo);
+                    }
+                    if icons::button(ui, Icon::Redo, "Rehacer (Ctrl+Y)", doc_open).clicked() {
+                        actions.push(UiAction::Redo);
+                    }
+                    toolbar_sep(ui);
+                    if icons::button(ui, Icon::Save, "Guardar (Ctrl+S)", doc_open).clicked() {
+                        actions.push(UiAction::Save);
+                    }
+                    if icons::button(ui, Icon::SaveAll, "Guardar todo (Ctrl+Shift+S)", !self.docs.is_empty()).clicked() {
+                        actions.push(UiAction::SaveAll);
+                    }
+                    toolbar_sep(ui);
+                    if icons::button(ui, Icon::Build, "Compilar solución (Ctrl+Shift+B)", workspace_open).clicked() {
+                        actions.push(UiAction::Build);
+                    }
+                    if icons::button(ui, Icon::Rebuild, "Recompilar solución", workspace_open).clicked() {
+                        actions.push(UiAction::Rebuild);
+                    }
+                    if icons::button(ui, Icon::Clean, "Limpiar solución", workspace_open).clicked() {
+                        actions.push(UiAction::Clean);
+                    }
+                    toolbar_sep(ui);
+                    if icons::button(ui, Icon::Play, "Iniciar depuración (F5)", workspace_open).clicked() {
+                        actions.push(UiAction::Run);
+                    }
+                    if icons::button(ui, Icon::Stop, "Detener depuración (Shift+F5)", run_active).clicked() {
+                        actions.push(UiAction::Stop);
+                    }
+                    toolbar_sep(ui);
+                    egui::ComboBox::from_id_salt("vcs_config_combo")
+                        .width(82.0)
+                        .selected_text(RichText::new(&self.config).size(11.5).color(theme::TEXT))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.config, "Debug".into(), "Debug");
+                            ui.selectable_value(&mut self.config, "Release".into(), "Release");
+                        });
+                    toolbar_sep(ui);
+                    if icons::button(ui, Icon::Package, "Administrar paquetes NuGet", true).clicked() {
+                        actions.push(UiAction::OpenNuGet);
+                    }
+                    if icons::button(ui, Icon::Android, "Emulador de Android", true).clicked() {
+                        actions.push(UiAction::OpenEmulator);
+                    }
+                    if icons::button(ui, Icon::Git, "Cambios de Git", true).clicked() {
+                        actions.push(UiAction::OpenGit);
+                    }
+                    if icons::button(ui, Icon::Beaker, "Ejecutar pruebas", workspace_open).clicked() {
+                        actions.push(UiAction::Test);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let response = ui.add_sized(
+                            Vec2::new(210.0, 22.0),
+                            egui::TextEdit::singleline(&mut self.quick_search)
+                                .id(egui::Id::new("vcs_toolbar_search"))
+                                .hint_text(
+                                    RichText::new("Buscar (Ctrl+Q)")
+                                        .size(11.0)
+                                        .color(theme::TEXT_FAINT),
+                                )
+                                .font(FontId::proportional(11.5))
+                                .text_color(theme::TEXT)
+                                .background_color(theme::IDE_BG)
+                                .margin(egui::Margin::symmetric(6, 3)),
+                        );
+                        if response.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !self.quick_search.trim().is_empty()
+                        {
+                            self.find_query = self.quick_search.clone();
+                            self.find_next();
+                        }
+                    });
+                });
+            });
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(path) = self.initial_path.take() {
+            self.open_from_path(path, ctx);
+        }
+
+        // 1. Sidecar events.
+        let mut sidecar_events = Vec::new();
+        if let Some(sidecar) = &self.sidecar {
+            while let Some(event) = sidecar.try_recv() {
+                sidecar_events.push(event);
+            }
+        }
+        for event in sidecar_events {
+            self.handle_sidecar_event(event, ctx);
+        }
+
+        // 2. Runner events.
+        let runner_events = self.runner.poll();
+        for event in runner_events {
+            self.handle_runner_event(event, ctx);
+        }
+
+        let mut actions: Vec<UiAction> = Vec::new();
+
+        if self.view == View::Launch {
+            if let Some(action) =
+                launch::show(ctx, &mut self.launch, &mut self.recents, self.app_icon.as_ref())
+            {
+                self.handle_launch_action(action, ctx);
+            }
+        } else {
+            if self.dialog == Dialog::None && self.pending_confirm.is_none() {
+                self.handle_shortcuts(ctx, &mut actions);
+            }
+            self.show_menu_bar(ctx, &mut actions);
+            self.show_toolbar(ctx, &mut actions);
+            self.show_status_bar(ctx, &mut actions);
+
+            if self.bottom_visible {
+                self.show_bottom_panel(ctx);
+            }
+
+            let mut explorer_out: Option<explorer::ExplorerOutput> = None;
+            if self.workspace.is_some() {
+                let active_path = self
+                    .active
+                    .and_then(|i| self.docs.get(i))
+                    .map(|d| d.path.clone());
+                let startup = self.startup_project.clone();
+                egui::SidePanel::right("vcs_explorer")
+                    .resizable(true)
+                    .default_width(310.0)
+                    .width_range(190.0..=560.0)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(theme::PANEL_BG)
+                            .inner_margin(egui::Margin::symmetric(6, 6)),
+                    )
+                    .show(ctx, |ui| {
+                        if let Some(ws) = &self.workspace {
+                            let output = explorer::show(
+                                ui,
+                                &mut self.explorer,
+                                &ws.tree,
+                                &ws.vulnerable,
+                                ws.audit_done,
+                                ws.has_packages,
+                                ws.solution.is_some(),
+                                ws.solution.as_ref().map(|sol| sol.name.as_str()),
+                                active_path.as_deref(),
+                                startup.as_deref(),
+                                if ws.git_is_repo {
+                                    ws.git_branch.as_deref()
+                                } else {
+                                    None
+                                },
+                            );
+                            explorer_out = Some(output);
+                        }
+                    });
+            }
+
+            if let Some(out) = explorer_out {
+                if let Some(path) = out.open_file {
+                    self.open_file(path, ctx);
+                }
+                if let Some(path) = out.startup_project {
+                    let name = path
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    self.startup_project = Some(path);
+                    self.log(
+                        LogSource::App,
+                        theme::TEXT_DIM,
+                        format!("Proyecto de inicio establecido: {name}"),
+                    );
+                    self.set_status(format!("Proyecto de inicio: {name}"));
+                }
+                if let Some(path) = out.build_project {
+                    self.start_build(JobKind::Build, Some(path), false);
+                }
+                if let Some(path) = out.reveal_path {
+                    reveal_in_file_explorer(&path);
+                }
+                if out.refresh {
+                    self.refresh_workspace(ctx);
+                }
+                if out.open_vulnerabilities {
+                    self.nuget_tab = 0;
+                    self.open_dialog(Dialog::NuGet);
+                }
+                if out.audit_requested {
+                    self.spawn_audit();
+                }
+            }
+
+            let mut editor_out: Option<editor::EditorOutput> = None;
+            self.show_central(ctx, &mut actions, &mut editor_out);
+
+            let mut editor_row_height = 18.0f32;
+            let mut popup_anchor: Option<Pos2> = None;
+            if let Some(out) = editor_out {
+                editor_row_height = out.row_height;
+                popup_anchor = out.cursor_screen_pos;
+                self.apply_editor_output(&out);
+            }
+
+            self.show_dialogs(ctx, &mut actions);
+            self.show_confirm_modal(ctx);
+
+            if self.dialog == Dialog::None && self.pending_confirm.is_none() {
+                self.show_completion_popup(ctx, popup_anchor, editor_row_height);
+            }
+
+            for action in actions {
+                self.process_action(action, ctx);
+            }
+        }
+
+        if !self.pending.is_empty() || self.workspace_loading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        if self.runner.is_active() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- status bar, errors & output
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Clone)]
+struct ErrorRow {
+    path: Option<PathBuf>,
+    line: usize,
+    col: usize,
+    severity: ErrSeverity,
+    code: Option<String>,
+    message: String,
+    project: Option<String>,
+    roslyn: bool,
+}
+
+impl App {
+    fn collect_error_rows(&self) -> Vec<ErrorRow> {
+        let mut rows = Vec::new();
+        for (key, diags) in &self.diagnostics {
+            for diag in diags {
+                if diag.severity == "hidden" {
+                    continue;
+                }
+                let severity = match diag.severity.as_str() {
+                    "error" => ErrSeverity::Error,
+                    "warning" => ErrSeverity::Warning,
+                    _ => ErrSeverity::Info,
+                };
+                rows.push(ErrorRow {
+                    path: Some(PathBuf::from(key)),
+                    line: diag.line,
+                    col: diag.col,
+                    severity,
+                    code: diag.code.clone(),
+                    message: diag.message.clone(),
+                    project: None,
+                    roslyn: true,
+                });
+            }
+        }
+        let root = self.workspace_root();
+        for diag in &self.build_diags {
+            let severity = match diag.severity {
+                DiagnosticSeverity::Error => ErrSeverity::Error,
+                DiagnosticSeverity::Warning => ErrSeverity::Warning,
+                DiagnosticSeverity::Info => ErrSeverity::Info,
+            };
+            let mut path = diag.path.clone();
+            if let Some(p) = &path {
+                if p.is_relative() {
+                    if let Some(root) = &root {
+                        path = Some(root.join(p));
+                    }
+                }
+            }
+            rows.push(ErrorRow {
+                path,
+                line: diag.line.saturating_sub(1),
+                col: diag.col.saturating_sub(1),
+                severity,
+                code: diag.code.clone(),
+                message: diag.message.clone(),
+                project: diag.project.clone(),
+                roslyn: false,
+            });
+        }
+        fn rank(sev: ErrSeverity) -> u8 {
+            match sev {
+                ErrSeverity::Error => 0,
+                ErrSeverity::Warning => 1,
+                ErrSeverity::Info => 2,
+            }
+        }
+        rows.sort_by(|a, b| {
+            rank(a.severity)
+                .cmp(&rank(b.severity))
+                .then_with(|| a.path.cmp(&b.path))
+                .then_with(|| a.line.cmp(&b.line))
+                .then_with(|| a.col.cmp(&b.col))
+                .then_with(|| a.message.cmp(&b.message))
+        });
+        rows.dedup_by(|a, b| {
+            a.path == b.path
+                && a.line == b.line
+                && a.col == b.col
+                && a.code == b.code
+                && a.message == b.message
+        });
+        rows
+    }
+
+    fn show_status_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        let jobs = self.runner.active_jobs();
+        let mut stop_job: Option<u64> = None;
+        let mut open_git = false;
+        let mut git_init = false;
+        let mut git_select = false;
+        let has_workspace = self.workspace.is_some();
         egui::TopBottomPanel::bottom("vcs_status")
             .exact_height(26.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(ACCENT)
-                    .inner_margin(egui::Margin::symmetric(10, 4)),
+                    .fill(theme::STATUS_BG)
+                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     ui.label(
                         RichText::new(&self.status)
-                            .color(Color32::WHITE)
-                            .size(12.0),
+                            .size(11.5)
+                            .color(theme::TEXT),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (id, _kind, label) in &jobs {
                         ui.label(
-                            RichText::new(&self.sidecar_status)
-                                .color(Color32::WHITE)
-                                .size(12.0),
+                            RichText::new(format!("● {label}"))
+                                .size(11.0)
+                                .color(theme::ACCENT_YELLOW),
                         );
-                        ui.label(RichText::new("|").color(Color32::WHITE).size(12.0));
-                        if let Some(doc) = self.active.and_then(|idx| self.docs.get(idx)) {
+                        if icons::small_button(ui, Icon::Close, "Cancelar proceso", true).clicked() {
+                            stop_job = Some(*id);
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Roslyn diagnostics status.
+                        let roslyn_color = if self.sidecar_status.contains("listo") {
+                            SUCCESS
+                        } else if self.sidecar_status.contains("error")
+                            || self.sidecar_status.contains("no encontrado")
+                            || self.sidecar_status.contains("finalizado")
+                        {
+                            ERROR
+                        } else {
+                            WARNING
+                        };
+                        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        ui.painter().circle_filled(dot_rect.center(), 3.0, roslyn_color);
+                        ui.label(
+                            RichText::new(self.sidecar_status.clone())
+                                .size(11.0)
+                                .color(theme::TEXT_DIM),
+                        );
+                        status_sep(ui);
+                        ui.label(RichText::new("C#").size(11.0).color(theme::TEXT));
+                        status_sep(ui);
+                        if let Some(doc) = self.active.and_then(|i| self.docs.get(i)) {
                             let (line, col) = doc.char_to_line_col(doc.cursor);
                             ui.label(
                                 RichText::new(format!("Ln {}, Col {}", line + 1, col + 1))
-                                    .color(Color32::WHITE)
-                                    .size(12.0),
+                                    .size(11.0)
+                                    .color(theme::TEXT),
                             );
-                            ui.label(RichText::new("|").color(Color32::WHITE).size(12.0));
+                            status_sep(ui);
                         }
-                        ui.label(RichText::new("C#").color(Color32::WHITE).size(12.0));
+                        ui.label(
+                            RichText::new(&self.config)
+                                .size(11.0)
+                                .color(theme::TEXT_DIM),
+                        );
+                        status_sep(ui);
+
+                        // Source control area.
+                        let git_info = self.workspace.as_ref().map(|ws| {
+                            (ws.git_is_repo, ws.git_branch.clone(), ws.git_dirty)
+                        });
+                        match git_info {
+                            Some((true, branch, dirty)) => {
+                                let branch = branch.unwrap_or_else(|| "HEAD".into());
+                                let text = if dirty {
+                                    format!("{branch} *")
+                                } else {
+                                    branch
+                                };
+                                let resp = ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(text)
+                                                .size(11.0)
+                                                .color(theme::TEXT),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Cambios y estado de Git");
+                                if resp.clicked() {
+                                    open_git = true;
+                                }
+                                if icons::small_button(ui, Icon::Git, "Git", true).clicked() {
+                                    open_git = true;
+                                }
+                            }
+                            _ => {
+                                let select = ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new("Seleccionar repositorio")
+                                                .size(11.0)
+                                                .color(theme::TEXT_DIM),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Abrir el panel de Git o seleccionar un repositorio");
+                                if select.clicked() {
+                                    git_select = true;
+                                }
+                                ui.label(
+                                    RichText::new("|")
+                                        .size(11.0)
+                                        .color(theme::TEXT_FAINT),
+                                );
+                                let add = ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new("Agregar al control de código fuente")
+                                                .size(11.0)
+                                                .color(theme::TEXT),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Inicializar un repositorio Git en esta carpeta");
+                                if add.clicked() {
+                                    git_init = true;
+                                }
+                                if icons::small_button(ui, Icon::Git, "Control de código fuente", true).clicked() {
+                                    git_select = true;
+                                }
+                            }
+                        }
                     });
                 });
             });
-
-        let mut open_at: Option<(PathBuf, usize, usize)> = None;
-
-        // 5. Bottom panel (Problems / Output).
-        if self.bottom_visible {
-            egui::TopBottomPanel::bottom("vcs_bottom")
-                .resizable(true)
-                .default_height(180.0)
-                .height_range(80.0..=520.0)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(CHROME_BG)
-                        .inner_margin(egui::Margin::symmetric(8, 6)),
-                )
-                .show(ctx, |ui| {
-                    let problem_count: usize = self
-                        .diagnostics
-                        .values()
-                        .flat_map(|diags| diags.iter())
-                        .filter(|d| d.severity != "hidden")
-                        .count();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(
-                                self.bottom_tab == BottomTab::Problems,
-                                format!("Problemas ({problem_count})"),
-                            )
-                            .clicked()
-                        {
-                            self.bottom_tab = BottomTab::Problems;
-                        }
-                        if ui
-                            .selectable_label(self.bottom_tab == BottomTab::Output, "Salida")
-                            .clicked()
-                        {
-                            self.bottom_tab = BottomTab::Output;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
-                                self.bottom_visible = false;
-                            }
-                            if self.bottom_tab == BottomTab::Output && ui.small_button("Limpiar").clicked() {
-                                self.logs.clear();
-                            }
-                        });
-                    });
-                    ui.separator();
-                    match self.bottom_tab {
-                        BottomTab::Problems => {
-                            let mut entries: Vec<(String, &Diagnostic)> = Vec::new();
-                            for (key, diags) in &self.diagnostics {
-                                for diag in diags {
-                                    if diag.severity != "hidden" {
-                                        entries.push((key.clone(), diag));
-                                    }
-                                }
-                            }
-                            entries.sort_by(|a, b| {
-                                a.0.cmp(&b.0)
-                                    .then(a.1.line.cmp(&b.1.line))
-                                    .then(a.1.col.cmp(&b.1.col))
-                            });
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    if entries.is_empty() {
-                                        ui.label(
-                                            RichText::new("Sin problemas detectados.")
-                                                .color(TEXT_DIM)
-                                                .size(12.5),
-                                        );
-                                    }
-                                    for (key, diag) in &entries {
-                                        let (icon, color) = match diag.severity.as_str() {
-                                            "error" => ("✖", ERROR),
-                                            "warning" => ("⚠", WARN),
-                                            _ => ("ℹ", Color32::from_rgb(0x4F, 0xC1, 0xFF)),
-                                        };
-                                        let file = Path::new(key)
-                                            .file_name()
-                                            .map(|n| n.to_string_lossy().to_string())
-                                            .unwrap_or_else(|| key.clone());
-                                        let text = format!(
-                                            "{icon}  {file}  {}  [{}]  (L{}, C{})",
-                                            diag.message,
-                                            diag.code.as_deref().unwrap_or(""),
-                                            diag.line + 1,
-                                            diag.col + 1
-                                        );
-                                        let resp = ui.add(
-                                            egui::Label::new(
-                                                RichText::new(text).color(color).size(12.5),
-                                            )
-                                            .sense(egui::Sense::click()),
-                                        );
-                                        if resp.clicked() {
-                                            open_at = Some((
-                                                PathBuf::from(key),
-                                                diag.line,
-                                                diag.col,
-                                            ));
-                                        }
-                                    }
-                                });
-                        }
-                        BottomTab::Output => {
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .stick_to_bottom(true)
-                                .show(ui, |ui| {
-                                    for line in &self.logs {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(line)
-                                                    .monospace()
-                                                    .size(12.0)
-                                                    .color(TEXT_DIM),
-                                            )
-                                            .selectable(true),
-                                        );
-                                    }
-                                });
-                        }
+        if let Some(id) = stop_job {
+            if self.runner.stop(id) {
+                if id == self.audit_job.unwrap_or(0) {
+                    self.audit_job = None;
+                    if let Some(ws) = self.workspace.as_mut() {
+                        ws.audit_running = false;
                     }
-                });
+                }
+                self.set_status("Cancelando proceso…");
+            }
         }
+        if open_git || git_select {
+            self.open_dialog(Dialog::Git);
+        }
+        if git_init {
+            if has_workspace {
+                actions.push(UiAction::GitInit);
+            } else {
+                actions.push(UiAction::OpenFolder);
+            }
+        }
+    }
 
-        let mut open_file_req: Option<PathBuf> = None;
+    fn show_bottom_panel(&mut self, ctx: &egui::Context) {
+        let rows = self.collect_error_rows();
+        let error_count = rows
+            .iter()
+            .filter(|r| r.severity == ErrSeverity::Error)
+            .count();
+        let warning_count = rows
+            .iter()
+            .filter(|r| r.severity == ErrSeverity::Warning)
+            .count();
+        let mut clicked_error: Option<ErrorRow> = None;
+        let mut close_panel = false;
+        let mut clear_logs = false;
+        let mut set_tab: Option<BottomTab> = None;
 
-        // 6. Solution explorer.
-        if let Some(ws) = &self.workspace {
-            let active_key = self
-                .active
-                .and_then(|idx| self.docs.get(idx))
-                .map(|doc| path_key(&doc.path));
-            egui::SidePanel::left("vcs_explorer")
-                .resizable(true)
-                .default_width(260.0)
-                .width_range(160.0..=480.0)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(CHROME_BG)
-                        .inner_margin(egui::Margin::symmetric(6, 6)),
-                )
-                .show(ctx, |ui| {
-                    let root_name = ws
-                        .root
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_uppercase())
-                        .unwrap_or_else(|| "EXPLORADOR".into());
-                    ui.label(
-                        RichText::new(format!("EXPLORADOR · {root_name}"))
-                            .color(TEXT_DIM)
-                            .size(11.0)
-                            .strong(),
+        egui::TopBottomPanel::bottom("vcs_bottom")
+            .resizable(true)
+            .default_height(230.0)
+            .height_range(90.0..=560.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let errors_selected = self.bottom_tab == BottomTab::Errors;
+                    let errors_label = ui.selectable_label(
+                        errors_selected,
+                        RichText::new("Lista de errores")
+                            .size(12.0)
+                            .color(if errors_selected { theme::TEXT_BRIGHT } else { theme::TEXT_DIM }),
                     );
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if ws.tree.is_empty() {
-                                ui.label(
-                                    RichText::new("Carpeta vacía o sin archivos legibles.")
-                                        .color(TEXT_DIM)
-                                        .size(12.0),
-                                );
-                            }
-                            render_tree(ui, &ws.tree, active_key.as_deref(), &mut open_file_req, 0);
-                        });
-                });
-        }
+                    if errors_label.clicked() {
+                        set_tab = Some(BottomTab::Errors);
+                    }
+                    icons::row_icon(ui, Icon::Error, 12.0);
+                    ui.label(RichText::new(error_count.to_string()).size(11.0).color(ERROR));
+                    icons::row_icon(ui, Icon::Warning, 12.0);
+                    ui.label(
+                        RichText::new(warning_count.to_string())
+                            .size(11.0)
+                            .color(WARNING),
+                    );
 
-        // 7. Central area: tabs + editor / welcome.
-        let mut editor_out: Option<editor::EditorOutput> = None;
+                    let output_selected = self.bottom_tab == BottomTab::Output;
+                    let output_label = ui.selectable_label(
+                        output_selected,
+                        RichText::new("Salida")
+                            .size(12.0)
+                            .color(if output_selected { theme::TEXT_BRIGHT } else { theme::TEXT_DIM }),
+                    );
+                    if output_label.clicked() {
+                        set_tab = Some(BottomTab::Output);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::small_button(ui, Icon::Close, "Cerrar panel", true).clicked() {
+                            close_panel = true;
+                        }
+                        if self.bottom_tab == BottomTab::Output {
+                            if ui
+                                .add(egui::Button::new(RichText::new("Limpiar").size(11.0)).frame(false))
+                                .clicked()
+                            {
+                                clear_logs = true;
+                            }
+                            egui::ComboBox::from_id_salt("vcs_output_filter")
+                                .width(112.0)
+                                .selected_text(
+                                    RichText::new(
+                                        self.output_filter
+                                            .map(LogSource::label)
+                                            .unwrap_or("Todo"),
+                                    )
+                                    .size(11.0)
+                                    .color(theme::TEXT),
+                                )
+                                .show_ui(ui, |ui| {
+                                    let mut current = self.output_filter;
+                                    ui.selectable_value(&mut current, None, "Todo");
+                                    for source in [
+                                        LogSource::Build,
+                                        LogSource::Run,
+                                        LogSource::Audit,
+                                        LogSource::Git,
+                                        LogSource::Android,
+                                        LogSource::App,
+                                        LogSource::Roslyn,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut current,
+                                            Some(source),
+                                            source.label(),
+                                        );
+                                    }
+                                    self.output_filter = current;
+                                });
+                            ui.label(
+                                RichText::new("Mostrar salida de:")
+                                    .size(11.0)
+                                    .color(theme::TEXT_FAINT),
+                            );
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                ui.separator();
+
+                match self.bottom_tab {
+                    BottomTab::Errors => {
+                        ui.add_space(2.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("vcs_errors_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if rows.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("No se detectaron errores ni advertencias.")
+                                            .size(12.0)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    return;
+                                }
+                                let width = ui.available_width();
+                                let font = FontId::proportional(12.0);
+                                let mono_font = FontId::monospace(11.0);
+                                for row in &rows {
+                                    let (rect, response) =
+                                        ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+                                    if response.hovered() {
+                                        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+                                    }
+                                    let (sev_color, icon) = match row.severity {
+                                        ErrSeverity::Error => (ERROR, Icon::Error),
+                                        ErrSeverity::Warning => (WARNING, Icon::Warning),
+                                        ErrSeverity::Info => (INFO, Icon::Info),
+                                    };
+                                    icons::paint(
+                                        ui.painter(),
+                                        Rect::from_center_size(
+                                            Pos2::new(rect.min.x + 10.0, rect.center().y),
+                                            Vec2::splat(13.0),
+                                        ),
+                                        icon,
+                                        sev_color,
+                                    );
+                                    let code = row.code.clone().unwrap_or_default();
+                                    let code_x = rect.min.x + 24.0;
+                                    let code_max = 64.0;
+                                    let code_text = fit_text(ui, &code, &mono_font, code_max);
+                                    ui.painter().text(
+                                        Pos2::new(code_x, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        code_text,
+                                        mono_font.clone(),
+                                        theme::TEXT_DIM,
+                                    );
+                                    let msg_x = code_x + code_max + 8.0;
+                                    let file_w = 240.0;
+                                    let msg_w = (rect.max.x - msg_x - file_w - 12.0).max(100.0);
+                                    let message = fit_text(ui, &row.message, &font, msg_w);
+                                    ui.painter().text(
+                                        Pos2::new(msg_x, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        message,
+                                        font.clone(),
+                                        theme::TEXT,
+                                    );
+                                    let file_text = match &row.path {
+                                        Some(path) => {
+                                            let name = path
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| path.display().to_string());
+                                            match &row.project {
+                                                Some(project) => format!(
+                                                    "{name} ({},{}) · {project}",
+                                                    row.line + 1,
+                                                    row.col + 1
+                                                ),
+                                                None => format!(
+                                                    "{name} ({},{})",
+                                                    row.line + 1,
+                                                    row.col + 1
+                                                ),
+                                            }
+                                        }
+                                        None => row
+                                            .project
+                                            .clone()
+                                            .unwrap_or_else(|| "—".to_string()),
+                                    };
+                                    let file_text = fit_text(ui, &file_text, &font, file_w);
+                                    ui.painter().text(
+                                        Pos2::new(rect.max.x - 6.0, rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        file_text,
+                                        font.clone(),
+                                        theme::TEXT_DIM,
+                                    );
+                                    if response.clicked() {
+                                        clicked_error = Some(row.clone());
+                                    }
+                                    response.on_hover_text(&row.message);
+                                }
+                            });
+                    }
+                    BottomTab::Output => {
+                        ui.add_space(2.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("vcs_output_scroll")
+                            .auto_shrink([false, false])
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                let filter = self.output_filter;
+                                for line in self
+                                    .logs
+                                    .iter()
+                                    .filter(|l| filter.map(|f| l.source == f).unwrap_or(true))
+                                {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&line.text)
+                                                .font(FontId::monospace(11.5))
+                                                .color(line.color),
+                                        )
+                                        .selectable(true),
+                                    );
+                                }
+                            });
+                    }
+                }
+            });
+
+        if close_panel {
+            self.bottom_visible = false;
+        }
+        if clear_logs {
+            self.logs.clear();
+        }
+        if let Some(tab) = set_tab {
+            self.bottom_tab = tab;
+        }
+        if let Some(row) = clicked_error {
+            if let Some(path) = row.path.clone() {
+                self.open_file(path, ctx);
+                if let Some(idx) = self.active {
+                    let name = {
+                        let doc = &mut self.docs[idx];
+                        let max_line = doc.line_count().saturating_sub(1);
+                        let line = row.line.min(max_line);
+                        let offset = if row.roslyn {
+                            doc.roslyn_pos_to_char(line, row.col)
+                        } else {
+                            doc.line_col_to_char(line, row.col)
+                        };
+                        doc.set_cursor(offset, false);
+                        doc.path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    };
+                    self.scroll_to_cursor = true;
+                    self.highlight_key = None;
+                    self.invalidate_completion();
+                    self.set_status(format!(
+                        "{name}, L{}, C{}",
+                        row.line + 1,
+                        row.col + 1
+                    ));
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+                }
+            } else {
+                self.set_status(row.message.clone());
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- central area, tabs & empty state
+
+impl App {
+    fn show_central(
+        &mut self,
+        ctx: &egui::Context,
+        actions: &mut Vec<UiAction>,
+        editor_out: &mut Option<editor::EditorOutput>,
+    ) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(editor::EDITOR_BG))
+            .frame(egui::Frame::NONE.fill(theme::EDITOR_BG))
             .show(ctx, |ui| {
                 if self.docs.is_empty() {
-                    welcome_screen(ui, &mut actions);
+                    self.show_empty_state(ui, actions);
                     return;
                 }
 
                 let mut switch_to: Option<usize> = None;
-                let mut close_idx: Option<usize> = None;
-                egui::ScrollArea::horizontal()
-                    .id_salt("vcs_tabbar")
-                    .auto_shrink([false, true])
+                let mut close_tab: Option<usize> = None;
+                let mut save_tab: Option<usize> = None;
+                let mut save_as_tab: Option<usize> = None;
+                let mut close_others: Option<usize> = None;
+                let mut close_all_clean = false;
+                let mut copy_path: Option<PathBuf> = None;
+                let tab_h = 31.0f32;
+
+                egui::Frame::NONE
+                    .fill(theme::TAB_INACTIVE_BG)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (i, doc) in self.docs.iter().enumerate() {
-                                let active = Some(i) == self.active;
-                                let file_name = doc
-                                    .path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| doc.path.display().to_string());
-                                let title = if doc.dirty {
-                                    format!("• {file_name}")
-                                } else {
-                                    file_name
-                                };
-                                if active {
-                                    ui.label(
-                                        RichText::new(title)
-                                            .color(Color32::WHITE)
-                                            .size(13.0)
-                                            .strong(),
-                                    );
-                                } else if ui
-                                    .selectable_label(false, RichText::new(title).size(13.0))
-                                    .clicked()
-                                {
-                                    switch_to = Some(i);
-                                }
-                                if ui.small_button("×").clicked() {
-                                    close_idx = Some(i);
-                                }
-                                ui.label(RichText::new("|").color(BORDER).size(13.0));
-                            }
-                        });
+                        egui::ScrollArea::horizontal()
+                            .id_salt("vcs_tabbar")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let font = FontId::proportional(12.0);
+                                    for (i, doc) in self.docs.iter().enumerate() {
+                                        let active = Some(i) == self.active;
+                                        let file_name = doc
+                                            .path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| doc.path.display().to_string());
+                                        let label = fit_text(ui, &file_name, &font, 190.0);
+                                        let text_w = ui.fonts(|f| {
+                                            f.layout_no_wrap(label.clone(), font.clone(), theme::TEXT)
+                                                .size()
+                                                .x
+                                        });
+                                        let icon = solution::icon_for_file(&file_name);
+                                        let pad_l = 10.0f32;
+                                        let pad_r = 8.0f32;
+                                        let close_w = 20.0f32;
+                                        let dirty_w = if doc.dirty { 12.0 } else { 0.0 };
+                                        let tab_w =
+                                            pad_l + 15.0 + 6.0 + text_w + dirty_w + 4.0 + close_w + pad_r;
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            Vec2::new(tab_w, tab_h),
+                                            Sense::click(),
+                                        );
+                                        let hover_pos = response.hover_pos();
+                                        let close_rect = Rect::from_center_size(
+                                            Pos2::new(
+                                                rect.max.x - pad_r - close_w * 0.5,
+                                                rect.center().y,
+                                            ),
+                                            Vec2::splat(18.0),
+                                        );
+                                        let close_hovered = hover_pos
+                                            .map(|p| close_rect.contains(p))
+                                            .unwrap_or(false);
+                                        let fill = if active {
+                                            theme::TAB_ACTIVE_BG
+                                        } else if response.hovered() {
+                                            theme::CHROME_BG
+                                        } else {
+                                            theme::TAB_INACTIVE_BG
+                                        };
+                                        ui.painter().rect_filled(rect, 0.0, fill);
+                                        if active {
+                                            ui.painter().rect_filled(
+                                                Rect::from_min_size(
+                                                    rect.min,
+                                                    Vec2::new(rect.width(), 2.0),
+                                                ),
+                                                0.0,
+                                                theme::ACCENT,
+                                            );
+                                            ui.painter().line_segment(
+                                                [
+                                                    Pos2::new(rect.max.x, rect.min.y),
+                                                    Pos2::new(rect.max.x, rect.max.y),
+                                                ],
+                                                Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                                            );
+                                        } else {
+                                            ui.painter().line_segment(
+                                                [
+                                                    Pos2::new(rect.max.x, rect.min.y + 7.0),
+                                                    Pos2::new(rect.max.x, rect.max.y - 7.0),
+                                                ],
+                                                Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                                            );
+                                        }
+                                        let icon_rect = Rect::from_center_size(
+                                            Pos2::new(rect.min.x + pad_l + 7.0, rect.center().y),
+                                            Vec2::splat(15.0),
+                                        );
+                                        icons::paint(
+                                            ui.painter(),
+                                            icon_rect,
+                                            icon,
+                                            icon.tint(),
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(
+                                                rect.min.x + pad_l + 15.0 + 6.0,
+                                                rect.center().y,
+                                            ),
+                                            Align2::LEFT_CENTER,
+                                            &label,
+                                            font.clone(),
+                                            if active {
+                                                theme::TEXT_BRIGHT
+                                            } else {
+                                                theme::TEXT_DIM
+                                            },
+                                        );
+                                        if doc.dirty {
+                                            let dot = Pos2::new(
+                                                rect.max.x
+                                                    - pad_r
+                                                    - close_w
+                                                    - 4.0
+                                                    - dirty_w * 0.5
+                                                    + 2.0,
+                                                rect.center().y,
+                                            );
+                                            ui.painter().circle_filled(
+                                                dot,
+                                                3.0,
+                                                theme::ACCENT_YELLOW,
+                                            );
+                                        }
+                                        if close_hovered {
+                                            ui.painter().rect_filled(close_rect, 3.0, theme::HOVER);
+                                        }
+                                        icons::paint(
+                                            ui.painter(),
+                                            Rect::from_center_size(
+                                                close_rect.center(),
+                                                Vec2::splat(10.0),
+                                            ),
+                                            Icon::Close,
+                                            if close_hovered || active {
+                                                theme::TEXT_BRIGHT
+                                            } else {
+                                                theme::TEXT_DIM
+                                            },
+                                        );
+
+                                        if response.clicked_by(egui::PointerButton::Middle) {
+                                            close_tab = Some(i);
+                                        } else if response.clicked() {
+                                            if close_hovered {
+                                                close_tab = Some(i);
+                                            } else {
+                                                switch_to = Some(i);
+                                            }
+                                        }
+
+                                        let path = doc.path.clone();
+                                        let tip = path.display().to_string();
+                                        let response = response.on_hover_text(tip);
+                                        response.context_menu(|ui| {
+                                            ui.set_min_width(220.0);
+                                            if ui.button("Guardar").clicked() {
+                                                save_tab = Some(i);
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Guardar como…").clicked() {
+                                                save_as_tab = Some(i);
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui.button("Cerrar").clicked() {
+                                                close_tab = Some(i);
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Cerrar las demás").clicked() {
+                                                close_others = Some(i);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button("Cerrar todas las guardadas")
+                                                .clicked()
+                                            {
+                                                close_all_clean = true;
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui.button("Copiar ruta de acceso").clicked() {
+                                                copy_path = Some(path.clone());
+                                                ui.close_menu();
+                                            }
+                                        });
+                                    }
+                                });
+                            });
                     });
+
+                let mut focus_editor = false;
                 if let Some(i) = switch_to {
                     self.switch_to(i);
-                    needs_repaint = true;
+                    focus_editor = true;
                 }
-                if let Some(i) = close_idx {
-                    self.close_tab(i);
-                    needs_repaint = true;
+                if let Some(i) = save_tab {
+                    self.switch_to(i);
+                    self.save_active();
                 }
-                ui.separator();
+                if let Some(i) = save_as_tab {
+                    self.switch_to(i);
+                    self.save_as(ctx);
+                }
+                if let Some(keep) = close_others {
+                    let keep_key = self.docs.get(keep).map(|d| solution::path_key(&d.path));
+                    if let Some(keep_key) = keep_key {
+                        let mut idx = self.docs.len();
+                        while idx > 0 {
+                            idx -= 1;
+                            if solution::path_key(&self.docs[idx].path) != keep_key
+                                && !self.docs[idx].dirty
+                            {
+                                self.close_tab_now(idx);
+                            }
+                        }
+                        if let Some(new_idx) = self
+                            .docs
+                            .iter()
+                            .position(|d| solution::path_key(&d.path) == keep_key)
+                        {
+                            self.switch_to(new_idx);
+                            self.active = Some(new_idx);
+                        }
+                    }
+                }
+                if close_all_clean {
+                    let mut idx = self.docs.len();
+                    while idx > 0 {
+                        idx -= 1;
+                        if !self.docs[idx].dirty {
+                            self.close_tab_now(idx);
+                        }
+                    }
+                }
+                if let Some(i) = close_tab {
+                    self.request_close_tab(i);
+                }
+                if let Some(path) = copy_path {
+                    ctx.copy_text(path.to_string_lossy().to_string());
+                    self.set_status("Ruta copiada al portapapeles");
+                }
+                if focus_editor && self.active.is_some() {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+                }
+
+                if self.docs.is_empty() {
+                    self.show_empty_state(ui, actions);
+                    return;
+                }
+
+                // Breadcrumb / navigation bar.
+                if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
+                    let path = self.docs[idx].path.clone();
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let icon = solution::icon_for_file(&name);
+                    let relative = self
+                        .workspace
+                        .as_ref()
+                        .and_then(|ws| path.strip_prefix(&ws.root).ok().map(|p| p.to_path_buf()))
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    let language = language_label(&name);
+                    egui::Frame::NONE
+                        .fill(theme::EDITOR_BG)
+                        .inner_margin(egui::Margin::symmetric(12, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                icons::paint(ui.painter(), icon_rect, icon, icon.tint());
+                                let parts: Vec<&str> = relative
+                                    .split(['\\', '/'])
+                                    .filter(|part| !part.is_empty())
+                                    .collect();
+                                for (n, part) in parts.iter().enumerate() {
+                                    if n > 0 {
+                                        ui.label(
+                                            RichText::new("›")
+                                                .size(11.0)
+                                                .color(theme::TEXT_FAINT),
+                                        );
+                                    }
+                                    let last = n + 1 == parts.len();
+                                    ui.label(
+                                        RichText::new(*part)
+                                            .size(11.0)
+                                            .color(if last { theme::TEXT } else { theme::TEXT_DIM }),
+                                    );
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(language)
+                                            .size(10.5)
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                    ui.label(
+                                        RichText::new("·")
+                                            .size(10.5)
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                    ui.label(
+                                        RichText::new("UTF-8")
+                                            .size(10.5)
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                });
+                            });
+                        });
+                }
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(ui.min_rect().min.x, ui.cursor().top()),
+                        Pos2::new(ui.max_rect().max.x, ui.cursor().top()),
+                    ],
+                    Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                );
 
                 if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
-                    let key = path_key(&self.docs[idx].path);
+                    let key = solution::path_key(&self.docs[idx].path);
                     let rev = self.docs[idx].revision;
                     let needs_highlight = match &self.highlight_key {
                         Some((k, r)) => *k != key || *r != rev,
@@ -1061,244 +4535,2365 @@ impl eframe::App for App {
                         }
                         None => false,
                     };
+                    let scroll = self.scroll_to_cursor;
                     let out = editor::show(
                         ui,
                         &mut self.docs[idx],
                         &self.highlight,
                         &diags,
                         popup_active,
+                        scroll,
                     );
-                    editor_out = Some(out);
+                    self.scroll_to_cursor = false;
+                    *editor_out = Some(out);
                 }
             });
+    }
 
-        // 8. Apply editor output (text sync, completion requests/actions).
-        let mut editor_row_height = 18.0f32;
-        let mut popup_anchor: Option<Pos2> = None;
-        if let Some(out) = editor_out {
-            editor_row_height = out.row_height;
-            popup_anchor = out.cursor_screen_pos;
-            if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
-                if let Some(action) = out.completion_action {
-                    match action {
-                        CompletionAction::Move(delta) => {
-                            let len = {
-                                let doc = &self.docs[idx];
-                                self.completion
-                                    .as_ref()
-                                    .map(|comp| filtered_completion_indices(doc, comp).len())
-                                    .unwrap_or(0)
-                            };
-                            if let Some(comp) = self.completion.as_mut() {
-                                if len > 0 {
-                                    let current = comp.selected.min(len - 1) as i32;
-                                    comp.selected = (current + delta).rem_euclid(len as i32) as usize;
+    fn apply_editor_output(&mut self, out: &editor::EditorOutput) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if let Some(action) = out.completion_action {
+            match action {
+                CompletionAction::Move(delta) => {
+                    let len = {
+                        let doc = &self.docs[idx];
+                        self.completion
+                            .as_ref()
+                            .map(|comp| filtered_completion_indices(doc, comp).len())
+                            .unwrap_or(0)
+                    };
+                    if let Some(comp) = self.completion.as_mut() {
+                        if len > 0 {
+                            let current = comp.selected.min(len - 1) as i32;
+                            comp.selected = (current + delta).rem_euclid(len as i32) as usize;
+                        }
+                    }
+                }
+                CompletionAction::Accept => self.accept_completion(),
+                CompletionAction::Dismiss => self.invalidate_completion(),
+            }
+        }
+        if out.text_changed {
+            self.highlight_key = None;
+            self.send_document_for_active();
+            if self.completion.is_some() && out.request_completion.is_none() {
+                self.invalidate_completion();
+            }
+        }
+        if let Some(request) = out.request_completion {
+            if let Some(comp) = self.completion.as_mut() {
+                comp.selected = 0;
+            }
+            self.request_completion(request.explicit);
+        }
+    }
+
+    fn show_empty_state(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
+        let workspace_summary = self.workspace.as_ref().map(|ws| {
+            let name = ws
+                .solution
+                .as_ref()
+                .map(|sol| sol.name.clone())
+                .unwrap_or_else(|| {
+                    ws.root
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| ws.root.display().to_string())
+                });
+            let projects: Vec<(String, String, bool)> = ws
+                .solution
+                .as_ref()
+                .map(|sol| {
+                    sol.projects
+                        .iter()
+                        .map(|p| (p.name.clone(), p.target_label(), p.is_executable))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (name, ws.root.clone(), projects, ws.solution.is_some())
+        });
+
+        let avail = ui.max_rect();
+        match workspace_summary {
+            Some((name, root, projects, has_solution)) => {
+                let width = 640.0f32.min(avail.width() - 40.0).max(360.0);
+                let height = (avail.height() - 30.0).max(200.0);
+                let rect = Rect::from_center_size(avail.center(), Vec2::new(width, height.min(560.0)));
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(Layout::top_down(Align::Center)),
+                    |ui| {
+                        ui.add_space(20.0);
+                        let icon = if has_solution { Icon::Solution } else { Icon::Folder };
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                        icons::paint(ui.painter(), icon_rect, icon, icon.tint());
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(&name)
+                                .font(theme::semibold(20.0))
+                                .color(theme::TEXT_BRIGHT),
+                        );
+                        ui.label(
+                            RichText::new(root.display().to_string())
+                                .size(11.0)
+                                .color(theme::TEXT_FAINT),
+                        );
+                        ui.add_space(8.0);
+                        if projects.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "No hay proyectos C# en esta carpeta. Puedes editar archivos y crear una solución con Archivo > Nuevo proyecto.",
+                                )
+                                .size(11.5)
+                                .color(theme::TEXT_DIM),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} proyecto(s) · Selecciona un archivo en el Explorador de soluciones o abre uno con Ctrl+O",
+                                    projects.len()
+                                ))
+                                .size(11.5)
+                                .color(theme::TEXT_DIM),
+                            );
+                        }
+                        ui.add_space(14.0);
+                        if !projects.is_empty() {
+                            let mut clicked_project: Option<usize> = None;
+                            egui::ScrollArea::vertical()
+                                .id_salt("vcs_empty_projects")
+                                .max_height(190.0)
+                                .show(ui, |ui| {
+                                    for (i, (proj, target, executable)) in
+                                        projects.iter().enumerate()
+                                    {
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            Vec2::new(width - 16.0, 34.0),
+                                            Sense::click(),
+                                        );
+                                        let fill = if response.hovered() {
+                                            theme::HOVER
+                                        } else {
+                                            theme::PANEL_BG
+                                        };
+                                        ui.painter().rect_filled(rect, 4.0, fill);
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            4.0,
+                                            Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let icon_rect = Rect::from_center_size(
+                                            Pos2::new(rect.min.x + 18.0, rect.center().y),
+                                            Vec2::splat(16.0),
+                                        );
+                                        icons::paint(
+                                            ui.painter(),
+                                            icon_rect,
+                                            Icon::Project,
+                                            Icon::Project.tint(),
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(rect.min.x + 34.0, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            proj,
+                                            FontId::proportional(12.0),
+                                            theme::TEXT,
+                                        );
+                                        if *executable {
+                                            ui.painter().text(
+                                                Pos2::new(rect.max.x - 10.0, rect.center().y),
+                                                Align2::RIGHT_CENTER,
+                                                format!("{target} · inicio"),
+                                                FontId::proportional(10.5),
+                                                theme::SUCCESS,
+                                            );
+                                        } else {
+                                            ui.painter().text(
+                                                Pos2::new(rect.max.x - 10.0, rect.center().y),
+                                                Align2::RIGHT_CENTER,
+                                                target,
+                                                FontId::proportional(10.5),
+                                                theme::TEXT_DIM,
+                                            );
+                                        }
+                                        if response.clicked() {
+                                            clicked_project = Some(i);
+                                        }
+                                    }
+                                });
+                            if clicked_project.is_some() {
+                                // Open the first source file of the solution if nothing else is open.
+                                if let Some(first) = self.first_source_file() {
+                                    self.open_file(first, ui.ctx());
                                 }
                             }
                         }
-                        CompletionAction::Accept => self.accept_completion(),
-                        CompletionAction::Dismiss => self.invalidate_completion(),
-                    }
-                    needs_repaint = true;
-                }
+                        ui.add_space(16.0);
+                        ui.label(
+                            RichText::new("Acciones rápidas")
+                                .font(theme::semibold(11.5))
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                            if quick_action_button(ui, Icon::OpenFile, "Abrir archivo…", "Ctrl+O") {
+                                actions.push(UiAction::OpenFile);
+                            }
+                            if quick_action_button(ui, Icon::Build, "Compilar", "Ctrl+Shift+B") {
+                                actions.push(UiAction::Build);
+                            }
+                            if quick_action_button(ui, Icon::Play, "Ejecutar", "F5") {
+                                actions.push(UiAction::Run);
+                            }
+                            if quick_action_button(ui, Icon::Package, "NuGet", "") {
+                                actions.push(UiAction::OpenNuGet);
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(
+                                "También puedes usar Ctrl+Alt+L para ir al Explorador de soluciones · Ctrl+Space para IntelliSense",
+                            )
+                            .size(10.5)
+                            .color(theme::TEXT_FAINT),
+                        );
+                    },
+                );
+            }
+            None => {
+                let rect = Rect::from_center_size(
+                    avail.center(),
+                    Vec2::new(540.0f32.min(avail.width() - 40.0), 430.0f32.min(avail.height() - 30.0)),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(Layout::top_down(Align::Center)),
+                    |ui| {
+                        ui.add_space(24.0);
+                        let (logo_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
+                        icons::paint(ui.painter(), logo_rect, Icon::VSLogo, theme::ACCENT);
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Visual Studio 2026")
+                                .font(theme::semibold(26.0))
+                                .color(theme::TEXT_BRIGHT),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new("Abre una solución, un proyecto o una carpeta para comenzar")
+                                .size(12.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.add_space(26.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                            if empty_action_card(
+                                ui,
+                                Icon::FolderOpen,
+                                "Abrir carpeta local",
+                                "Edita cualquier carpeta de archivos",
+                                228.0,
+                            ) {
+                                actions.push(UiAction::OpenFolder);
+                            }
+                            if empty_action_card(
+                                ui,
+                                Icon::Solution,
+                                "Abrir proyecto o solución",
+                                "Soluciones .sln, .slnx o .csproj",
+                                228.0,
+                            ) {
+                                actions.push(UiAction::OpenSolution);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                            if empty_action_card(
+                                ui,
+                                Icon::Add,
+                                "Crear un proyecto",
+                                "C#, .NET, MAUI, Blazor y más",
+                                228.0,
+                            ) {
+                                actions.push(UiAction::NewProject);
+                            }
+                            if empty_action_card(
+                                ui,
+                                Icon::Git,
+                                "Clonar un repositorio",
+                                "Obtén código desde Git",
+                                228.0,
+                            ) {
+                                actions.push(UiAction::CloneRepo);
+                            }
+                        });
+                        ui.add_space(20.0);
+                        ui.label(
+                            RichText::new(
+                                "Ctrl+O abrir archivo · Ctrl+Shift+N nuevo proyecto · Ctrl+Shift+O abrir solución · Ctrl+Alt+O abrir carpeta",
+                            )
+                            .size(10.5)
+                            .color(theme::TEXT_FAINT),
+                        );
+                    },
+                );
+            }
+        }
+    }
 
-                if out.text_changed {
-                    self.send_document_for_active();
-                    if self.completion.is_some() && out.request_completion.is_none() {
-                        self.invalidate_completion();
-                    }
-                    needs_repaint = true;
+    fn first_source_file(&self) -> Option<PathBuf> {
+        let ws = self.workspace.as_ref()?;
+        let sol = ws.solution.as_ref()?;
+        for project in &sol.projects {
+            for candidate in ["Program.cs", "Main.cs", "App.xaml.cs", "Form1.cs"] {
+                let path = project.directory.join(candidate);
+                if path.is_file() {
+                    return Some(path);
                 }
-
-                if let Some(request) = out.request_completion {
-                    if let Some(comp) = self.completion.as_mut() {
-                        comp.selected = 0;
-                    }
-                    self.request_completion(request.explicit);
-                    needs_repaint = true;
+            }
+            if let Ok(entries) = std::fs::read_dir(&project.directory) {
+                let mut files: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_file() && solution::extension(path) == "cs")
+                    .collect();
+                files.sort();
+                if let Some(path) = files.into_iter().next() {
+                    return Some(path);
                 }
             }
         }
+        None
+    }
 
-        // 9. Completion popup (drawn on top of everything).
-        if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
-            let filtered = {
-                let doc = &self.docs[idx];
-                self.completion
-                    .as_ref()
-                    .map(|comp| filtered_completion_indices(doc, comp))
-                    .unwrap_or_default()
-            };
-            if self.completion.is_some() && filtered.is_empty() {
-                self.invalidate_completion();
-            } else if let Some(comp) = self.completion.as_mut() {
-                if comp.selected >= filtered.len() {
-                    comp.selected = 0;
-                }
-            }
-            let clicked = if let (Some(comp), Some(anchor)) = (self.completion.as_ref(), popup_anchor) {
-                let items: Vec<&CompletionItem> =
-                    filtered.iter().map(|&i| &comp.items[i]).collect();
-                show_completion_popup(ctx, &items, comp.selected, anchor, editor_row_height)
-            } else {
-                None
-            };
-            if let Some(clicked) = clicked {
-                if let Some(comp) = self.completion.as_mut() {
-                    comp.selected = clicked;
-                }
-                self.accept_completion();
-                needs_repaint = true;
-            }
-        } else {
+    fn show_completion_popup(
+        &mut self,
+        ctx: &egui::Context,
+        anchor: Option<Pos2>,
+        row_height: f32,
+    ) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
             self.completion = None;
+            return;
+        };
+        let filtered = {
+            let doc = &self.docs[idx];
+            self.completion
+                .as_ref()
+                .map(|comp| filtered_completion_indices(doc, comp))
+                .unwrap_or_default()
+        };
+        if self.completion.is_some() && filtered.is_empty() {
+            self.invalidate_completion();
+            return;
+        }
+        let Some(anchor) = anchor else {
+            return;
+        };
+        let clicked = {
+            let Some(comp) = self.completion.as_mut() else {
+                return;
+            };
+            if comp.selected >= filtered.len() {
+                comp.selected = 0;
+            }
+            let items: Vec<&CompletionItem> =
+                filtered.iter().map(|&i| &comp.items[i]).collect();
+            draw_completion_popup(ctx, &items, comp.selected, anchor, row_height)
+        };
+        if let Some(clicked) = clicked {
+            if let Some(comp) = self.completion.as_mut() {
+                comp.selected = clicked;
+            }
+            self.accept_completion();
+        }
+    }
+
+    fn show_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.pending_confirm else {
+            return;
+        };
+        if let ConfirmKind::CloseTab(idx) = kind {
+            if idx >= self.docs.len() {
+                self.pending_confirm = None;
+                return;
+            }
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.pending_confirm = None;
+            return;
         }
 
-        // 10. Explorer / problems navigation requests.
-        if let Some(path) = open_file_req {
-            self.open_file(path, ctx);
-            needs_repaint = true;
+        let (title, message) = match kind {
+            ConfirmKind::CloseTab(idx) => {
+                let name = self
+                    .docs
+                    .get(idx)
+                    .map(|doc| {
+                        doc.path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| doc.path.display().to_string())
+                    })
+                    .unwrap_or_default();
+                (
+                    "Cambios sin guardar".to_string(),
+                    format!(
+                        "¿Deseas guardar los cambios realizados en «{name}» antes de cerrarlo?"
+                    ),
+                )
+            }
+            ConfirmKind::CloseSolution => (
+                "Cambios sin guardar".to_string(),
+                "¿Deseas guardar los cambios de los documentos abiertos antes de cerrar la solución?"
+                    .to_string(),
+            ),
+            ConfirmKind::Exit => (
+                "Cambios sin guardar".to_string(),
+                "¿Deseas guardar los cambios de los documentos abiertos antes de salir?"
+                    .to_string(),
+            ),
+        };
+
+        let mut save_choice: Option<bool> = None;
+        let mut cancel = false;
+
+        let response = egui::Modal::new(egui::Id::new("vcs_confirm_modal"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(470.0);
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                    icons::paint(ui.painter(), icon_rect, Icon::Warning, theme::WARNING);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&title)
+                                .font(theme::semibold(15.0))
+                                .color(theme::TEXT_BRIGHT),
+                        );
+                        ui.label(
+                            RichText::new("Visual Studio 2026")
+                                .size(10.5)
+                                .color(theme::TEXT_FAINT),
+                        );
+                    });
+                });
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(&message)
+                        .size(12.5)
+                        .color(theme::TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Si no guardas los cambios, se perderán.")
+                        .size(11.0)
+                        .color(theme::TEXT_DIM),
+                );
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, "Guardar").clicked() {
+                            save_choice = Some(true);
+                        }
+                        if secondary_button(ui, "No guardar").clicked() {
+                            save_choice = Some(false);
+                        }
+                        if secondary_button(ui, "Cancelar").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        if let Some(save) = save_choice {
+            self.pending_confirm = None;
+            self.apply_confirm(kind, save, ctx);
+        } else if cancel || response.backdrop_response.clicked() {
+            self.pending_confirm = None;
         }
-        if let Some((path, line, column)) = open_at {
-            self.open_file(path, ctx);
-            if let Some(idx) = self.active {
-                let offset = self.docs[idx].roslyn_pos_to_char(line, column);
-                self.docs[idx].set_cursor(offset, false);
-                self.highlight_key = None;
-                self.invalidate_completion();
-                self.status = format!("L{}, C{}", line + 1, column + 1);
+    }
+}
+
+// ---------------------------------------------------------------------- dialogs
+
+impl App {
+    fn show_dialogs(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        match self.dialog {
+            Dialog::None => {}
+            Dialog::NuGet => self.show_nuget_dialog(ctx, actions),
+            Dialog::Emulator => self.show_emulator_dialog(ctx, actions),
+            Dialog::Git => self.show_git_dialog(ctx, actions),
+            Dialog::Find => self.show_find_dialog(ctx),
+            Dialog::GoToLine => self.show_goto_dialog(ctx),
+        }
+    }
+
+    fn show_nuget_dialog(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            return;
+        }
+
+        let has_workspace = self.workspace.is_some();
+        let target_name = self
+            .workspace
+            .as_ref()
+            .map(|ws| {
+                ws.solution
+                    .as_ref()
+                    .map(|sol| format!("Solución '{}'", sol.name))
+                    .unwrap_or_else(|| ws.root.display().to_string())
+            })
+            .unwrap_or_else(|| "Sin solución abierta".to_string());
+        let vulnerable: Vec<VulnerablePackage> = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.vulnerable.clone())
+            .unwrap_or_default();
+        let audit_done = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.audit_done)
+            .unwrap_or(false);
+        let audit_running = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.audit_running)
+            .unwrap_or(false);
+        let projects: Vec<(String, String, Vec<(String, String)>)> = self
+            .workspace
+            .as_ref()
+            .and_then(|ws| ws.solution.as_ref())
+            .map(|sol| {
+                sol.projects
+                    .iter()
+                    .map(|project| {
+                        let packages = project
+                            .packages
+                            .iter()
+                            .map(|pkg| {
+                                (
+                                    pkg.id.clone(),
+                                    pkg.version.clone().unwrap_or_else(|| "—".to_string()),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        (project.name.clone(), project.target_label(), packages)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let installed_count: usize = projects.iter().map(|(_, _, pkgs)| pkgs.len()).sum();
+        let unique_vuln: usize = vulnerable
+            .iter()
+            .map(|pkg| pkg.id.to_lowercase())
+            .collect::<HashSet<_>>()
+            .len();
+        let updating = self.runner.is_kind_active(JobKind::PackageUpdate);
+
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_nuget_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(890.0);
+                dialog_header(ui, Icon::Package, "Administrar paquetes NuGet", &mut close);
+                ui.label(
+                    RichText::new(target_name.clone())
+                        .size(11.0)
+                        .color(theme::TEXT_DIM),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let tabs = [
+                        (0u8, format!("Vulnerabilidades ({unique_vuln})")),
+                        (1u8, format!("Paquetes instalados ({installed_count})")),
+                        (2u8, "Actualizar".to_string()),
+                    ];
+                    for (tab, label) in tabs {
+                        let selected = self.nuget_tab == tab;
+                        let response = ui.add(
+                            egui::Button::new(
+                                RichText::new(label)
+                                    .font(if selected {
+                                        theme::semibold(12.0)
+                                    } else {
+                                        FontId::proportional(12.0)
+                                    })
+                                    .color(if selected {
+                                        theme::TEXT_BRIGHT
+                                    } else {
+                                        theme::TEXT_DIM
+                                    }),
+                            )
+                            .fill(if selected { theme::SELECTED } else { Color32::TRANSPARENT })
+                            .stroke(if selected {
+                                Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6))
+                            } else {
+                                Stroke::NONE
+                            })
+                            .corner_radius(4.0)
+                            .min_size(Vec2::new(0.0, 26.0)),
+                        );
+                        if response.clicked() {
+                            self.nuget_tab = tab;
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if updating {
+                            ui.label(
+                                RichText::new("Actualizando paquete…")
+                                    .size(11.0)
+                                    .color(theme::ACCENT_YELLOW),
+                            );
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                if !has_workspace {
+                    ui.add_space(30.0);
+                    ui.vertical_centered(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+                        icons::paint(ui.painter(), rect, Icon::Package, theme::TEXT_FAINT);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("No hay ninguna solución abierta")
+                                .font(theme::semibold(14.0))
+                                .color(theme::TEXT),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Abre una solución o un proyecto para administrar sus paquetes NuGet y analizar vulnerabilidades.",
+                            )
+                            .size(11.5)
+                            .color(theme::TEXT_DIM),
+                        );
+                        ui.add_space(12.0);
+                        if primary_button(ui, "Abrir solución o proyecto…").clicked() {
+                            actions.push(UiAction::OpenSolution);
+                            close = true;
+                        }
+                    });
+                    ui.add_space(30.0);
+                } else {
+                    match self.nuget_tab {
+                        0 => {
+                            ui.horizontal(|ui| {
+                                if primary_button_enabled(ui, "Analizar vulnerabilidades", !audit_running)
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::AuditPackages);
+                                }
+                                if secondary_button_enabled(ui, "Restaurar paquetes", !audit_running)
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::RestorePackages);
+                                    self.show_output();
+                                    close = true;
+                                }
+                                if audit_running {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new("Analizando paquetes NuGet…")
+                                            .size(11.0)
+                                            .color(theme::ACCENT_YELLOW),
+                                    );
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} paquete(s) vulnerable(s) en {} proyecto(s)",
+                                            vulnerable.len(),
+                                            projects.len()
+                                        ))
+                                        .size(10.5)
+                                        .color(theme::TEXT_FAINT),
+                                    );
+                                });
+                            });
+                            ui.add_space(8.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("vcs_nuget_vuln_scroll")
+                                .max_height(360.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if vulnerable.is_empty() {
+                                        ui.add_space(24.0);
+                                        if audit_done {
+                                            ui.vertical_centered(|ui| {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(40.0),
+                                                    Sense::hover(),
+                                                );
+                                                icons::paint(
+                                                    ui.painter(),
+                                                    rect,
+                                                    Icon::Success,
+                                                    theme::SUCCESS,
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "No se encontraron paquetes NuGet con vulnerabilidades conocidas",
+                                                    )
+                                                    .font(theme::semibold(13.0))
+                                                    .color(theme::TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Se analizaron las dependencias directas y transitivas de la solución.",
+                                                    )
+                                                    .size(11.0)
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                            });
+                                        } else if audit_running {
+                                            ui.vertical_centered(|ui| {
+                                                ui.spinner();
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new("Analizando paquetes NuGet…")
+                                                        .size(12.0)
+                                                        .color(theme::TEXT_DIM),
+                                                );
+                                            });
+                                        } else {
+                                            ui.vertical_centered(|ui| {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(40.0),
+                                                    Sense::hover(),
+                                                );
+                                                icons::paint(
+                                                    ui.painter(),
+                                                    rect,
+                                                    Icon::Shield,
+                                                    theme::TEXT_FAINT,
+                                                );
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Aún no se ha analizado esta solución",
+                                                    )
+                                                    .font(theme::semibold(13.0))
+                                                    .color(theme::TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        "Pulsa «Analizar vulnerabilidades» para consultar paquetes NuGet vulnerables conocidos.",
+                                                    )
+                                                    .size(11.0)
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                            });
+                                        }
+                                    } else {
+                                        for (n, pkg) in vulnerable.iter().enumerate() {
+                                            ui.push_id(("vuln", n), |ui| {
+                                                let color = runner::severity_color(&pkg.severity);
+                                                egui::Frame::NONE
+                                                    .fill(theme::PANEL_BG)
+                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                                    .corner_radius(6.0)
+                                                    .inner_margin(egui::Margin::symmetric(12, 8))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            let (icon_rect, _) =
+                                                                ui.allocate_exact_size(
+                                                                    Vec2::splat(22.0),
+                                                                    Sense::hover(),
+                                                                );
+                                                            icons::paint(
+                                                                ui.painter(),
+                                                                icon_rect,
+                                                                Icon::Shield,
+                                                                color,
+                                                            );
+                                                            ui.add_space(4.0);
+                                                            ui.vertical(|ui| {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.label(
+                                                                        RichText::new(&pkg.id)
+                                                                            .font(theme::semibold(12.5))
+                                                                            .color(theme::TEXT_BRIGHT),
+                                                                    );
+                                                                    let version = if pkg
+                                                                        .version
+                                                                        .is_empty()
+                                                                    {
+                                                                        "—".to_string()
+                                                                    } else {
+                                                                        format!("v{}", pkg.version)
+                                                                    };
+                                                                    ui.label(
+                                                                        RichText::new(version)
+                                                                            .size(11.0)
+                                                                            .color(theme::TEXT_DIM),
+                                                                    );
+                                                                    if !pkg.severity.is_empty() {
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "· {}",
+                                                                                severity_label(
+                                                                                    &pkg.severity
+                                                                                )
+                                                                            ))
+                                                                            .size(10.5)
+                                                                            .color(color),
+                                                                        );
+                                                                    }
+                                                                });
+                                                                let mut meta = format!(
+                                                                    "Proyecto: {}",
+                                                                    pkg.project
+                                                                );
+                                                                if !pkg.framework.is_empty() {
+                                                                    meta.push_str(&format!(
+                                                                        " · Marco: {}",
+                                                                        pkg.framework
+                                                                    ));
+                                                                }
+                                                                ui.label(
+                                                                    RichText::new(meta)
+                                                                        .size(10.5)
+                                                                        .color(theme::TEXT_DIM),
+                                                                );
+                                                                if let Some(url) =
+                                                                    &pkg.advisory_url
+                                                                {
+                                                                    ui.horizontal(|ui| {
+                                                                        let link = ui.add(
+                                                                            egui::Label::new(
+                                                                                RichText::new(
+                                                                                    "Ver aviso de seguridad ↗",
+                                                                                )
+                                                                                .size(10.5)
+                                                                                .color(theme::ACCENT_BLUE),
+                                                                            )
+                                                                            .sense(Sense::click()),
+                                                                        );
+                                                                        if link
+                                                                            .on_hover_text(url.clone())
+                                                                            .clicked()
+                                                                        {
+                                                                            open_external_url(url);
+                                                                        }
+                                                                    });
+                                                                }
+                                                            });
+                                                            ui.with_layout(
+                                                                Layout::right_to_left(Align::Center),
+                                                                |ui| {
+                                                                    if primary_button_enabled(
+                                                                        ui,
+                                                                        "Actualizar",
+                                                                        !updating,
+                                                                    )
+                                                                    .on_hover_text(
+                                                                        "Ejecuta dotnet add package para actualizar a la versión más reciente",
+                                                                    )
+                                                                    .clicked()
+                                                                    {
+                                                                        self.spawn_package_update(
+                                                                            &pkg.project,
+                                                                            &pkg.id,
+                                                                        );
+                                                                        close = true;
+                                                                    }
+                                                                },
+                                                            );
+                                                        });
+                                                    });
+                                                ui.add_space(6.0);
+                                            });
+                                        }
+                                    }
+                                });
+                        }
+                        1 => {
+                            ui.horizontal(|ui| {
+                                if secondary_button_enabled(ui, "Restaurar paquetes", true).clicked()
+                                {
+                                    actions.push(UiAction::RestorePackages);
+                                    self.show_output();
+                                    close = true;
+                                }
+                                if secondary_button_enabled(ui, "Buscar actualizaciones", true)
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::OutdatedPackages);
+                                    self.show_output();
+                                    close = true;
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new("Pulsa «Actualizar» para instalar la versión más reciente de un paquete")
+                                            .size(10.5)
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                });
+                            });
+                            ui.add_space(8.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("vcs_nuget_installed_scroll")
+                                .max_height(372.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if projects.is_empty() {
+                                        ui.add_space(20.0);
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new("No hay proyectos C# cargados en esta solución")
+                                                    .size(12.0)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                        });
+                                    }
+                                    for (project, target, packages) in &projects {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            icons::row_icon(ui, Icon::Project, 14.0);
+                                            ui.label(
+                                                RichText::new(project)
+                                                    .font(theme::semibold(12.5))
+                                                    .color(theme::TEXT_BRIGHT),
+                                            );
+                                            ui.label(
+                                                RichText::new(target)
+                                                    .size(10.5)
+                                                    .color(theme::TEXT_FAINT),
+                                            );
+                                        });
+                                        if packages.is_empty() {
+                                            ui.label(
+                                                RichText::new("    Sin paquetes NuGet instalados")
+                                                    .size(11.0)
+                                                    .color(theme::TEXT_FAINT),
+                                            );
+                                        }
+                                        for (pkg_id, version) in packages {
+                                            ui.push_id(("installed", project, pkg_id), |ui| {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    Vec2::new(ui.available_width(), 24.0),
+                                                    Sense::hover(),
+                                                );
+                                                if ui.rect_contains_pointer(rect) {
+                                                    ui.painter().rect_filled(
+                                                        rect,
+                                                        3.0,
+                                                        theme::HOVER,
+                                                    );
+                                                }
+                                                let icon_rect = Rect::from_center_size(
+                                                    Pos2::new(
+                                                        rect.min.x + 18.0,
+                                                        rect.center().y,
+                                                    ),
+                                                    Vec2::splat(13.0),
+                                                );
+                                                icons::paint(
+                                                    ui.painter(),
+                                                    icon_rect,
+                                                    Icon::Package,
+                                                    Icon::Package.tint(),
+                                                );
+                                                ui.painter().text(
+                                                    Pos2::new(
+                                                        rect.min.x + 32.0,
+                                                        rect.center().y,
+                                                    ),
+                                                    Align2::LEFT_CENTER,
+                                                    pkg_id,
+                                                    FontId::proportional(12.0),
+                                                    theme::TEXT,
+                                                );
+                                                let ver_text = format!("v{version}");
+                                                let (ver_rect, _) = ui.allocate_exact_size(
+                                                    Vec2::new(90.0, 24.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().text(
+                                                    Pos2::new(
+                                                        ver_rect.min.x + 50.0,
+                                                        ver_rect.center().y,
+                                                    ),
+                                                    Align2::LEFT_CENTER,
+                                                    ver_text,
+                                                    FontId::monospace(10.5),
+                                                    theme::TEXT_DIM,
+                                                );
+                                                let update_rect = Rect::from_min_max(
+                                                    Pos2::new(rect.max.x - 68.0, rect.min.y + 2.0),
+                                                    Pos2::new(rect.max.x - 4.0, rect.max.y - 2.0),
+                                                );
+                                                let update_resp = ui.interact(
+                                                    update_rect,
+                                                    ui.id().with(("upd", pkg_id)),
+                                                    Sense::click(),
+                                                );
+                                                let hovered = update_resp.hovered();
+                                                if hovered {
+                                                    ui.painter().rect_filled(
+                                                        update_rect,
+                                                        3.0,
+                                                        theme::SELECTED,
+                                                    );
+                                                }
+                                                ui.painter().text(
+                                                    update_rect.center(),
+                                                    Align2::CENTER_CENTER,
+                                                    "Actualizar",
+                                                    FontId::proportional(10.5),
+                                                    if hovered {
+                                                        theme::TEXT_BRIGHT
+                                                    } else {
+                                                        theme::ACCENT_BLUE
+                                                    },
+                                                );
+                                                if update_resp
+                                                    .on_hover_text(
+                                                        "Actualizar a la versión más reciente",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.spawn_package_update(project, pkg_id);
+                                                    close = true;
+                                                }
+                                            });
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.separator();
+                                    }
+                                });
+                        }
+                        _ => {
+                            ui.label(
+                                RichText::new("Actualizar paquetes NuGet")
+                                    .font(theme::semibold(14.0))
+                                    .color(theme::TEXT_BRIGHT),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Busca paquetes que tienen versiones más recientes disponibles en los orígenes configurados. El resultado de «dotnet list package --outdated» se muestra en el panel Salida.",
+                                )
+                                .size(11.5)
+                                .color(theme::TEXT_DIM),
+                            );
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                if primary_button(ui, "Buscar actualizaciones").clicked() {
+                                    actions.push(UiAction::OutdatedPackages);
+                                    self.show_output();
+                                    close = true;
+                                }
+                                if secondary_button(ui, "Restaurar paquetes").clicked() {
+                                    actions.push(UiAction::RestorePackages);
+                                    self.show_output();
+                                    close = true;
+                                }
+                                if secondary_button(ui, "Analizar vulnerabilidades").clicked() {
+                                    actions.push(UiAction::AuditPackages);
+                                }
+                            });
+                            ui.add_space(16.0);
+                            ui.label(
+                                RichText::new("También puedes actualizar un paquete concreto desde la pestaña «Paquetes instalados».")
+                                    .size(11.0)
+                                    .color(theme::TEXT_FAINT),
+                            );
+                            ui.add_space(200.0);
+                        }
+                    }
+                }
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "Datos obtenidos con «dotnet list package --vulnerable --include-transitive»",
+                        )
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if close {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn show_emulator_dialog(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            return;
+        }
+
+        let sdk = self.emulator_sdk.clone();
+        let emulator_installed = sdk.as_deref().and_then(emulator_exe).is_some();
+        let avdmanager_available = sdk.as_deref().and_then(|s| sdk_tool(s, "avdmanager")).is_some();
+        let avds = self.avds.clone();
+        let listing = self.avd_list_job.is_some();
+        let emulator_running = self.runner.is_kind_active(JobKind::EmulatorStart);
+        let creating = self.runner.is_kind_active(JobKind::EmulatorCreate);
+        let installing = self.runner.is_kind_active(JobKind::AndroidDependencies);
+
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_emulator_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(760.0);
+                dialog_header(ui, Icon::Android, "Emulador de Android", &mut close);
+                ui.label(
+                    RichText::new(
+                        "Administra dispositivos virtuales Android (AVD) y ejecuta aplicaciones .NET MAUI o Android.",
+                    )
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add_space(10.0);
+
+                // SDK status card.
+                egui::Frame::NONE
+                    .fill(theme::PANEL_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            match &sdk {
+                                Some(_) => icons::paint(
+                                    ui.painter(),
+                                    icon_rect,
+                                    Icon::Success,
+                                    theme::SUCCESS,
+                                ),
+                                None => icons::paint(
+                                    ui.painter(),
+                                    icon_rect,
+                                    Icon::Warning,
+                                    theme::WARNING,
+                                ),
+                            }
+                            ui.vertical(|ui| {
+                                match &sdk {
+                                    Some(path) => {
+                                        ui.label(
+                                            RichText::new("SDK de Android detectado")
+                                                .font(theme::semibold(11.5))
+                                                .color(theme::TEXT),
+                                        );
+                                        ui.label(
+                                            RichText::new(path.display().to_string())
+                                                .size(10.5)
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                    }
+                                    None => {
+                                        ui.label(
+                                            RichText::new("SDK de Android no encontrado")
+                                                .font(theme::semibold(11.5))
+                                                .color(theme::WARNING),
+                                        );
+                                        ui.label(
+                                            RichText::new(
+                                                "Instala las herramientas de línea de comandos de Android y define ANDROID_HOME o instálalas en %LOCALAPPDATA%\\Android\\Sdk.",
+                                            )
+                                            .size(10.5)
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if primary_button_enabled(
+                                ui,
+                                "Instalar herramientas de Android",
+                                sdk.is_some() && !installing,
+                            )
+                            .on_hover_text(
+                                "Instala emulator, platform-tools, platforms;android-35 y la imagen del sistema Android 15",
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::InstallAndroidTools);
+                                self.show_output();
+                                close = true;
+                            }
+                            if secondary_button_enabled(ui, "Instalar carga de trabajo MAUI", true)
+                                .clicked()
+                            {
+                                actions.push(UiAction::InstallMaui);
+                                self.show_output();
+                                close = true;
+                            }
+                            if let Some(sdk) = &sdk {
+                                if secondary_button_enabled(ui, "Abrir carpeta del SDK", true)
+                                    .clicked()
+                                {
+                                    reveal_in_file_explorer(sdk);
+                                }
+                            }
+                            if installing {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new("Instalando herramientas…")
+                                        .size(10.5)
+                                        .color(theme::ACCENT_YELLOW),
+                                );
+                            }
+                        });
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Dispositivos virtuales")
+                            .font(theme::semibold(12.5))
+                            .color(theme::TEXT_BRIGHT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if emulator_running {
+                            if secondary_button(ui, "Detener emulador").clicked() {
+                                self.runner.stop_kind(JobKind::EmulatorStart);
+                                self.set_status("Deteniendo emulador…");
+                                close = true;
+                            }
+                        }
+                        if icons::small_button(
+                            ui,
+                            Icon::Refresh,
+                            "Actualizar lista de emuladores",
+                            sdk.is_some(),
+                        )
+                        .clicked()
+                        {
+                            self.spawn_avd_list();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                egui::Frame::NONE
+                    .fill(theme::PANEL_BG)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.set_min_height(98.0);
+                        if sdk.is_none() {
+                            ui.add_space(22.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "Configura el SDK de Android para poder crear e iniciar emuladores.",
+                                    )
+                                    .size(11.5)
+                                    .color(theme::TEXT_DIM),
+                                );
+                            });
+                            ui.add_space(22.0);
+                        } else if !emulator_installed {
+                            ui.add_space(18.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "El emulador de Android no está instalado. Usa «Instalar herramientas de Android» para descargarlo.",
+                                    )
+                                    .size(11.5)
+                                    .color(theme::WARNING),
+                                );
+                            });
+                            ui.add_space(18.0);
+                        } else if listing {
+                            ui.add_space(22.0);
+                            ui.vertical_centered(|ui| {
+                                ui.spinner();
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Cargando emuladores…")
+                                        .size(11.5)
+                                        .color(theme::TEXT_DIM),
+                                );
+                            });
+                            ui.add_space(22.0);
+                        } else if avds.is_empty() {
+                            ui.add_space(22.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "No hay emuladores creados todavía. Crea uno nuevo aquí abajo.",
+                                    )
+                                    .size(11.5)
+                                    .color(theme::TEXT_DIM),
+                                );
+                            });
+                            ui.add_space(22.0);
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("vcs_avd_scroll")
+                                .max_height(140.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for avd in &avds {
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 32.0),
+                                            Sense::click(),
+                                        );
+                                        if response.hovered() {
+                                            ui.painter().rect_filled(rect, 4.0, theme::HOVER);
+                                        }
+                                        let icon_rect = Rect::from_center_size(
+                                            Pos2::new(rect.min.x + 16.0, rect.center().y),
+                                            Vec2::splat(16.0),
+                                        );
+                                        icons::paint(
+                                            ui.painter(),
+                                            icon_rect,
+                                            Icon::Phone,
+                                            Icon::Phone.tint(),
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(rect.min.x + 32.0, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            avd,
+                                            theme::semibold(12.0),
+                                            theme::TEXT,
+                                        );
+                                        let start_rect = Rect::from_min_max(
+                                            Pos2::new(rect.max.x - 82.0, rect.min.y + 3.0),
+                                            Pos2::new(rect.max.x - 6.0, rect.max.y - 3.0),
+                                        );
+                                        let start_resp = ui.interact(
+                                            start_rect,
+                                            ui.id().with(("avd_start", avd)),
+                                            Sense::click(),
+                                        );
+                                        let hovered = start_resp.hovered();
+                                        ui.painter().rect_filled(
+                                            start_rect,
+                                            4.0,
+                                            if hovered { theme::ACCENT } else { theme::SELECTED },
+                                        );
+                                        ui.painter().text(
+                                            start_rect.center(),
+                                            Align2::CENTER_CENTER,
+                                            "Iniciar",
+                                            FontId::proportional(11.0),
+                                            if hovered {
+                                                Color32::WHITE
+                                            } else {
+                                                theme::TEXT_BRIGHT
+                                            },
+                                        );
+                                        if start_resp
+                                            .on_hover_text(format!("Iniciar el emulador {avd}"))
+                                            .clicked()
+                                        {
+                                            self.spawn_start_avd(avd);
+                                            close = true;
+                                        }
+                                    }
+                                });
+                        }
+                    });
+
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Crear un dispositivo virtual nuevo")
+                        .font(theme::semibold(12.5))
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Nombre").size(11.0).color(theme::TEXT_DIM));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.emulator_name)
+                            .desired_width(210.0)
+                            .text_color(theme::TEXT)
+                            .background_color(theme::IDE_BG)
+                            .margin(egui::Margin::symmetric(6, 4)),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Imagen del sistema")
+                            .size(11.0)
+                            .color(theme::TEXT_DIM),
+                    );
+                    egui::ComboBox::from_id_salt("vcs_avd_image")
+                        .width(330.0)
+                        .selected_text(
+                            RichText::new(android_image_label(&self.emulator_image))
+                                .size(11.5)
+                                .color(theme::TEXT),
+                        )
+                        .show_ui(ui, |ui| {
+                            for image in ANDROID_IMAGES {
+                                ui.selectable_value(
+                                    &mut self.emulator_image,
+                                    image.to_string(),
+                                    android_image_label(image),
+                                );
+                            }
+                        });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "La imagen debe estar descargada (sdkmanager). «Instalar herramientas de Android» descarga emulator, platform-tools, platforms;android-35 y la imagen Android 15 (Google APIs, x86_64).",
+                    )
+                    .size(10.5)
+                    .color(theme::TEXT_FAINT),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if primary_button_enabled(
+                        ui,
+                        if creating { "Creando emulador…" } else { "Crear emulador" },
+                        avdmanager_available && !creating,
+                    )
+                    .clicked()
+                    {
+                        self.spawn_create_avd();
+                    }
+                    if creating {
+                        ui.spinner();
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Se ejecuta «avdmanager create avd --force» con la imagen seleccionada.",
+                        )
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
+                    );
+                });
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(
+                            "Consejo: habilita la virtualización de CPU (Intel VT-x / AMD-V) para un rendimiento óptimo.",
+                        )
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if close {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn show_git_dialog(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            return;
+        }
+
+        let workspace_info = self.workspace.as_ref().map(|ws| {
+            (
+                ws.root.clone(),
+                ws.git_is_repo,
+                ws.git_branch.clone(),
+                ws.git_dirty,
+                ws.git_status_lines.clone(),
+            )
+        });
+        let status_running = self.runner.is_kind_active(JobKind::GitStatus);
+        let operation_running = self.runner.is_kind_active(JobKind::GitInit)
+            || self.runner.is_kind_active(JobKind::GitAdd)
+            || self.runner.is_kind_active(JobKind::GitCommit)
+            || self.runner.is_kind_active(JobKind::GitPull)
+            || self.runner.is_kind_active(JobKind::GitPush);
+
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_git_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(730.0);
+                dialog_header(ui, Icon::Git, "Cambios de Git", &mut close);
+
+                match workspace_info {
+                    None => {
+                        ui.label(
+                            RichText::new(
+                                "Abre una carpeta o una solución para usar el control de código fuente.",
+                            )
+                            .size(12.0)
+                            .color(theme::TEXT_DIM),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if primary_button(ui, "Abrir carpeta…").clicked() {
+                                actions.push(UiAction::OpenFolder);
+                                close = true;
+                            }
+                            if secondary_button(ui, "Abrir solución…").clicked() {
+                                actions.push(UiAction::OpenSolution);
+                                close = true;
+                            }
+                        });
+                        ui.add_space(10.0);
+                    }
+                    Some((root, is_repo, branch, dirty, status_lines)) => {
+                        ui.label(
+                            RichText::new(root.display().to_string())
+                                .size(10.5)
+                                .color(theme::TEXT_FAINT),
+                        );
+                        ui.add_space(8.0);
+                        if !is_repo {
+                            egui::Frame::NONE
+                                .fill(theme::PANEL_BG)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                .corner_radius(6.0)
+                                .inner_margin(egui::Margin::symmetric(14, 14))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (icon_rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(30.0),
+                                            Sense::hover(),
+                                        );
+                                        icons::paint(
+                                            ui.painter(),
+                                            icon_rect,
+                                            Icon::Git,
+                                            theme::GIT_ORANGE,
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(
+                                                    "Esta carpeta no es un repositorio Git",
+                                                )
+                                                .font(theme::semibold(13.0))
+                                                .color(theme::TEXT_BRIGHT),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    "Inicializa un repositorio para controlar los cambios o clona uno existente.",
+                                                )
+                                                .size(11.0)
+                                                .color(theme::TEXT_DIM),
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(12.0);
+                                    ui.horizontal(|ui| {
+                                        if primary_button_enabled(
+                                            ui,
+                                            "Inicializar repositorio",
+                                            !operation_running,
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(UiAction::GitInit);
+                                            close = true;
+                                        }
+                                        if secondary_button(ui, "Clonar repositorio…").clicked() {
+                                            actions.push(UiAction::CloneRepo);
+                                            close = true;
+                                        }
+                                    });
+                                });
+                            ui.add_space(10.0);
+                        } else {
+                            let branch_name =
+                                branch.clone().unwrap_or_else(|| "HEAD".to_string());
+                            egui::Frame::NONE
+                                .fill(theme::PANEL_BG)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                .corner_radius(6.0)
+                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (icon_rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(18.0),
+                                            Sense::hover(),
+                                        );
+                                        icons::paint(
+                                            ui.painter(),
+                                            icon_rect,
+                                            Icon::Git,
+                                            theme::GIT_ORANGE,
+                                        );
+                                        ui.label(
+                                            RichText::new(&branch_name)
+                                                .font(theme::semibold(12.5))
+                                                .color(theme::TEXT_BRIGHT),
+                                        );
+                                        if dirty {
+                                            ui.label(
+                                                RichText::new("● Cambios sin confirmar")
+                                                    .size(11.0)
+                                                    .color(theme::WARNING),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new("✓ Sin cambios pendientes")
+                                                    .size(11.0)
+                                                    .color(theme::SUCCESS),
+                                            );
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if icons::small_button(
+                                                ui,
+                                                Icon::Refresh,
+                                                "Actualizar estado de Git",
+                                                !status_running,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.spawn_git_status(root.clone());
+                                            }
+                                            if secondary_button_enabled(
+                                                ui,
+                                                "Insertar (push)",
+                                                !operation_running,
+                                            )
+                                            .clicked()
+                                            {
+                                                actions.push(UiAction::GitPush);
+                                                close = true;
+                                            }
+                                            if secondary_button_enabled(
+                                                ui,
+                                                "Actualizar (pull)",
+                                                !operation_running,
+                                            )
+                                            .clicked()
+                                            {
+                                                actions.push(UiAction::GitPull);
+                                                close = true;
+                                            }
+                                        });
+                                    });
+                                });
+
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Cambios locales")
+                                        .font(theme::semibold(12.0))
+                                        .color(theme::TEXT_BRIGHT),
+                                );
+                                ui.label(
+                                    RichText::new(format!("({} archivo(s))", status_lines.len()))
+                                        .size(10.5)
+                                        .color(theme::TEXT_FAINT),
+                                );
+                                if status_running {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new("Actualizando estado…")
+                                            .size(10.5)
+                                            .color(theme::ACCENT_YELLOW),
+                                    );
+                                }
+                            });
+                            ui.add_space(4.0);
+                            egui::Frame::NONE
+                                .fill(theme::PANEL_BG)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                .corner_radius(6.0)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_min_height(120.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("vcs_git_changes")
+                                        .max_height(170.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            if status_lines.is_empty() {
+                                                ui.add_space(30.0);
+                                                ui.vertical_centered(|ui| {
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "No hay cambios locales en el área de trabajo.",
+                                                        )
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_DIM),
+                                                    );
+                                                });
+                                                ui.add_space(30.0);
+                                            }
+                                            for line in &status_lines {
+                                                let code = line.get(0..2).unwrap_or("");
+                                                let file = line.get(2..).unwrap_or(line).trim();
+                                                let color = match code.trim() {
+                                                    "??" => theme::ACCENT_GREEN,
+                                                    "D" | "DD" => theme::ERROR,
+                                                    "A" => theme::SUCCESS,
+                                                    "M" | "MM" | "AM" => theme::WARNING,
+                                                    "R" | "RM" => theme::INFO,
+                                                    "U" | "UU" => theme::ERROR,
+                                                    _ => theme::TEXT_DIM,
+                                                };
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("{code:>2}"))
+                                                            .font(FontId::monospace(11.0))
+                                                            .color(color),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(file)
+                                                            .font(FontId::monospace(11.0))
+                                                            .color(theme::TEXT),
+                                                    );
+                                                });
+                                            }
+                                        });
+                                });
+
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new("Confirmar cambios")
+                                    .font(theme::semibold(12.0))
+                                    .color(theme::TEXT_BRIGHT),
+                            );
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.git_commit_message)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(2)
+                                    .hint_text(
+                                        RichText::new("Describe los cambios realizados…")
+                                            .size(11.5)
+                                            .color(theme::TEXT_FAINT),
+                                    )
+                                    .text_color(theme::TEXT)
+                                    .background_color(theme::IDE_BG)
+                                    .margin(egui::Margin::symmetric(8, 6)),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if secondary_button_enabled(
+                                    ui,
+                                    "Preparar todo (git add -A)",
+                                    !operation_running,
+                                )
+                                .clicked()
+                                {
+                                    actions.push(UiAction::GitAdd);
+                                    close = true;
+                                }
+                                if primary_button_enabled(
+                                    ui,
+                                    "Confirmar cambios",
+                                    !operation_running
+                                        && !self.git_commit_message.trim().is_empty(),
+                                )
+                                .on_hover_text("Ejecuta git commit -m con el mensaje escrito")
+                                .clicked()
+                                {
+                                    actions.push(UiAction::GitCommit);
+                                    close = true;
+                                }
+                                if secondary_button(ui, "Ver salida").clicked() {
+                                    self.show_output();
+                                    close = true;
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(
+                                            "Los resultados de Git se muestran en el panel Salida.",
+                                        )
+                                        .size(10.5)
+                                        .color(theme::TEXT_FAINT),
+                                    );
+                                });
+                            });
+                        }
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Visual Studio 2026 · Control de código fuente Git")
+                            .size(10.5)
+                            .color(theme::TEXT_FAINT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if close {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn show_find_dialog(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+            return;
+        }
+        let doc_info = self.active.and_then(|idx| self.docs.get(idx)).map(|doc| {
+            let name = doc
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            (name, doc.line_count())
+        });
+        let focus_replace = self.dialog_focus && self.find_focus_replace;
+        let focus_search = self.dialog_focus && !self.find_focus_replace;
+        if self.dialog_focus {
+            self.dialog_focus = false;
+        }
+        let mut search = false;
+        let mut replace = false;
+        let mut replace_all = false;
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_find_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                dialog_header(ui, Icon::Search, "Buscar y reemplazar", &mut close);
+                let search_edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.find_query)
+                        .id(egui::Id::new("vcs_find_input"))
+                        .desired_width(f32::INFINITY)
+                        .hint_text(
+                            RichText::new("Buscar")
+                                .size(12.0)
+                                .color(theme::TEXT_FAINT),
+                        )
+                        .text_color(theme::TEXT)
+                        .background_color(theme::IDE_BG)
+                        .margin(egui::Margin::symmetric(8, 6)),
+                );
+                if focus_search {
+                    search_edit.request_focus();
+                }
+                if search_edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    search = true;
+                }
+                ui.add_space(6.0);
+                let replace_edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.find_replace)
+                        .id(egui::Id::new("vcs_replace_input"))
+                        .desired_width(f32::INFINITY)
+                        .hint_text(
+                            RichText::new("Reemplazar con")
+                                .size(12.0)
+                                .color(theme::TEXT_FAINT),
+                        )
+                        .text_color(theme::TEXT)
+                        .background_color(theme::IDE_BG)
+                        .margin(egui::Margin::symmetric(8, 6)),
+                );
+                if focus_replace {
+                    replace_edit.request_focus();
+                }
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut self.find_case_sensitive,
+                    RichText::new("Coincidir mayúsculas y minúsculas")
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                );
+                ui.add_space(6.0);
+                match doc_info {
+                    Some((name, lines)) => {
+                        ui.label(
+                            RichText::new(format!("Documento activo: {name} · {lines} línea(s)"))
+                                .size(10.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("No hay ningún documento activo")
+                                .size(10.5)
+                                .color(theme::WARNING),
+                        );
+                    }
+                }
+                ui.add_space(4.0);
+                let message = if self.find_message.is_empty() {
+                    "Enter en Buscar localiza la siguiente coincidencia.".to_string()
+                } else {
+                    self.find_message.clone()
+                };
+                ui.label(
+                    RichText::new(message)
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, "Buscar siguiente").clicked() {
+                            search = true;
+                        }
+                        if secondary_button(ui, "Reemplazar").clicked() {
+                            replace = true;
+                        }
+                        if secondary_button(ui, "Reemplazar todo").clicked() {
+                            replace_all = true;
+                        }
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if search {
+            if self.find_query.trim().is_empty() {
+                self.find_message = "Escribe el texto que quieres buscar".into();
+                self.set_status(self.find_message.clone());
+            } else {
+                self.dialog = Dialog::None;
+                self.find_next();
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
             }
-            needs_repaint = true;
+        } else if replace {
+            self.replace_next(ctx);
+        } else if replace_all {
+            self.replace_all(ctx);
+        } else if close {
+            self.dialog = Dialog::None;
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
         }
+    }
 
-        // 11. Menu/shortcut actions.
-        if !actions.is_empty() {
-            self.process_actions(ctx, actions);
+    fn show_goto_dialog(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+            return;
         }
-
-        if needs_repaint {
-            ctx.request_repaint();
+        let line_info = self.active.and_then(|idx| self.docs.get(idx)).map(|doc| {
+            let (line, _) = doc.char_to_line_col(doc.cursor);
+            (line + 1, doc.line_count().max(1))
+        });
+        let mut go = false;
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_goto_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                dialog_header(ui, Icon::ArrowRight, "Ir a la línea", &mut close);
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.goto_query)
+                        .id(egui::Id::new("vcs_goto_input"))
+                        .desired_width(f32::INFINITY)
+                        .hint_text(
+                            RichText::new("Número de línea")
+                                .size(12.0)
+                                .color(theme::TEXT_FAINT),
+                        )
+                        .text_color(theme::TEXT)
+                        .background_color(theme::IDE_BG)
+                        .margin(egui::Margin::symmetric(8, 6)),
+                );
+                if self.dialog_focus {
+                    edit.request_focus();
+                    self.dialog_focus = false;
+                }
+                if edit.changed() {
+                    self.goto_query.retain(|c| c.is_ascii_digit());
+                }
+                if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go = true;
+                }
+                ui.add_space(6.0);
+                match line_info {
+                    Some((line, total)) => {
+                        ui.label(
+                            RichText::new(format!("Línea actual: {line} de {total}"))
+                                .size(10.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("No hay ningún documento activo")
+                                .size(10.5)
+                                .color(theme::WARNING),
+                        );
+                    }
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, "Ir").clicked() {
+                            go = true;
+                        }
+                        if secondary_button(ui, "Cancelar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() {
+            close = true;
         }
-        if !self.pending.is_empty() || self.workspace_loading {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if go {
+            if self.active.is_some() {
+                self.goto_line(ctx);
+            } else {
+                self.set_status("No hay ningún documento activo");
+            }
+        } else if close {
+            self.dialog = Dialog::None;
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
         }
     }
 }
 
 // ---------------------------------------------------------------------- UI helpers
 
-fn configure_style(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = CHROME_BG;
-    visuals.window_fill = POPUP_BG;
-    visuals.extreme_bg_color = editor::EDITOR_BG;
-    visuals.faint_bg_color = Color32::from_rgb(0x2A, 0x2A, 0x2D);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x33, 0x33, 0x37);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x3F, 0x3F, 0x46);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0x00, 0x5A, 0xA0);
-    visuals.selection.bg_fill = POPUP_SELECTED;
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    style
-        .text_styles
-        .insert(egui::TextStyle::Body, FontId::proportional(13.5));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Button, FontId::proportional(13.5));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
-    ctx.set_style(style);
+fn dialog_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(theme::CHROME_BG)
+        .corner_radius(8.0)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .inner_margin(egui::Margin::same(18))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(170),
+        })
 }
 
-fn welcome_screen(ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(140.0);
+fn dialog_header(ui: &mut egui::Ui, icon: Icon, title: &str, close: &mut bool) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        icons::paint(ui.painter(), rect, icon, icon.tint());
+        ui.add_space(2.0);
         ui.label(
-            RichText::new("VisualCodeSharp")
-                .size(36.0)
-                .strong()
-                .color(Color32::WHITE),
+            RichText::new(title)
+                .font(theme::semibold(17.0))
+                .color(theme::TEXT_BRIGHT),
         );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("IDE ligero para C# · Rust + egui + Roslyn")
-                .size(15.0)
-                .color(TEXT_DIM),
-        );
-        ui.add_space(30.0);
-        let open_folder = ui.add(
-            egui::Button::new(RichText::new("Abrir carpeta...").size(14.0))
-                .min_size(Vec2::new(240.0, 36.0)),
-        );
-        if open_folder.clicked() {
-            actions.push(UiAction::OpenFolder);
-        }
-        ui.add_space(10.0);
-        let open_solution = ui.add(
-            egui::Button::new(RichText::new("Abrir solución o proyecto...").size(14.0))
-                .min_size(Vec2::new(240.0, 36.0)),
-        );
-        if open_solution.clicked() {
-            actions.push(UiAction::OpenSolution);
-        }
-        ui.add_space(26.0);
-        ui.label(
-            RichText::new(
-                "Ctrl+O abrir carpeta  ·  Ctrl+Shift+O abrir solución  ·  Ctrl+Space autocompletar  ·  Ctrl+S guardar",
-            )
-            .size(12.0)
-            .color(TEXT_DIM),
-        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icons::small_button(ui, Icon::Close, "Cerrar", true).clicked() {
+                *close = true;
+            }
+        });
     });
+    ui.add_space(2.0);
 }
 
-fn render_tree(
-    ui: &mut egui::Ui,
-    nodes: &[FileNode],
-    active_key: Option<&str>,
-    to_open: &mut Option<PathBuf>,
-    depth: usize,
-) {
-    for node in nodes {
-        if node.is_dir {
-            egui::collapsing_header::CollapsingState::load_with_default_open(
-                ui.ctx(),
-                ui.make_persistent_id(&node.path),
-                depth < 2,
-            )
-            .show_header(ui, |ui| {
-                ui.label(RichText::new(&node.name).color(TEXT).size(13.0));
-            })
-            .body(|ui| {
-                render_tree(ui, &node.children, active_key, to_open, depth + 1);
-            });
-        } else {
-            let selected = active_key
-                .map(|key| path_key(&node.path) == key)
-                .unwrap_or(false);
-            let color = if selected {
+fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    primary_button_enabled(ui, label, true)
+}
+
+fn primary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    let button = egui::Button::new(
+        RichText::new(label)
+            .font(theme::semibold(11.5))
+            .color(if enabled {
                 Color32::WHITE
             } else {
-                Color32::from_rgb(0xCC, 0xCC, 0xCC)
-            };
-            let response = ui.selectable_label(
-                selected,
-                RichText::new(&node.name).color(color).size(13.0),
-            );
-            if response.clicked() {
-                *to_open = Some(node.path.clone());
-            }
-        }
+                theme::TEXT_FAINT
+            }),
+    )
+    .fill(if enabled {
+        theme::ACCENT
+    } else {
+        theme::CHROME_BG
+    })
+    .stroke(if enabled {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0_f32, theme::BORDER_SOFT)
+    })
+    .corner_radius(4.0)
+    .min_size(Vec2::new(0.0, 26.0));
+    ui.add_enabled(enabled, button)
+}
+
+fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    secondary_button_enabled(ui, label, true)
+}
+
+fn secondary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    let button = egui::Button::new(
+        RichText::new(label)
+            .size(11.5)
+            .color(if enabled { theme::TEXT } else { theme::TEXT_FAINT }),
+    )
+    .fill(theme::PANEL_BG)
+    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+    .corner_radius(4.0)
+    .min_size(Vec2::new(0.0, 26.0));
+    ui.add_enabled(enabled, button)
+}
+
+fn menu_action(
+    ui: &mut egui::Ui,
+    label: &str,
+    shortcut: &str,
+    action: UiAction,
+    actions: &mut Vec<UiAction>,
+) {
+    let button = egui::Button::new(RichText::new(label).size(12.5).color(theme::TEXT))
+        .shortcut_text(
+            RichText::new(shortcut)
+                .size(11.0)
+                .color(theme::TEXT_FAINT),
+        )
+        .frame(false)
+        .min_size(Vec2::new(ui.available_width(), 22.0));
+    if ui.add(button).clicked() {
+        actions.push(action);
+        ui.close_menu();
     }
 }
 
-fn show_completion_popup(
+fn toolbar_sep(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme::BORDER);
+    ui.add_space(4.0);
+}
+
+fn status_sep(ui: &mut egui::Ui) {
+    ui.label(
+        RichText::new("|")
+            .size(11.0)
+            .color(theme::TEXT_FAINT),
+    );
+}
+
+fn fit_text(ui: &egui::Ui, text: &str, font: &FontId, max_width: f32) -> String {
+    let measure = |candidate: &str| -> f32 {
+        ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(candidate.to_owned(), font.clone(), theme::TEXT)
+                .size()
+                .x
+        })
+    };
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    if measure(text) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        if measure(&candidate) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut result: String = chars[..lo].iter().collect();
+    result.push('…');
+    result
+}
+
+fn language_label(name: &str) -> &'static str {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "cs" => "C#",
+        "razor" | "cshtml" => "Razor",
+        "xaml" => "XAML",
+        "json" => "JSON",
+        "xml" | "csproj" | "props" | "targets" | "config" | "slnx" => "XML",
+        "sln" => "Solución",
+        "md" => "Markdown",
+        "css" => "CSS",
+        "js" => "JavaScript",
+        "ts" => "TypeScript",
+        "html" | "htm" => "HTML",
+        _ => "Texto",
+    }
+}
+
+fn empty_action_card(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    subtitle: &str,
+    width: f32,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 68.0), Sense::click());
+    let hovered = response.hovered();
+    ui.painter().rect_filled(
+        rect,
+        6.0,
+        if hovered { theme::HOVER } else { theme::PANEL_BG },
+    );
+    ui.painter().rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(
+            1.0_f32,
+            if hovered {
+                theme::ACCENT.gamma_multiply(0.75)
+            } else {
+                theme::BORDER_SOFT
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.min.x + 30.0, rect.center().y),
+        Vec2::splat(24.0),
+    );
+    icons::paint(ui.painter(), icon_rect, icon, icon.tint());
+    ui.painter().text(
+        Pos2::new(rect.min.x + 54.0, rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        title,
+        theme::semibold(12.5),
+        theme::TEXT_BRIGHT,
+    );
+    ui.painter().text(
+        Pos2::new(rect.min.x + 54.0, rect.center().y + 9.0),
+        Align2::LEFT_CENTER,
+        subtitle,
+        FontId::proportional(10.2),
+        theme::TEXT_DIM,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn quick_action_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    shortcut: &str,
+) -> bool {
+    let font = FontId::proportional(11.5);
+    let label_w = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT)
+            .size()
+            .x
+    });
+    let sc_w = if shortcut.is_empty() {
+        0.0
+    } else {
+        ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    shortcut.to_owned(),
+                    FontId::proportional(10.0),
+                    theme::TEXT_FAINT,
+                )
+                .size()
+                .x
+        }) + 8.0
+    };
+    let width = 10.0 + 15.0 + 6.0 + label_w + sc_w + 10.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let hovered = response.hovered();
+    ui.painter().rect_filled(
+        rect,
+        4.0,
+        if hovered { theme::HOVER } else { theme::PANEL_BG },
+    );
+    ui.painter().rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(
+            1.0_f32,
+            if hovered {
+                theme::BORDER
+            } else {
+                theme::BORDER_SOFT
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.min.x + 10.0 + 7.5, rect.center().y),
+        Vec2::splat(15.0),
+    );
+    icons::paint(ui.painter(), icon_rect, icon, icon.tint());
+    ui.painter().text(
+        Pos2::new(rect.min.x + 10.0 + 15.0 + 6.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        theme::TEXT,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            Pos2::new(rect.max.x - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            FontId::proportional(10.0),
+            theme::TEXT_FAINT,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn draw_completion_popup(
     ctx: &egui::Context,
     items: &[&CompletionItem],
     selected: usize,
@@ -1309,82 +6904,142 @@ fn show_completion_popup(
         return None;
     }
     let screen = ctx.screen_rect();
-    let width = 420.0f32;
+    let width = 440.0f32;
     let item_h = 22.0f32;
-    let max_height = 246.0f32;
-    let height = (items.len() as f32 * item_h + 10.0).min(max_height);
-
-    let mut pos = Pos2::new(anchor.x + 8.0, anchor.y + row_height + 2.0);
+    let max_list_height = 242.0f32;
+    let footer_height = 22.0f32;
+    let height = (items.len() as f32 * item_h).min(max_list_height) + footer_height + 10.0;
+    let mut pos = Pos2::new(anchor.x + 6.0, anchor.y + row_height + 2.0);
     if pos.y + height > screen.max.y - 30.0 {
         pos.y = (anchor.y - height - 2.0).max(screen.min.y + 8.0);
     }
     if pos.x + width > screen.max.x - 8.0 {
         pos.x = (screen.max.x - width - 8.0).max(screen.min.x + 8.0);
     }
-
+    let keyboard_nav = ctx.input(|input| {
+        input.key_pressed(egui::Key::ArrowUp) || input.key_pressed(egui::Key::ArrowDown)
+    });
     let mut clicked: Option<usize> = None;
     egui::Area::new(egui::Id::new("vcs_completion_popup"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style())
-                .fill(POPUP_BG)
-                .stroke(Stroke::new(1.0_f32, BORDER))
+            egui::Frame::NONE
+                .fill(theme::TOOLBAR_BG)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .corner_radius(6.0)
                 .inner_margin(egui::Margin::same(4))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(130),
+                })
                 .show(ui, |ui| {
                     ui.set_width(width);
                     egui::ScrollArea::vertical()
                         .id_salt("vcs_completion_scroll")
-                        .max_height(max_height)
+                        .max_height(max_list_height)
+                        .auto_shrink([false, true])
                         .show_rows(ui, item_h, items.len(), |ui, row_range| {
-                            // Make sure the keyboard-selected row is visible.
-                            if selected >= row_range.start && selected < row_range.end {
-                                // no-op: selected row is already rendered
-                            }
                             for row in row_range {
                                 let item = items[row];
-                                let (rect, response) =
-                                    ui.allocate_exact_size(Vec2::new(width, item_h), egui::Sense::click());
+                                let (rect, response) = ui.allocate_exact_size(
+                                    Vec2::new(width, item_h),
+                                    Sense::click(),
+                                );
                                 let is_selected = row == selected;
                                 let hovered = response.hovered();
                                 if is_selected {
-                                    ui.painter().rect_filled(rect, 0.0, POPUP_SELECTED);
+                                    ui.painter().rect_filled(rect, 3.0, theme::SELECTED_STRONG);
                                 } else if hovered {
-                                    ui.painter().rect_filled(rect, 0.0, POPUP_HOVER);
+                                    ui.painter().rect_filled(rect, 3.0, theme::HOVER);
                                 }
                                 let kind = item.kind.as_deref().unwrap_or("");
                                 let (letter, kind_color) = kind_glyph(kind);
+                                let badge = Rect::from_center_size(
+                                    Pos2::new(rect.min.x + 14.0, rect.center().y),
+                                    Vec2::splat(15.0),
+                                );
+                                ui.painter().rect_filled(
+                                    badge,
+                                    3.0,
+                                    kind_color.gamma_multiply(0.22),
+                                );
                                 ui.painter().text(
-                                    Pos2::new(rect.min.x + 8.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
+                                    badge.center(),
+                                    Align2::CENTER_CENTER,
                                     letter,
-                                    FontId::monospace(12.5),
+                                    FontId::monospace(10.5),
                                     kind_color,
                                 );
+                                let label_font = FontId::monospace(12.5);
+                                let label_max = if hovered { width - 190.0 } else { width - 36.0 };
+                                let label = fit_text(ui, &item.label, &label_font, label_max);
                                 ui.painter().text(
-                                    Pos2::new(rect.min.x + 28.0, rect.center().y),
+                                    Pos2::new(rect.min.x + 27.0, rect.center().y),
                                     Align2::LEFT_CENTER,
-                                    &item.label,
-                                    FontId::monospace(13.0),
-                                    COL_TEXT,
+                                    label,
+                                    label_font,
+                                    if is_selected {
+                                        Color32::WHITE
+                                    } else {
+                                        COL_TEXT
+                                    },
                                 );
-                                if let Some(detail) = &item.detail {
-                                    if !detail.is_empty() && hovered {
-                                        let short: String = detail.chars().take(46).collect();
-                                        ui.painter().text(
-                                            Pos2::new(rect.max.x - 8.0, rect.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            short,
-                                            FontId::proportional(11.0),
-                                            TEXT_DIM,
-                                        );
+                                if hovered || is_selected {
+                                    if let Some(detail) = &item.detail {
+                                        if !detail.is_empty() {
+                                            let detail_text = fit_text(
+                                                ui,
+                                                detail,
+                                                &FontId::proportional(10.5),
+                                                145.0,
+                                            );
+                                            ui.painter().text(
+                                                Pos2::new(rect.max.x - 6.0, rect.center().y),
+                                                Align2::RIGHT_CENTER,
+                                                detail_text,
+                                                FontId::proportional(10.5),
+                                                theme::TEXT_DIM,
+                                            );
+                                        }
                                     }
                                 }
                                 if response.clicked() {
                                     clicked = Some(row);
                                 }
+                                if is_selected && keyboard_nav {
+                                    response.scroll_to_me(Some(Align::Center));
+                                }
                             }
                         });
+                    ui.add_space(2.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("↑↓ Navegar")
+                                .size(10.0)
+                                .color(theme::TEXT_FAINT),
+                        );
+                        ui.label(
+                            RichText::new("Entrar/Tab Aceptar")
+                                .size(10.0)
+                                .color(theme::TEXT_FAINT),
+                        );
+                        ui.label(
+                            RichText::new("Esc Cerrar")
+                                .size(10.0)
+                                .color(theme::TEXT_FAINT),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{} sugerencia(s)", items.len()))
+                                    .size(10.0)
+                                    .color(theme::TEXT_FAINT),
+                            );
+                        });
+                    });
                 });
         });
     clicked
@@ -1392,23 +7047,21 @@ fn show_completion_popup(
 
 fn kind_glyph(kind: &str) -> (&'static str, Color32) {
     match kind {
-        "Method" | "ExtensionMethod" | "Constructor" => ("M", Color32::from_rgb(0xB1, 0x80, 0xE0)),
+        "Method" | "ExtensionMethod" | "Constructor" => ("M", Color32::from_rgb(0xA7, 0x8B, 0xFA)),
         "Property" => ("P", Color32::from_rgb(0xDC, 0xDC, 0xAA)),
-        "Field" => ("F", Color32::from_rgb(0x9C, 0xDC, 0xFE)),
-        "Event" => ("E", Color32::from_rgb(0xE5, 0xB7, 0x3B)),
+        "Field" => ("F", Color32::from_rgb(0x61, 0xA4, 0xFF)),
+        "Event" => ("E", theme::WARNING),
         "Class" | "Record" => ("C", Color32::from_rgb(0xE8, 0xA5, 0x4A)),
-        "Struct" => ("S", Color32::from_rgb(0x4E, 0xC9, 0xB0)),
-        "Interface" => ("I", Color32::from_rgb(0x4E, 0xC9, 0xB0)),
-        "Enum" => ("E", Color32::from_rgb(0x4E, 0xC9, 0xB0)),
+        "Struct" | "Interface" | "Enum" => ("S", Color32::from_rgb(0x4E, 0xC9, 0xB0)),
         "Namespace" | "Module" => ("N", Color32::from_rgb(0xB8, 0xD7, 0xE8)),
-        "Keyword" => ("K", Color32::from_rgb(0x56, 0x9C, 0xD6)),
-        "Constant" => ("C", Color32::from_rgb(0x4F, 0xC1, 0xFF)),
-        "Local" | "Parameter" | "Variable" => ("V", Color32::from_rgb(0x9C, 0xDC, 0xFE)),
-        _ => ("·", TEXT_DIM),
+        "Keyword" => ("K", Color32::from_rgb(0x8B, 0x5C, 0xE8)),
+        "Constant" => ("C", Color32::from_rgb(0x7F, 0xB8, 0xFF)),
+        "Local" | "Parameter" | "Variable" => ("V", Color32::from_rgb(0x61, 0xA4, 0xFF)),
+        _ => ("·", theme::TEXT_DIM),
     }
 }
 
-// ---------------------------------------------------------------------- filtering & paths
+// ---------------------------------------------------------------------- filtering, search, paths & process helpers
 
 fn filtered_completion_indices(doc: &Document, comp: &CompletionState) -> Vec<usize> {
     let prefix = doc.word_before(doc.cursor).1.to_lowercase();
@@ -1418,7 +7071,11 @@ fn filtered_completion_indices(doc: &Document, comp: &CompletionState) -> Vec<us
     let mut starts = Vec::new();
     let mut contains = Vec::new();
     for (i, item) in comp.items.iter().enumerate() {
-        let filter = item.filter_text.as_deref().unwrap_or(&item.label).to_lowercase();
+        let filter = item
+            .filter_text
+            .as_deref()
+            .unwrap_or(&item.label)
+            .to_lowercase();
         let label = item.label.to_lowercase();
         if filter.starts_with(&prefix) || label.starts_with(&prefix) {
             starts.push(i);
@@ -1437,72 +7094,303 @@ fn filtered_completion_indices(doc: &Document, comp: &CompletionState) -> Vec<us
     }
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let text = canonical.to_string_lossy();
-    if let Some(stripped) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
+/// True when `git status` failed only because the folder is not a Git
+/// repository. The caller keeps `git_is_repo = false` and hides the red error.
+fn is_git_not_repo_failure(code: Option<i32>, output: &str) -> bool {
+    if code != Some(128) {
+        return false;
+    }
+    let trimmed = output.trim();
+    trimmed.is_empty() || trimmed.to_ascii_lowercase().contains("not a git repository")
+}
+
+fn find_android_sdk() -> Option<PathBuf> {
+    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Ok(value) = std::env::var(var) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                let path = PathBuf::from(trimmed);
+                if path.is_dir() {
+                    return Some(solution::normalize(&path));
+                }
+            }
+        }
+    }
+    let local = std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .map(|profile| PathBuf::from(profile).join("AppData").join("Local"))
+        });
+    if let Some(local) = local {
+        let path = local.join("Android").join("Sdk");
+        if path.is_dir() {
+            return Some(solution::normalize(&path));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let path = PathBuf::from(home).join("Android").join("Sdk");
+        if path.is_dir() {
+            return Some(solution::normalize(&path));
+        }
+    }
+    None
+}
+
+fn emulator_exe(sdk: &Path) -> Option<PathBuf> {
+    let dir = sdk.join("emulator");
+    let candidates: [&str; 2] = if cfg!(windows) {
+        ["emulator.exe", "emulator"]
     } else {
-        canonical
-    }
-}
-
-fn path_key(path: &Path) -> String {
-    let normalized = normalize_path(path);
-    let text = normalized.to_string_lossy().to_string();
-    if cfg!(windows) {
-        text.to_lowercase()
-    } else {
-        text
-    }
-}
-
-// ---------------------------------------------------------------------- explorer tree
-
-fn is_ignored_name(name: &str) -> bool {
-    matches!(
-        name,
-        ".git" | ".vs" | ".idea" | "bin" | "obj" | "node_modules" | "target" | "dist" | ".venv"
-    ) || name.ends_with(".user")
-}
-
-fn build_tree(dir: &Path, depth: usize) -> Vec<FileNode> {
-    if depth > 8 {
-        return Vec::new();
-    }
-    let Ok(read_dir) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        ["emulator", "emulator.exe"]
     };
-    let mut dirs: Vec<FileNode> = Vec::new();
-    let mut files: Vec<FileNode> = Vec::new();
-    for entry in read_dir.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_ignored_name(&name) {
-            continue;
-        }
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_dir() && !file_type.is_symlink() {
-            let children = build_tree(&path, depth + 1);
-            dirs.push(FileNode {
-                name,
-                path,
-                is_dir: true,
-                children,
-            });
-        } else if file_type.is_file() {
-            files.push(FileNode {
-                name,
-                path,
-                is_dir: false,
-                children: Vec::new(),
-            });
+    for name in candidates {
+        let path = dir.join(name);
+        if path.is_file() {
+            return Some(path);
         }
     }
-    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    dirs.extend(files);
-    dirs
+    None
+}
+
+fn sdk_tool(sdk: &Path, name: &str) -> Option<PathBuf> {
+    let exts: &[&str] = if cfg!(windows) {
+        &[".bat", ".cmd", ".exe", ""]
+    } else {
+        &["", ".sh"]
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let cmdline = sdk.join("cmdline-tools");
+    if let Ok(entries) = std::fs::read_dir(&cmdline) {
+        let mut versions: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        versions.sort_by(|a, b| {
+            let a_latest = a
+                .file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case("latest"))
+                .unwrap_or(false);
+            let b_latest = b
+                .file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case("latest"))
+                .unwrap_or(false);
+            b_latest.cmp(&a_latest)
+        });
+        for version in versions {
+            dirs.push(version.join("bin"));
+        }
+    }
+    dirs.push(cmdline.join("latest").join("bin"));
+    dirs.push(cmdline.join("bin"));
+    dirs.push(sdk.join("tools").join("bin"));
+    for dir in dirs {
+        for ext in exts {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn batch_invocation(bat: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let ext = solution::extension(bat);
+        if ext == "bat" || ext == "cmd" {
+            let mut full = vec![
+                "/C".to_string(),
+                "call".to_string(),
+                bat.to_string_lossy().to_string(),
+            ];
+            full.extend(args.iter().cloned());
+            return (PathBuf::from("cmd.exe"), full);
+        }
+    }
+    (bat.to_path_buf(), args.to_vec())
+}
+
+fn first_file_with_ext(dir: &Path, ext: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(|value| value.eq_ignore_ascii_case(ext))
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    files.into_iter().next()
+}
+
+fn process_line_color(kind: JobKind, line: &str, stderr: bool) -> Color32 {
+    let lower = line.to_lowercase();
+    let trimmed = lower.trim_start();
+    let is_error = trimmed.starts_with("error")
+        || lower.contains(": error")
+        || lower.contains("error cs")
+        || lower.contains("error msb")
+        || lower.contains("error nu")
+        || lower.contains("error fatal")
+        || lower.contains("excepción no controlada")
+        || lower.contains("unhandled exception")
+        || lower.contains("error: ")
+        || lower.contains("compilación incorrecta")
+        || lower.contains("build failed");
+    if is_error {
+        return ERROR;
+    }
+    let is_warning = trimmed.starts_with("warning")
+        || trimmed.starts_with("warn")
+        || lower.contains(": warning")
+        || lower.contains("warning cs")
+        || lower.contains("warning msb")
+        || lower.contains("advertencia cs")
+        || lower.contains("advertencia msb");
+    if is_warning {
+        return WARNING;
+    }
+    if trimmed.starts_with("> ") {
+        return theme::ACCENT_BLUE;
+    }
+    if lower.contains("compilación correcta")
+        || lower.contains("build succeeded")
+        || lower.contains("pruebas correctas")
+        || lower.contains("passed!")
+        || lower.contains("completado correctamente")
+    {
+        return SUCCESS;
+    }
+    match kind {
+        JobKind::Run => {
+            if stderr {
+                if lower.contains("error") {
+                    ERROR
+                } else {
+                    WARNING
+                }
+            } else {
+                theme::TEXT
+            }
+        }
+        JobKind::Audit | JobKind::Outdated => theme::TEXT_DIM,
+        JobKind::GitStatus | JobKind::AvdList => theme::TEXT_DIM,
+        _ => {
+            if stderr {
+                WARNING
+            } else {
+                theme::TEXT
+            }
+        }
+    }
+}
+
+fn reveal_in_file_explorer(path: &Path) {
+    let path = solution::normalize(path);
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("explorer.exe");
+        if path.is_file() {
+            command.arg(format!("/select,{}", path.display()));
+        } else {
+            command.arg(&path);
+        }
+        let _ = command.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let target = if path.is_dir() {
+            path
+        } else {
+            path.parent().map(Path::to_path_buf).unwrap_or(path)
+        };
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+}
+
+fn open_external_url(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn severity_label(severity: &str) -> &'static str {
+    match severity.to_ascii_lowercase().as_str() {
+        "critical" => "Crítica",
+        "high" => "Alta",
+        "moderate" | "medium" => "Media",
+        "low" => "Baja",
+        _ => "Desconocida",
+    }
+}
+
+const ANDROID_IMAGES: [&str; 5] = [
+    "system-images;android-35;google_apis;x86_64",
+    "system-images;android-35;google_apis_playstore;x86_64",
+    "system-images;android-34;google_apis;x86_64",
+    "system-images;android-33;google_apis;x86_64",
+    "system-images;android-31;google_apis;x86_64",
+];
+
+fn android_image_label(image: &str) -> String {
+    let api = image
+        .split(';')
+        .nth(1)
+        .and_then(|part| part.strip_prefix("android-"))
+        .unwrap_or("?");
+    let version = match api {
+        "35" => "Android 15",
+        "34" => "Android 14",
+        "33" => "Android 13",
+        "32" => "Android 12L",
+        "31" => "Android 12",
+        "30" => "Android 11",
+        _ => "Android",
+    };
+    let variant = if image.contains("google_apis_playstore") {
+        "Google Play"
+    } else if image.contains("google_apis") {
+        "Google APIs"
+    } else if image.contains("default") {
+        "AOSP"
+    } else {
+        ""
+    };
+    let abi = if image.contains("x86_64") {
+        "x86_64"
+    } else if image.contains("arm64-v8a") {
+        "arm64-v8a"
+    } else if image.contains("x86") {
+        "x86"
+    } else {
+        ""
+    };
+    let mut label = format!("{version} (API {api}) · {variant}");
+    if !abi.is_empty() {
+        label.push_str(&format!(" · {abi}"));
+    }
+    label
 }
