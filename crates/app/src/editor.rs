@@ -473,29 +473,55 @@ pub fn show(
                 }
             }
 
-            // Text + line numbers.
+            // Indent guides: guías alineadas a las columnas de sangría (como
+            // VS Code). Una línea muestra guías en las columnas 0, 4, 8…
+            // anteriores a su sangría, nunca encima de su propio texto; las
+            // líneas en blanco heredan la sangría del bloque.
+            let guide_color = Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x66);
+            let mut raw_leads: Vec<(usize, bool)> = Vec::with_capacity(last_row - first_row);
             for row in first_row..last_row {
+                let text = doc.line_text(row);
+                let leading = text
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .map(|c| if c == '\t' { TAB_WIDTH } else { 1 })
+                    .sum::<usize>();
+                raw_leads.push((leading, text.trim().is_empty()));
+            }
+            let mut guide_indents = vec![0usize; raw_leads.len()];
+            let mut prev_lead = 0usize;
+            for (index, &(leading, blank)) in raw_leads.iter().enumerate() {
+                let effective = if blank {
+                    raw_leads[index + 1..]
+                        .iter()
+                        .find(|(_, is_blank)| !*is_blank)
+                        .map(|(next, _)| *next)
+                        .unwrap_or(prev_lead)
+                } else {
+                    leading
+                };
+                guide_indents[index] = effective;
+                if !blank {
+                    prev_lead = leading;
+                }
+            }
+
+            // Text + line numbers.
+            for (offset, row) in (first_row..last_row).enumerate() {
                 let y = text_y + row as f32 * row_h;
                 let line_text = doc.line_text(row);
                 let chars: Vec<char> = line_text.chars().collect();
 
                 // Indent guides.
-                let leading = chars
-                    .iter()
-                    .take_while(|c| **c == ' ' || **c == '\t')
-                    .map(|c| if *c == '\t' { TAB_WIDTH } else { 1 })
-                    .sum::<usize>();
-                if leading >= TAB_WIDTH {
-                    for col in (TAB_WIDTH..=leading).step_by(TAB_WIDTH) {
-                        let gx = text_x + col as f32 * char_w;
-                        painter.line_segment(
-                            [
-                                Pos2::new(gx, y),
-                                Pos2::new(gx, y + row_h),
-                            ],
-                            Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0x4E, 0x44, 0x8A, 0x55)),
-                        );
-                    }
+                let leading = guide_indents[offset];
+                let mut col = 0usize;
+                while col < leading {
+                    let gx = text_x + col as f32 * char_w + char_w * 0.5;
+                    painter.line_segment(
+                        [Pos2::new(gx, y), Pos2::new(gx, y + row_h)],
+                        Stroke::new(1.0_f32, guide_color),
+                    );
+                    col += TAB_WIDTH;
                 }
 
                 if !chars.is_empty() {
@@ -601,7 +627,7 @@ pub fn show(
                 painter.rect_stroke(
                     Rect::from_min_size(cursor_pos, Vec2::new(1.5, row_h)),
                     0.0,
-                    Stroke::new(1.0_f32, Color32::from_rgb(0x6A, 0x61, 0x9A)),
+                    Stroke::new(1.0_f32, Color32::from_rgb(0x6A, 0x6A, 0x6A)),
                     egui::StrokeKind::Inside,
                 );
             }

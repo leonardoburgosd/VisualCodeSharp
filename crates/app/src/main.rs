@@ -10,6 +10,7 @@ mod recents;
 mod runner;
 mod solution;
 mod theme;
+mod updater;
 
 use std::path::PathBuf;
 
@@ -17,6 +18,8 @@ use app::App;
 
 /// Application icon (256x256 PNG with transparency), embedded at compile time.
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+/// Launch window header logo (VCS wordmark, light tint for the dark theme).
+const LAUNCH_LOGO_PNG: &[u8] = include_bytes!("../assets/launch_logo.png");
 
 fn main() -> eframe::Result {
     // Optional CLI argument: a folder, solution, project or .cs file to open at startup.
@@ -24,7 +27,7 @@ fn main() -> eframe::Result {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Visual Studio 2026 — VisualCodeSharp")
         .with_decorations(false)
-        .with_inner_size([1500.0, 940.0])
+        .with_inner_size(app::LAUNCH_WINDOW_SIZE)
         .with_min_inner_size([1024.0, 640.0])
         .with_app_id("VisualCodeSharp");
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON_PNG) {

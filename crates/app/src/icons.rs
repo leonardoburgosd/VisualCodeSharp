@@ -262,12 +262,54 @@ impl Icon {
 }
 
 
+/// Single-color Font Awesome Free (solid) icons used in the launch actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaIcon {
+    Plus,
+    DiagramProject,
+    FolderOpen,
+    LayerGroup,
+    CodeBranch,
+    /// `code` (</>) de Font Awesome Free Solid: icono minimalista para archivos C#.
+    Code,
+    /// `file-code` de Font Awesome Free Solid: documento con código.
+    FileCode,
+}
+
+impl FaIcon {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            FaIcon::Plus => "\u{f067}",
+            FaIcon::DiagramProject => "\u{f542}",
+            FaIcon::FolderOpen => "\u{f07c}",
+            FaIcon::LayerGroup => "\u{f5fd}",
+            FaIcon::CodeBranch => "\u{f126}",
+            FaIcon::Code => "\u{f121}",
+            FaIcon::FileCode => "\u{f1c9}",
+        }
+    }
+}
+
+pub fn paint_fa(painter: &egui::Painter, rect: Rect, icon: FaIcon, color: Color32) {
+    let size = (rect.height() * 1.05).min(rect.width() * 1.05);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icon.glyph(),
+        FontId::new(size, egui::FontFamily::Name(theme::FONT_FA_SOLID.into())),
+        color,
+    );
+}
+
 pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     match icon {
         Icon::VSLogo => theme::draw_vs_logo(painter, rect),
         Icon::Solution => draw_solution(painter, rect, color),
-        Icon::Project | Icon::CsprojFile => draw_project(painter, rect, color),
-        Icon::CsFile => draw_file(painter, rect, theme::CSHARP_PURPLE, "C#"),
+        // Iconos minimalistas de Font Awesome Free Solid para C# y proyectos.
+        Icon::CsFile => paint_fa(painter, rect, FaIcon::FileCode, theme::CSHARP_PURPLE),
+        Icon::Project | Icon::CsprojFile => {
+            paint_fa(painter, rect, FaIcon::DiagramProject, color)
+        }
         Icon::RazorFile => draw_file(painter, rect, theme::RAZOR_BLUE, "@"),
         Icon::XamlFile => draw_file(painter, rect, theme::XAML_BLUE, "X"),
         Icon::JsonFile => draw_file(painter, rect, theme::JSON_GOLD, "{}"),

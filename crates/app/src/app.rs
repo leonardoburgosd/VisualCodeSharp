@@ -21,7 +21,7 @@ use crate::explorer::{self, ExplorerState};
 use crate::highlight::{HighlightState, Highlighter, COL_TEXT};
 use crate::icons::{self, Icon};
 use crate::launch::{
-    self, CloneRepoRequest, CreateProjectRequest, LaunchAction, LaunchState,
+    self, CloneRepoRequest, CreateProjectRequest, LaunchAction, LaunchState, UpdateNotice,
 };
 use crate::recents::{self, Recents};
 use crate::runner::{
@@ -29,12 +29,19 @@ use crate::runner::{
 };
 use crate::solution::{self, ExplorerNode, ProjectInfo, SolutionInfo};
 use crate::theme::{self, ERROR, INFO, SUCCESS, WARNING};
+use crate::updater::{self, UpdateCheck, UpdateState};
 
 // ---------------------------------------------------------------------- state types
+
+/// Default IDE window size.
+pub const IDE_WINDOW_SIZE: [f32; 2] = [1500.0, 940.0];
+/// Launch screen default: 30% smaller than the IDE window (70% of 1500×940).
+pub const LAUNCH_WINDOW_SIZE: [f32; 2] = [1050.0, 658.0];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Launch,
+    Update,
     Ide,
 }
 
@@ -92,7 +99,9 @@ impl LogSource {
             | JobKind::EmulatorCreate
             | JobKind::EmulatorStart
             | JobKind::AvdList => LogSource::Android,
-            JobKind::Other => LogSource::App,
+            JobKind::UpdateCheck | JobKind::UpdateFetch | JobKind::UpdateBuild | JobKind::Other => {
+                LogSource::App
+            }
         }
     }
 }
@@ -207,6 +216,7 @@ enum UiAction {
     RequestCompletion,
     ShowAbout,
     ShowShortcuts,
+    CheckUpdates,
 }
 
 enum Pending {
@@ -236,10 +246,11 @@ struct CompletionState {
 
 pub struct App {
     view: View,
+    last_view: View,
     launch: LaunchState,
     recents: Recents,
-    /// Application icon texture shown in the launch window header.
-    app_icon: Option<egui::TextureHandle>,
+    /// VCS wordmark texture shown in the launch window header.
+    launch_logo: Option<egui::TextureHandle>,
     started: Instant,
     initial_path: Option<PathBuf>,
 
@@ -304,30 +315,50 @@ pub struct App {
     refresh_after_audit: bool,
     project_chain: Option<ProjectCreateChain>,
     clone_chain: Option<CloneChain>,
+    // Actualizaciones desde la rama main de GitHub.
+    update_state: UpdateState,
+    update_available: Option<UpdateCheck>,
+    update_check_job: Option<u64>,
+    update_check_buffer: String,
+    update_check_manual: bool,
+    update_check_stage: u8,
+    update_fetch_job: Option<u64>,
+    update_fetch_buffer: String,
+    update_fetch_stage: u8,
+    update_source_dir: Option<PathBuf>,
+    update_confirm: bool,
+    update_restart_ready: bool,
+    updating: bool,
+    update_download_progress: f32,
+    update_install_progress: f32,
+    update_stage_started: Instant,
+    update_error: Option<String>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
         theme::configure(&cc.egui_ctx);
         let recents = Recents::load();
-        let app_icon = eframe::icon_data::from_png_bytes(crate::APP_ICON_PNG)
-            .ok()
-            .map(|data| {
+        let load_texture = |name: &str, png: &[u8]| {
+            eframe::icon_data::from_png_bytes(png).ok().map(|data| {
                 let image = egui::ColorImage::from_rgba_unmultiplied(
                     [data.width as usize, data.height as usize],
                     &data.rgba,
                 );
                 cc.egui_ctx.load_texture(
-                    "vcs_app_icon",
+                    name,
                     image,
                     egui::TextureOptions::LINEAR,
                 )
-            });
-        Self {
+            })
+        };
+        let launch_logo = load_texture("vcs_launch_logo", crate::LAUNCH_LOGO_PNG);
+        let mut app = Self {
             view: View::Launch,
+            last_view: View::Launch,
             launch: LaunchState::default(),
             recents,
-            app_icon,
+            launch_logo,
             started: Instant::now(),
             initial_path,
             sidecar: None,
@@ -387,6 +418,888 @@ impl App {
             refresh_after_audit: false,
             project_chain: None,
             clone_chain: None,
+            update_state: UpdateState::load(),
+            update_available: None,
+            update_check_job: None,
+            update_check_buffer: String::new(),
+            update_check_manual: false,
+            update_check_stage: 0,
+            update_fetch_job: None,
+            update_fetch_buffer: String::new(),
+            update_fetch_stage: 0,
+            update_source_dir: None,
+            update_confirm: false,
+            update_restart_ready: false,
+            updating: false,
+            update_download_progress: 0.0,
+            update_install_progress: 0.0,
+            update_stage_started: Instant::now(),
+            update_error: None,
+        };
+        app.start_update_check(&cc.egui_ctx, false);
+        app
+    }
+
+    /// Resizes the window to the default size of the new view after a view change.
+    fn apply_view_window_size(&mut self, ctx: &egui::Context) {
+        if self.last_view == self.view {
+            return;
+        }
+        self.last_view = self.view;
+        if ctx.input(|input| input.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        let size = match self.view {
+            View::Launch | View::Update => LAUNCH_WINDOW_SIZE,
+            View::Ide => IDE_WINDOW_SIZE,
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+            size[0], size[1],
+        )));
+    }
+
+    // ------------------------------------------------------------------ actualizaciones (main)
+
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        let _ = ctx;
+        if self.update_check_job.is_some() {
+            return;
+        }
+        self.update_check_buffer.clear();
+        self.update_check_manual = manual;
+        self.update_check_stage = 1;
+        if manual {
+            self.log(
+                LogSource::App,
+                theme::TEXT_DIM,
+                "Buscando actualizaciones en la rama main de GitHub…",
+            );
+        }
+        let args = vec![
+            "-fsSL".to_string(),
+            "--max-time".to_string(),
+            "10".to_string(),
+            updater::API_COMMIT_URL.to_string(),
+        ];
+        match self.runner.spawn(
+            JobKind::UpdateCheck,
+            "Comprobación de actualizaciones",
+            Path::new("curl"),
+            &args,
+            None,
+            None,
+            &[],
+        ) {
+            Ok(id) => {
+                self.update_check_job = Some(id);
+                if manual {
+                    self.set_status("Comprobando actualizaciones…");
+                }
+            }
+            Err(_) => self.spawn_update_check_git(),
+        }
+    }
+
+    fn spawn_update_check_git(&mut self) {
+        self.update_check_buffer.clear();
+        self.update_check_stage = 2;
+        let args = vec![
+            "ls-remote".to_string(),
+            updater::REPO_URL.to_string(),
+            "refs/heads/main".to_string(),
+        ];
+        match self.runner.spawn(
+            JobKind::UpdateCheck,
+            "Comprobación de actualizaciones",
+            Path::new("git"),
+            &args,
+            None,
+            None,
+            &[],
+        ) {
+            Ok(id) => self.update_check_job = Some(id),
+            Err(err) => {
+                self.update_check_job = None;
+                self.update_check_stage = 0;
+                if self.update_check_manual {
+                    self.log(
+                        LogSource::App,
+                        WARNING,
+                        format!("No se pudo comprobar si hay actualizaciones: {err}"),
+                    );
+                    self.set_status("No se pudo comprobar si hay actualizaciones");
+                }
+            }
+        }
+    }
+
+    fn finish_update_check(&mut self, success: bool, cancelled: bool) {
+        self.update_check_job = None;
+        let buffer = std::mem::take(&mut self.update_check_buffer);
+        let manual = self.update_check_manual;
+        let stage = self.update_check_stage;
+        if cancelled {
+            self.update_check_stage = 0;
+            return;
+        }
+        if stage == 1 {
+            if success {
+                if let Some(check) = updater::parse_api_commit(&buffer) {
+                    self.update_check_stage = 0;
+                    self.apply_update_check(check, manual);
+                    return;
+                }
+            }
+            // La API no respondió o no se pudo interpretar: se usa git ls-remote.
+            self.spawn_update_check_git();
+            return;
+        }
+        self.update_check_stage = 0;
+        if success {
+            if let Some(check) = updater::parse_ls_remote(&buffer) {
+                self.apply_update_check(check, manual);
+                return;
+            }
+        }
+        if manual {
+            self.log(
+                LogSource::App,
+                WARNING,
+                "No se pudo comprobar si hay actualizaciones en GitHub",
+            );
+            self.set_status("No se pudo comprobar si hay actualizaciones");
+        }
+    }
+
+    fn apply_update_check(&mut self, check: UpdateCheck, manual: bool) {
+        self.update_state.checked_at = Some(updater::now_unix());
+        self.update_state.save();
+        let available = updater::update_available(
+            self.update_state.installed_commit.as_deref(),
+            &check.sha,
+        );
+        if available {
+            let skipped = self
+                .update_state
+                .skipped_sha
+                .as_deref()
+                .map(|sha| sha.eq_ignore_ascii_case(&check.sha))
+                .unwrap_or(false);
+            if skipped && !manual {
+                self.update_available = None;
+                return;
+            }
+            if skipped {
+                self.update_state.skipped_sha = None;
+                self.update_state.save();
+            }
+            let summary = if check.message.is_empty() {
+                format!("Commit {}", check.short_sha())
+            } else {
+                format!("{} — {}", check.message, check.short_sha())
+            };
+            self.log(
+                LogSource::App,
+                INFO,
+                format!("Nueva versión disponible en main: {summary}"),
+            );
+            if manual {
+                self.set_status(format!(
+                    "Nueva versión disponible: {}",
+                    check.short_sha()
+                ));
+            }
+            self.update_available = Some(check);
+        } else {
+            self.update_available = None;
+            self.log(
+                LogSource::App,
+                SUCCESS,
+                format!(
+                    "Ya tienes la última versión de main ({})",
+                    check.short_sha()
+                ),
+            );
+            if manual {
+                self.set_status("Ya tienes la última versión");
+            }
+        }
+    }
+
+    fn fail_update(&mut self, message: &str) {
+        self.updating = false;
+        self.update_fetch_stage = 0;
+        self.update_fetch_job = None;
+        self.update_error = Some(message.to_string());
+        self.log(LogSource::App, ERROR, message);
+        self.set_status("No se pudo actualizar la aplicación");
+    }
+
+    /// Closes any open solution/project and opens the update screen.
+    fn begin_update_install(&mut self) {
+        if self.updating || self.update_available.is_none() {
+            return;
+        }
+        if self.workspace.is_some() || !self.docs.is_empty() {
+            self.close_workspace();
+        }
+        self.view = View::Update;
+        self.update_error = None;
+        self.update_restart_ready = false;
+        self.update_download_progress = 0.0;
+        self.update_install_progress = 0.0;
+        self.update_stage_started = Instant::now();
+        self.start_update_install();
+    }
+
+    fn start_update_install(&mut self) {
+        if self.updating {
+            return;
+        }
+        let Some(check) = self.update_available.clone() else {
+            return;
+        };
+        self.update_error = None;
+        self.update_download_progress = 0.0;
+        self.update_install_progress = 0.0;
+        self.update_stage_started = Instant::now();
+        let sha = check.sha.clone();
+        let dir = updater::update_source_dir(&sha);
+        if dir.exists() {
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                self.fail_update(&format!(
+                    "No se pudo limpiar la descarga anterior ({}): {err}",
+                    dir.display()
+                ));
+                return;
+            }
+        }
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            self.fail_update(&format!("No se pudo crear {}: {err}", dir.display()));
+            return;
+        }
+        self.updating = true;
+        self.update_source_dir = None;
+        self.update_fetch_buffer.clear();
+        self.update_fetch_stage = 1;
+        self.show_output();
+        self.log(
+            LogSource::App,
+            theme::TEXT_DIM,
+            format!(
+                "Descargando la rama main de GitHub (commit {})…",
+                check.short_sha()
+            ),
+        );
+        let args = vec![
+            "clone".to_string(),
+            "--progress".to_string(),
+            "--depth".to_string(),
+            "1".to_string(),
+            "--branch".to_string(),
+            "main".to_string(),
+            updater::REPO_URL.to_string(),
+            dir.to_string_lossy().to_string(),
+        ];
+        match self.runner.spawn(
+            JobKind::UpdateFetch,
+            "Descarga de la actualización",
+            Path::new("git"),
+            &args,
+            None,
+            None,
+            &[],
+        ) {
+            Ok(id) => {
+                self.update_fetch_job = Some(id);
+                self.set_status("Descargando actualización…");
+            }
+            Err(_) => self.spawn_update_fetch_zip(&sha, &dir),
+        }
+    }
+
+    fn spawn_update_fetch_zip(&mut self, sha: &str, dir: &Path) {
+        let _ = std::fs::create_dir_all(dir);
+        let zip = dir.with_extension("zip");
+        let url = format!(
+            "https://github.com/leonardoburgosd/VisualCodeSharp/archive/{sha}.zip"
+        );
+        let args = vec![
+            "-fsSL".to_string(),
+            "--max-time".to_string(),
+            "300".to_string(),
+            "-o".to_string(),
+            zip.to_string_lossy().to_string(),
+            url,
+        ];
+        self.log(
+            LogSource::App,
+            theme::TEXT_DIM,
+            "Git no está disponible; descargando el ZIP de main…",
+        );
+        match self.runner.spawn(
+            JobKind::UpdateFetch,
+            "Descarga de la actualización",
+            Path::new("curl"),
+            &args,
+            None,
+            None,
+            &[],
+        ) {
+            Ok(id) => {
+                self.update_fetch_job = Some(id);
+                self.update_fetch_stage = 2;
+            }
+            Err(err) => self.fail_update(&format!(
+                "No se pudo descargar la actualización: {err}"
+            )),
+        }
+    }
+
+    fn finish_update_fetch(&mut self, success: bool, cancelled: bool) {
+        self.update_fetch_job = None;
+        let stage = self.update_fetch_stage;
+        let buffer = std::mem::take(&mut self.update_fetch_buffer);
+        if cancelled {
+            self.updating = false;
+            self.update_fetch_stage = 0;
+            self.update_error =
+                Some("Actualización cancelada. Se conserva la versión actual.".to_string());
+            self.log(
+                LogSource::App,
+                WARNING,
+                "Actualización cancelada. Se conserva la versión actual.",
+            );
+            self.set_status("Actualización cancelada");
+            return;
+        }
+        let Some(check) = self.update_available.clone() else {
+            self.updating = false;
+            self.update_fetch_stage = 0;
+            return;
+        };
+        let sha = check.sha.clone();
+        let dir = updater::update_source_dir(&sha);
+        match stage {
+            1 => {
+                if !success {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    self.spawn_update_fetch_zip(&sha, &dir);
+                    return;
+                }
+                self.update_fetch_stage = 4;
+                self.update_stage_started = Instant::now();
+                self.update_fetch_buffer.clear();
+                let args = vec![
+                    "-C".to_string(),
+                    dir.to_string_lossy().to_string(),
+                    "rev-parse".to_string(),
+                    "HEAD".to_string(),
+                ];
+                match self.runner.spawn(
+                    JobKind::UpdateFetch,
+                    "Verificación de la descarga",
+                    Path::new("git"),
+                    &args,
+                    None,
+                    None,
+                    &[],
+                ) {
+                    Ok(id) => self.update_fetch_job = Some(id),
+                    Err(err) => {
+                        let message = format!("No se pudo verificar la descarga: {err}");
+                        self.fail_update(&message);
+                    }
+                }
+            }
+            2 => {
+                if !success {
+                    self.fail_update("No se pudo descargar el ZIP de main.");
+                    return;
+                }
+                self.update_fetch_stage = 3;
+                self.update_stage_started = Instant::now();
+                self.update_download_progress = self.update_download_progress.max(0.6);
+                let zip = dir.with_extension("zip");
+                let args = vec![
+                    "-xf".to_string(),
+                    zip.to_string_lossy().to_string(),
+                    "-C".to_string(),
+                    dir.to_string_lossy().to_string(),
+                ];
+                match self.runner.spawn(
+                    JobKind::UpdateFetch,
+                    "Extracción de la actualización",
+                    Path::new("tar"),
+                    &args,
+                    None,
+                    None,
+                    &[],
+                ) {
+                    Ok(id) => self.update_fetch_job = Some(id),
+                    Err(err) => {
+                        let message =
+                            format!("No se pudo extraer la actualización: {err}");
+                        self.fail_update(&message);
+                    }
+                }
+            }
+            3 => {
+                if !success {
+                    self.fail_update("No se pudo extraer la actualización.");
+                    return;
+                }
+                let extracted = dir.join(format!("VisualCodeSharp-{sha}"));
+                let source = if extracted.is_dir() {
+                    extracted
+                } else {
+                    dir.clone()
+                };
+                self.update_source_dir = Some(source.clone());
+                self.start_update_build(&source);
+            }
+            4 => {
+                self.update_fetch_stage = 0;
+                let head = updater::parse_rev_parse(&buffer);
+                match head {
+                    Some(head) if head.eq_ignore_ascii_case(&sha) => {
+                        self.update_source_dir = Some(dir.clone());
+                        self.start_update_build(&dir);
+                    }
+                    Some(head) => {
+                        let head_short: String = head.chars().take(7).collect();
+                        let message = format!(
+                            "main cambió durante la descarga ({} en lugar de {}). Vuelve a buscar actualizaciones.",
+                            head_short,
+                            check.short_sha()
+                        );
+                        self.fail_update(&message);
+                    }
+                    None => {
+                        self.fail_update("No se pudo verificar el commit descargado.");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_update_build(&mut self, source: &Path) {
+        let script = source.join("scripts").join("build.ps1");
+        if !script.is_file() {
+            let message = format!(
+                "No se encontró el script de compilación en la descarga: {}",
+                script.display()
+            );
+            self.fail_update(&message);
+            return;
+        }
+        self.update_fetch_buffer.clear();
+        self.update_download_progress = 1.0;
+        self.update_install_progress = 0.0;
+        self.update_stage_started = Instant::now();
+        self.log(
+            LogSource::App,
+            theme::TEXT_DIM,
+            "Compilando la nueva versión (scripts\\build.ps1 -Configuration Release)…",
+        );
+        self.show_output();
+        let args = vec![
+            "-NoProfile".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            script.to_string_lossy().to_string(),
+            "-Configuration".to_string(),
+            "Release".to_string(),
+        ];
+        match self.runner.spawn(
+            JobKind::UpdateBuild,
+            "Compilación de la actualización",
+            Path::new("powershell"),
+            &args,
+            Some(source),
+            None,
+            &[],
+        ) {
+            Ok(id) => {
+                self.update_fetch_job = Some(id);
+                self.update_fetch_stage = 5;
+                self.set_status("Compilando actualización…");
+            }
+            Err(err) => {
+                let message = format!("No se pudo iniciar la compilación: {err}");
+                self.fail_update(&message);
+            }
+        }
+    }
+
+    fn finish_update_build(&mut self, success: bool, cancelled: bool) {
+        self.update_fetch_job = None;
+        self.update_fetch_stage = 0;
+        if cancelled {
+            self.log(
+                LogSource::App,
+                WARNING,
+                "Actualización cancelada. Se conserva la versión actual.",
+            );
+            self.set_status("Actualización cancelada");
+            self.updating = false;
+            self.update_error =
+                Some("Actualización cancelada. Se conserva la versión actual.".to_string());
+            return;
+        }
+        if !success {
+            self.fail_update(
+                "La compilación de la actualización falló. Se conserva la versión actual.",
+            );
+            return;
+        }
+        let Some(source) = self.update_source_dir.clone() else {
+            self.fail_update("Falta la carpeta de la descarga de la actualización.");
+            return;
+        };
+        let Some(check) = self.update_available.clone() else {
+            self.fail_update("No hay ninguna actualización pendiente para instalar.");
+            return;
+        };
+        self.update_install_progress = self.update_install_progress.max(0.95);
+        match updater::install_build(&source) {
+            Ok(()) => {
+                self.updating = false;
+                self.update_download_progress = 1.0;
+                self.update_install_progress = 1.0;
+                self.update_error = None;
+                self.update_state.installed_commit = Some(check.sha.clone());
+                self.update_state.skipped_sha = None;
+                self.update_state.checked_at = Some(updater::now_unix());
+                self.update_state.save();
+                self.update_available = None;
+                self.update_restart_ready = true;
+                self.log(
+                    LogSource::App,
+                    SUCCESS,
+                    "Actualización instalada correctamente. Reinicia la aplicación para aplicar las nuevas funciones.",
+                );
+                self.set_status("Actualización instalada. Reinicia la aplicación");
+            }
+            Err(err) => self.fail_update(&format!(
+                "No se pudo instalar la actualización: {err}"
+            )),
+        }
+    }
+
+    /// Progress of the two bars of the update screen: (download, install).
+    fn update_progress(&self) -> (f32, f32) {
+        let mut download = self.update_download_progress.clamp(0.0, 1.0);
+        let mut install = self.update_install_progress.clamp(0.0, 1.0);
+        if self.updating {
+            let elapsed = self.update_stage_started.elapsed().as_secs_f32();
+            let anim = (1.0 - (-elapsed / 6.0).exp()) * 0.9;
+            if (1..=4).contains(&self.update_fetch_stage) {
+                download = download.max(anim).min(0.95);
+            } else if self.update_fetch_stage == 5 {
+                download = 1.0;
+                install = install.max(anim).min(0.95);
+            }
+        }
+        (download, install)
+    }
+
+    /// Dedicated download/install screen shown while an update is running.
+    fn show_update_screen(&mut self, ctx: &egui::Context) {
+        let (download, install) = self.update_progress();
+        let subtitle = if let Some(err) = &self.update_error {
+            err.clone()
+        } else if let Some(check) = &self.update_available {
+            if check.message.is_empty() {
+                format!("Commit {} de la rama main", check.short_sha())
+            } else {
+                format!("{} — {}", check.message, check.short_sha())
+            }
+        } else {
+            "Rama main de GitHub".to_string()
+        };
+        let error = self.update_error.clone();
+        let finished = self.update_restart_ready;
+        let mut restart = false;
+        let mut later = false;
+        let mut back = false;
+        let mut cancel = false;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::LAUNCH_BG)
+                    .inner_margin(egui::Margin::symmetric(40, 26)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(20.0);
+                    ui.label(
+                        RichText::new("Actualizando Visual Studio Sharp")
+                            .font(theme::semibold(24.0))
+                            .color(theme::LAUNCH_TEXT),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(&subtitle)
+                            .size(11.5)
+                            .color(if error.is_some() {
+                                theme::ERROR
+                            } else {
+                                theme::LAUNCH_DIM
+                            }),
+                    );
+                    ui.add_space(30.0);
+                    let bar_w = 520.0f32.min(ui.available_width().max(260.0));
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(bar_w, 190.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.set_width(bar_w);
+                            ui.label(
+                                RichText::new("Descargando actualización")
+                                    .font(theme::semibold(13.0))
+                                    .color(theme::LAUNCH_TEXT),
+                            );
+                            ui.add_space(6.0);
+                            progress_bar(ui, download, theme::LAUNCH_ACCENT);
+                            ui.add_space(4.0);
+                            let download_text = if download >= 1.0 {
+                                "Descarga completada".to_string()
+                            } else {
+                                format!(
+                                    "Descargando el código de la rama main… {:.0} %",
+                                    download * 100.0
+                                )
+                            };
+                            ui.label(
+                                RichText::new(download_text)
+                                    .size(11.0)
+                                    .color(theme::LAUNCH_DIM),
+                            );
+                            ui.add_space(22.0);
+                            ui.label(
+                                RichText::new("Instalando actualización")
+                                    .font(theme::semibold(13.0))
+                                    .color(theme::LAUNCH_TEXT),
+                            );
+                            ui.add_space(6.0);
+                            progress_bar(ui, install, theme::SUCCESS);
+                            ui.add_space(4.0);
+                            let install_text = if finished {
+                                "Instalación completada".to_string()
+                            } else if install > 0.0 {
+                                format!(
+                                    "Compilando e instalando los archivos nuevos… {:.0} %",
+                                    install * 100.0
+                                )
+                            } else {
+                                "Esperando a que termine la descarga…".to_string()
+                            };
+                            ui.label(
+                                RichText::new(install_text)
+                                    .size(11.0)
+                                    .color(theme::LAUNCH_DIM),
+                            );
+                        },
+                    );
+                    ui.add_space(24.0);
+                    if finished {
+                        ui.label(
+                            RichText::new(
+                                "La nueva versión ya está instalada. Reinicia para aplicar las nuevas funciones.",
+                            )
+                            .size(12.0)
+                            .color(theme::LAUNCH_TEXT),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Reiniciar ahora")
+                                            .font(theme::semibold(12.0))
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(theme::ACCENT)
+                                    .corner_radius(4.0)
+                                    .min_size(Vec2::new(130.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                restart = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Más tarde")
+                                            .size(12.0)
+                                            .color(theme::LAUNCH_TEXT),
+                                    )
+                                    .fill(theme::LAUNCH_PANEL)
+                                    .corner_radius(4.0)
+                                    .min_size(Vec2::new(110.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                later = true;
+                            }
+                        });
+                    } else if error.is_some() {
+                        ui.label(
+                            RichText::new(
+                                "La actualización no se pudo completar. Se conserva la versión actual.",
+                            )
+                            .size(12.0)
+                            .color(theme::LAUNCH_TEXT),
+                        );
+                        ui.add_space(12.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Volver al inicio")
+                                        .font(theme::semibold(12.0))
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT)
+                                .corner_radius(4.0)
+                                .min_size(Vec2::new(130.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            back = true;
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(
+                                "Los proyectos abiertos se cerraron durante la actualización. No cierres este programa.",
+                            )
+                            .size(11.0)
+                            .color(theme::LAUNCH_DIM),
+                        );
+                        ui.add_space(12.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Cancelar actualización")
+                                        .size(11.5)
+                                        .color(theme::LAUNCH_TEXT),
+                                )
+                                .fill(theme::LAUNCH_PANEL)
+                                .corner_radius(4.0),
+                            )
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    }
+                });
+            });
+        if restart {
+            self.update_restart_ready = false;
+            self.relaunch_new_version(ctx);
+        } else if later {
+            self.update_restart_ready = false;
+            self.view = View::Launch;
+            self.launch.focus_search();
+        } else if back {
+            self.update_error = None;
+            self.updating = false;
+            self.view = View::Launch;
+            self.launch.focus_search();
+        } else if cancel {
+            if let Some(job) = self.update_fetch_job {
+                self.runner.stop(job);
+            }
+        }
+    }
+
+    fn show_update_modals(&mut self, ctx: &egui::Context) {
+        if self.view == View::Update || !self.update_confirm {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.update_confirm = false;
+            return;
+        }
+        let message = self
+            .update_available
+            .as_ref()
+            .map(|check| {
+                if check.message.is_empty() {
+                    format!("Commit {} de la rama main.", check.short_sha())
+                } else {
+                    format!("«{}» ({}).", check.message, check.short_sha())
+                }
+            })
+            .unwrap_or_default();
+        let mut confirm = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_update_confirm"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                ui.label(
+                    RichText::new("Actualizar Visual Studio Sharp")
+                        .font(theme::semibold(15.0))
+                        .color(theme::TEXT_BRIGHT),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Se descargará la última versión de la rama main de GitHub: {message}"
+                    ))
+                    .size(12.5)
+                    .color(theme::TEXT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "La app descargará el código, lo compilará e instalará los binarios nuevos. Tus soluciones recientes no se tocan.",
+                    )
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, "Actualizar").clicked() {
+                            confirm = true;
+                        }
+                        if secondary_button(ui, "Cancelar").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+        if confirm {
+            self.update_confirm = false;
+            self.begin_update_install();
+        } else if cancel || response.backdrop_response.clicked() {
+            self.update_confirm = false;
+        }
+    }
+
+    fn relaunch_new_version(&mut self, ctx: &egui::Context) {
+        let Ok(exe) = std::env::current_exe() else {
+            self.log(
+                LogSource::App,
+                ERROR,
+                "No se pudo localizar el ejecutable para reiniciar la aplicación",
+            );
+            return;
+        };
+        match std::process::Command::new(&exe).spawn() {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(err) => {
+                self.log(
+                    LogSource::App,
+                    ERROR,
+                    format!("No se pudo reiniciar la aplicación: {err}"),
+                );
+                self.set_status("No se pudo reiniciar la aplicación");
+            }
         }
     }
 
@@ -558,6 +1471,17 @@ impl App {
                 self.view = View::Ide;
                 self.show_output();
                 self.spawn_maui_workload();
+            }
+            LaunchAction::UpdateNow => {
+                if !self.updating && self.update_available.is_some() {
+                    self.update_confirm = true;
+                }
+            }
+            LaunchAction::UpdateLater => {
+                if let Some(check) = self.update_available.take() {
+                    self.update_state.skipped_sha = Some(check.sha);
+                    self.update_state.save();
+                }
             }
         }
     }
@@ -1662,6 +2586,10 @@ impl App {
                 self.show_output();
                 self.set_status("Visual Studio 2026 — VisualCodeSharp");
             }
+            UiAction::CheckUpdates => {
+                self.show_output();
+                self.start_update_check(ctx, true);
+            }
             UiAction::ShowShortcuts => {
                 self.log(
                     LogSource::App,
@@ -1709,7 +2637,10 @@ impl App {
     ) -> Option<u64> {
         let label = label.into();
         let source = LogSource::for_job(kind);
-        let background = matches!(kind, JobKind::GitStatus | JobKind::AvdList);
+        let background = matches!(
+            kind,
+            JobKind::GitStatus | JobKind::AvdList | JobKind::UpdateCheck | JobKind::UpdateFetch
+        );
         if !background {
             let command = if args.is_empty() {
                 program.display().to_string()
@@ -2799,6 +3730,24 @@ impl App {
                 self.git_status_buffer.push('\n');
                 return;
             }
+            JobKind::UpdateCheck => {
+                self.update_check_buffer.push_str(&line);
+                self.update_check_buffer.push('\n');
+                return;
+            }
+            JobKind::UpdateFetch => {
+                if self.update_fetch_stage == 1 || self.update_fetch_stage == 2 {
+                    if let Some(pct) = parse_progress_percent(&line) {
+                        let value = (pct / 100.0).clamp(0.0, 0.95);
+                        if value > self.update_download_progress {
+                            self.update_download_progress = value;
+                        }
+                    }
+                }
+                self.update_fetch_buffer.push_str(&line);
+                self.update_fetch_buffer.push('\n');
+                return;
+            }
             _ => {}
         }
         if line.trim().is_empty() {
@@ -2832,19 +3781,25 @@ impl App {
             && !cancelled
             && !success
             && is_git_not_repo_failure(code, &self.git_status_buffer);
-        if cancelled {
-            self.log(source, WARNING, format!("{label}: cancelado"));
-        } else if success {
-            self.log(source, SUCCESS, format!("{label}: completado correctamente"));
-        } else if !git_not_repo {
-            let code_text = code
-                .map(|c| format!(" (código {c})"))
-                .unwrap_or_default();
-            self.log(
-                source,
-                ERROR,
-                format!("{label}: finalizó con errores{code_text}"),
-            );
+        let quiet = matches!(
+            kind,
+            JobKind::UpdateCheck | JobKind::UpdateFetch | JobKind::UpdateBuild
+        );
+        if !quiet {
+            if cancelled {
+                self.log(source, WARNING, format!("{label}: cancelado"));
+            } else if success {
+                self.log(source, SUCCESS, format!("{label}: completado correctamente"));
+            } else if !git_not_repo {
+                let code_text = code
+                    .map(|c| format!(" (código {c})"))
+                    .unwrap_or_default();
+                self.log(
+                    source,
+                    ERROR,
+                    format!("{label}: finalizó con errores{code_text}"),
+                );
+            }
         }
 
         match kind {
@@ -3013,6 +3968,9 @@ impl App {
             }
             JobKind::ProjectCreate => self.advance_project_create(job, success, ctx),
             JobKind::GitClone => self.finish_clone(job, success, ctx),
+            JobKind::UpdateCheck => self.finish_update_check(success, cancelled),
+            JobKind::UpdateFetch => self.finish_update_fetch(success, cancelled),
+            JobKind::UpdateBuild => self.finish_update_build(success, cancelled),
             JobKind::Other => {}
         }
     }
@@ -3249,10 +4207,43 @@ impl App {
                 let mut menus_right = bar_rect.left();
                 let mut solution_rect: Option<Rect> = None;
                 egui::menu::bar(&mut bar_ui, |ui| {
-                    let (logo_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    // Logotipo «VCS» (icon.png) en la barra de menús del IDE:
+                    // 40 % más pequeño que antes (11 px de alto en lugar de 18)
+                    // con margen a ambos lados para que no quede pegado a «Archivo»
+                    // ni al borde de la ventana.
+                    let logo_h = 11.0;
+                    let logo_pad = 8.0;
+                    let logo_w = self
+                        .launch_logo
+                        .as_ref()
+                        .map(|texture| {
+                            let size = texture.size_vec2();
+                            if size.y > 0.0 {
+                                (logo_h * size.x / size.y).clamp(0.0, 60.0)
+                            } else {
+                                logo_h
+                            }
+                        })
+                        .unwrap_or(logo_h);
+                    let (logo_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(logo_w + logo_pad * 2.0, logo_h),
+                        Sense::click(),
+                    );
                     menus_right = menus_right.max(logo_rect.right());
-                    icons::paint(ui.painter(), logo_rect, Icon::VSLogo, theme::ACCENT);
+                    let image_rect = Rect::from_min_size(
+                        Pos2::new(logo_rect.min.x + logo_pad, logo_rect.min.y),
+                        Vec2::new(logo_w, logo_h),
+                    );
+                    if let Some(texture) = self.launch_logo.as_ref() {
+                        ui.painter().image(
+                            texture.id(),
+                            image_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        icons::paint(ui.painter(), image_rect, Icon::VSLogo, theme::ACCENT);
+                    }
                     tracked_menu_button(ui, RichText::new("Archivo").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(290.0);
                         menu_action(ui, "Nuevo proyecto...", "Ctrl+Shift+N", UiAction::NewProject, actions);
@@ -3389,6 +4380,8 @@ impl App {
                     });
                     tracked_menu_button(ui, RichText::new("Ayuda").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(290.0);
+                        menu_action(ui, "Buscar actualizaciones", "", UiAction::CheckUpdates, actions);
+                        ui.separator();
                         menu_action(ui, "Atajos de teclado", "", UiAction::ShowShortcuts, actions);
                         ui.separator();
                         menu_action(ui, "Acerca de Visual Studio 2026", "", UiAction::ShowAbout, actions);
@@ -3550,6 +4543,7 @@ impl eframe::App for App {
         if let Some(path) = self.initial_path.take() {
             self.open_from_path(path, ctx);
         }
+        self.apply_view_window_size(ctx);
 
         // 1. Sidecar events.
         let mut sidecar_events = Vec::new();
@@ -3570,11 +4564,22 @@ impl eframe::App for App {
 
         let mut actions: Vec<UiAction> = Vec::new();
 
-        if self.view == View::Launch {
+        if self.view == View::Update {
             show_launch_title_bar(ctx);
-            if let Some(action) =
-                launch::show(ctx, &mut self.launch, &mut self.recents, self.app_icon.as_ref())
-            {
+            self.show_update_screen(ctx);
+        } else if self.view == View::Launch {
+            show_launch_title_bar(ctx);
+            let update_notice = self.update_available.as_ref().map(|check| UpdateNotice {
+                message: check.message.clone(),
+                busy: self.updating,
+            });
+            if let Some(action) = launch::show(
+                ctx,
+                &mut self.launch,
+                &mut self.recents,
+                self.launch_logo.as_ref(),
+                update_notice.as_ref(),
+            ) {
                 self.handle_launch_action(action, ctx);
             }
         } else {
@@ -3595,7 +4600,6 @@ impl eframe::App for App {
                     .active
                     .and_then(|i| self.docs.get(i))
                     .map(|d| d.path.clone());
-                let startup = self.startup_project.clone();
                 egui::SidePanel::right("vcs_explorer")
                     .resizable(true)
                     .default_width(310.0)
@@ -3617,7 +4621,6 @@ impl eframe::App for App {
                                 ws.solution.is_some(),
                                 ws.solution.as_ref().map(|sol| sol.name.as_str()),
                                 active_path.as_deref(),
-                                startup.as_deref(),
                                 if ws.git_is_repo {
                                     ws.git_branch.as_deref()
                                 } else {
@@ -3686,6 +4689,8 @@ impl eframe::App for App {
                 self.process_action(action, ctx);
             }
         }
+
+        self.show_update_modals(ctx);
 
         if !is_maximized(ctx) {
             show_resize_borders(ctx);
@@ -3830,25 +4835,6 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Roslyn diagnostics status.
-                        let roslyn_color = if self.sidecar_status.contains("listo") {
-                            SUCCESS
-                        } else if self.sidecar_status.contains("error")
-                            || self.sidecar_status.contains("no encontrado")
-                            || self.sidecar_status.contains("finalizado")
-                        {
-                            ERROR
-                        } else {
-                            WARNING
-                        };
-                        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dot_rect.center(), 3.0, roslyn_color);
-                        ui.label(
-                            RichText::new(self.sidecar_status.clone())
-                                .size(11.0)
-                                .color(theme::TEXT_DIM),
-                        );
-                        status_sep(ui);
                         ui.label(RichText::new("C#").size(11.0).color(theme::TEXT));
                         status_sep(ui);
                         if let Some(doc) = self.active.and_then(|i| self.docs.get(i)) {
@@ -4315,39 +5301,24 @@ impl App {
                                         let close_hovered = hover_pos
                                             .map(|p| close_rect.contains(p))
                                             .unwrap_or(false);
+                                        // Pestañas con esquinas superiores redondeadas,
+                                        // estilo VS Code: la activa se funde con el fondo
+                                        // del editor y las inactivas quedan un poco más
+                                        // claras sobre la barra.
                                         let fill = if active {
                                             theme::TAB_ACTIVE_BG
                                         } else if response.hovered() {
-                                            theme::CHROME_BG
+                                            theme::HOVER
                                         } else {
-                                            theme::TAB_INACTIVE_BG
+                                            theme::TAB_IDLE_BG
                                         };
-                                        ui.painter().rect_filled(rect, 0.0, fill);
-                                        if active {
-                                            ui.painter().rect_filled(
-                                                Rect::from_min_size(
-                                                    rect.min,
-                                                    Vec2::new(rect.width(), 2.0),
-                                                ),
-                                                0.0,
-                                                theme::ACCENT,
-                                            );
-                                            ui.painter().line_segment(
-                                                [
-                                                    Pos2::new(rect.max.x, rect.min.y),
-                                                    Pos2::new(rect.max.x, rect.max.y),
-                                                ],
-                                                Stroke::new(1.0_f32, theme::BORDER_SOFT),
-                                            );
-                                        } else {
-                                            ui.painter().line_segment(
-                                                [
-                                                    Pos2::new(rect.max.x, rect.min.y + 7.0),
-                                                    Pos2::new(rect.max.x, rect.max.y - 7.0),
-                                                ],
-                                                Stroke::new(1.0_f32, theme::BORDER_SOFT),
-                                            );
-                                        }
+                                        let tab_radius = egui::CornerRadius {
+                                            nw: 7,
+                                            ne: 7,
+                                            sw: 0,
+                                            se: 0,
+                                        };
+                                        ui.painter().rect_filled(rect, tab_radius, fill);
                                         let icon_rect = Rect::from_center_size(
                                             Pos2::new(rect.min.x + pad_l + 7.0, rect.center().y),
                                             Vec2::splat(15.0),
@@ -6668,6 +7639,35 @@ impl App {
 
 // ---------------------------------------------------------------------- UI helpers
 
+fn progress_bar(ui: &mut egui::Ui, progress: f32, color: Color32) {
+    let width = ui.available_width().clamp(200.0, 520.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 6.0, theme::LAUNCH_SEARCH_BOX);
+    let filled = rect.width() * progress.clamp(0.0, 1.0);
+    if filled > 0.5 {
+        let fill = Rect::from_min_size(rect.min, Vec2::new(filled, rect.height()));
+        ui.painter().rect_filled(fill, 6.0, color);
+    }
+}
+
+fn parse_progress_percent(line: &str) -> Option<f32> {
+    let index = line.rfind('%')?;
+    let before = &line[..index];
+    let digits: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<f32>().ok().map(|pct| pct.clamp(0.0, 100.0))
+}
+
 fn dialog_frame() -> egui::Frame {
     egui::Frame::NONE
         .fill(theme::CHROME_BG)
@@ -6965,7 +7965,13 @@ fn show_launch_title_bar(ctx: &egui::Context) {
     let maximized = is_maximized(ctx);
     egui::TopBottomPanel::top("vcs_launch_titlebar")
         .exact_height(TITLE_BAR_HEIGHT)
-        .frame(egui::Frame::NONE.fill(theme::LAUNCH_BG))
+        // La línea separadora toma el color del fondo (#222222) en la ventana de inicio.
+        .frame(
+            egui::Frame::NONE
+                .fill(theme::LAUNCH_BG)
+                .stroke(Stroke::new(1.0_f32, theme::LAUNCH_BG)),
+        )
+        .show_separator_line(false)
         .show(ctx, |ui| {
             let row_rect = ui.max_rect();
             let controls_left =

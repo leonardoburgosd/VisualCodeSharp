@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
 
-use crate::icons::{self, Icon};
+use crate::icons::{self, FaIcon, Icon};
 use crate::recents::{format_timestamp, RecentEntry, Recents};
 use crate::theme;
 
@@ -142,6 +142,14 @@ pub enum LaunchAction {
     CloneRepo(CloneRepoRequest),
     ContinueWithoutCode,
     InstallMauiWorkload,
+    UpdateNow,
+    UpdateLater,
+}
+
+/// Aviso de versión nueva en GitHub que se muestra en la ventana de inicio.
+pub struct UpdateNotice {
+    pub message: String,
+    pub busy: bool,
 }
 
 pub struct CreateProjectState {
@@ -196,7 +204,6 @@ pub struct LaunchState {
     pub clone_open: bool,
     pub create: CreateProjectState,
     pub clone: CloneRepoState,
-    pub banner_visible: bool,
 }
 
 impl Default for LaunchState {
@@ -210,7 +217,6 @@ impl Default for LaunchState {
             clone_open: false,
             create: CreateProjectState::default(),
             clone: CloneRepoState::default(),
-            banner_visible: true,
         }
     }
 }
@@ -240,6 +246,7 @@ pub fn show(
     state: &mut LaunchState,
     recents: &mut Recents,
     app_icon: Option<&egui::TextureHandle>,
+    update: Option<&UpdateNotice>,
 ) -> Option<LaunchAction> {
     // Alt+U focuses the recent search, exactly like Visual Studio.
     if ctx.input_mut(|input| {
@@ -306,26 +313,6 @@ pub fn show(
     }
 
     // ---------------------------------------------------------------- chrome
-    // The update banner lives in its own bottom panel so it is always fully
-    // visible regardless of window size or DPI scaling.
-    if state.banner_visible {
-        egui::TopBottomPanel::bottom("vcs_launch_update_banner")
-            .resizable(false)
-            .frame(
-                egui::Frame::NONE.fill(theme::LAUNCH_BG).inner_margin(egui::Margin {
-                    left: 34,
-                    right: 34,
-                    top: 0,
-                    bottom: 16,
-                }),
-            )
-            .show(ctx, |ui| {
-                if banner(ui) {
-                    state.banner_visible = false;
-                }
-            });
-    }
-
     egui::CentralPanel::default()
         .frame(
             egui::Frame::NONE
@@ -364,7 +351,7 @@ pub fn show(
                             Vec2::new(right_w, content_h),
                             Layout::top_down(Align::LEFT),
                             |ui| {
-                                if let Some(chosen) = actions_panel(ui, state) {
+                                if let Some(chosen) = actions_panel(ui, state, update) {
                                     action = Some(chosen);
                                 }
                             },
@@ -379,13 +366,25 @@ pub fn show(
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn top_bar(ui: &mut egui::Ui, app_icon: Option<&egui::TextureHandle>) {
+fn top_bar(ui: &mut egui::Ui, launch_logo: Option<&egui::TextureHandle>) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-        if let Some(texture) = app_icon {
+        // The VCS wordmark is wide: keep its aspect ratio at 28 px high.
+        let height = 28.0;
+        let width = launch_logo
+            .map(|texture| {
+                let size = texture.size_vec2();
+                if size.y > 0.0 {
+                    (height * size.x / size.y).clamp(0.0, 140.0)
+                } else {
+                    height
+                }
+            })
+            .unwrap_or(0.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        if let Some(texture) = launch_logo {
             ui.painter().image(
                 texture.id(),
-                rect.shrink(1.0),
+                rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
@@ -396,51 +395,12 @@ fn top_bar(ui: &mut egui::Ui, app_icon: Option<&egui::TextureHandle>) {
                 .font(theme::semibold(15.0))
                 .color(theme::LAUNCH_TEXT),
         );
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("Vista previa")
-                .size(10.5)
-                .color(theme::LAUNCH_ACCENT)
-                .background_color(Color32::from_rgba_premultiplied(0x3E, 0x2A, 0x79, 0x90)),
-        );
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!("v{APP_VERSION}"))
                 .size(10.5)
                 .color(theme::LAUNCH_DIM),
         );
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let avatar = Rect::from_center_size(
-                Pos2::new(ui.max_rect().right() - 14.0, ui.max_rect().center().y),
-                Vec2::splat(26.0),
-            );
-            ui.painter()
-                .circle_filled(avatar.center(), 13.0, theme::LAUNCH_PANEL_HOVER);
-            icons::paint(ui.painter(), avatar.shrink(6.0), Icon::User, theme::LAUNCH_DIM);
-            ui.add_space(18.0);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Iniciar sesión")
-                            .size(12.0)
-                            .color(theme::LAUNCH_DIM),
-                    )
-                    .frame(false),
-                )
-                .clicked()
-            {
-                // No account backend in this lightweight IDE.
-            }
-            let settings = icons::button_sized(
-                ui,
-                Icon::Settings,
-                Vec2::splat(24.0),
-                "Configuración",
-                true,
-            );
-            settings.on_hover_text("Opciones");
-        });
     });
 }
 
@@ -462,7 +422,7 @@ fn recent_list(
     let search_h = 36.0;
     let (search_rect, _) = ui.allocate_exact_size(Vec2::new(width, search_h), Sense::hover());
     ui.painter()
-        .rect_filled(search_rect, 7.0, theme::LAUNCH_SEARCH);
+        .rect_filled(search_rect, 7.0, theme::LAUNCH_SEARCH_BOX);
     let icon_rect = Rect::from_center_size(
         Pos2::new(search_rect.min.x + 18.0, search_rect.center().y),
         Vec2::splat(16.0),
@@ -680,8 +640,74 @@ fn recent_row(
         .on_hover_text(&entry.path)
 }
 
-fn actions_panel(ui: &mut egui::Ui, state: &mut LaunchState) -> Option<LaunchAction> {
+fn actions_panel(
+    ui: &mut egui::Ui,
+    state: &mut LaunchState,
+    update: Option<&UpdateNotice>,
+) -> Option<LaunchAction> {
     ui.add_space(2.0);
+    let mut action = None;
+    if let Some(notice) = update {
+        egui::Frame::NONE
+            .fill(theme::LAUNCH_SEARCH_BOX)
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Hay una versión nueva en GitHub")
+                        .font(theme::semibold(12.5))
+                        .color(theme::LAUNCH_TEXT),
+                );
+                if !notice.message.is_empty() {
+                    ui.label(
+                        RichText::new(&notice.message)
+                            .size(10.8)
+                            .color(theme::LAUNCH_DIM),
+                    );
+                }
+                ui.add_space(6.0);
+                if notice.busy {
+                    ui.label(
+                        RichText::new("Actualizando… revisa el panel Salida")
+                            .size(11.0)
+                            .color(theme::LAUNCH_ACCENT),
+                    );
+                } else {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Actualizar")
+                                        .font(theme::semibold(11.5))
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT)
+                                .corner_radius(4.0),
+                            )
+                            .clicked()
+                        {
+                            action = Some(LaunchAction::UpdateNow);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Ahora no")
+                                        .size(11.5)
+                                        .color(theme::LAUNCH_TEXT),
+                                )
+                                .fill(theme::LAUNCH_PANEL)
+                                .corner_radius(4.0),
+                            )
+                            .clicked()
+                        {
+                            action = Some(LaunchAction::UpdateLater);
+                        }
+                    });
+                }
+            });
+        ui.add_space(10.0);
+    }
     ui.label(
         RichText::new("Comenzar")
             .font(theme::semibold(15.0))
@@ -689,36 +715,35 @@ fn actions_panel(ui: &mut egui::Ui, state: &mut LaunchState) -> Option<LaunchAct
     );
     ui.add_space(12.0);
 
-    let mut action = None;
-    let actions: [(&str, &str, Icon); 5] = [
+    let actions: [(&str, &str, FaIcon); 5] = [
         (
             "Crear un proyecto",
             "Elige una plantilla para empezar",
-            Icon::Add,
+            FaIcon::Plus,
         ),
         (
             "Abrir un proyecto o solución",
             "Trabaja con una solución existente",
-            Icon::Solution,
+            FaIcon::DiagramProject,
         ),
         (
             "Abrir una carpeta",
             "Edita código sin solución ni proyecto",
-            Icon::Folder,
+            FaIcon::FolderOpen,
         ),
         (
             "Abrir un área de trabajo",
             "Abre un archivo .code-workspace",
-            Icon::Extensions,
+            FaIcon::LayerGroup,
         ),
         (
             "Clonar un repositorio",
             "Obtén código desde GitHub o Azure DevOps",
-            Icon::Git,
+            FaIcon::CodeBranch,
         ),
     ];
     for (index, (title, subtitle, icon)) in actions.iter().enumerate() {
-        if action_row(ui, *icon, title, subtitle, index == 0) {
+        if action_row(ui, *icon, title, subtitle) {
             action = Some(match index {
                 0 => {
                     state.open_create_dialog();
@@ -778,13 +803,7 @@ fn actions_panel(ui: &mut egui::Ui, state: &mut LaunchState) -> Option<LaunchAct
     action
 }
 
-fn action_row(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    title: &str,
-    subtitle: &str,
-    primary: bool,
-) -> bool {
+fn action_row(ui: &mut egui::Ui, icon: FaIcon, title: &str, subtitle: &str) -> bool {
     let width = ui.available_width();
     let height = 54.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
@@ -792,31 +811,18 @@ fn action_row(
     if hovered {
         ui.painter()
             .rect_filled(rect, 7.0, theme::LAUNCH_PANEL_HOVER);
-    } else if primary {
-        ui.painter().rect_filled(rect, 7.0, theme::LAUNCH_PANEL);
     }
     let tile = Rect::from_center_size(
         Pos2::new(rect.min.x + 30.0, rect.center().y),
         Vec2::splat(36.0),
     );
-    ui.painter().rect_filled(
-        tile,
-        7.0,
-        if primary {
-            Color32::from_rgba_premultiplied(0x38, 0x29, 0x67, 0xB0)
-        } else {
-            theme::LAUNCH_SEARCH
-        },
-    );
-    icons::paint(
+    ui.painter()
+        .rect_filled(tile, 7.0, theme::LAUNCH_SEARCH_BOX);
+    icons::paint_fa(
         ui.painter(),
-        tile.shrink(9.0),
+        tile.shrink(10.0),
         icon,
-        if icon == Icon::Add {
-            theme::LAUNCH_ACCENT
-        } else {
-            icon.tint().gamma_multiply(1.15)
-        },
+        theme::LAUNCH_ACCENT,
     );
     let text_x = rect.min.x + 56.0;
     ui.painter().text(
@@ -847,67 +853,6 @@ fn action_row(
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
-}
-
-fn banner(ui: &mut egui::Ui) -> bool {
-    let mut closed = false;
-    egui::Frame::NONE
-        .fill(theme::LAUNCH_BANNER)
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(16, 10))
-        .stroke(Stroke::new(1.0_f32, theme::LAUNCH_BORDER.gamma_multiply(0.55)))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let icon_rect = Rect::from_center_size(
-                    Pos2::new(ui.cursor().min.x + 16.0, ui.cursor().min.y + 22.0),
-                    Vec2::splat(28.0),
-                );
-                ui.allocate_space(Vec2::new(38.0, 44.0));
-                icons::paint(
-                    ui.painter(),
-                    Rect::from_center_size(icon_rect.center(), Vec2::splat(20.0)),
-                    Icon::Lightbulb,
-                    theme::LAUNCH_ACCENT,
-                );
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Actualización de noviembre de 2026")
-                            .font(theme::semibold(12.5))
-                            .color(theme::LAUNCH_TEXT),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "Visual Studio 2026 incluye mejoras de rendimiento, GitHub Copilot y nuevas herramientas de .NET 10.",
-                        )
-                        .size(11.0)
-                        .color(theme::LAUNCH_DIM),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let close = icons::small_button(ui, Icon::Close, "Cerrar", true);
-                    if close.clicked() {
-                        closed = true;
-                    }
-                    ui.add_space(8.0);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Ver novedades").size(11.5).color(theme::LAUNCH_TEXT),
-                            )
-                            .fill(theme::LAUNCH_BUTTON)
-                            .corner_radius(4.0)
-                            .min_size(Vec2::new(104.0, 26.0)),
-                        )
-                        .clicked()
-                    {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(
-                            "https://learn.microsoft.com/visualstudio/releases/2022/release-notes",
-                        ));
-                    }
-                });
-            });
-        });
-    closed
 }
 
 // ---------------------------------------------------------------------- dialogs

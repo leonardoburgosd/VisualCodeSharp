@@ -575,11 +575,7 @@ pub fn build_solution_tree(solution: &SolutionInfo) -> Vec<ExplorerNode> {
         icon: Icon::Solution,
         kind: NodeKind::Solution,
         children,
-        badge: Some(format!(
-            "{} proyecto{}",
-            solution.projects.len(),
-            if solution.projects.len() == 1 { "" } else { "s" }
-        )),
+        badge: None,
         warning: None,
     }]
 }

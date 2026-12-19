@@ -131,7 +131,6 @@ pub fn show(
     has_solution: bool,
     solution_name: Option<&str>,
     active_path: Option<&Path>,
-    startup_project: Option<&Path>,
     git_branch: Option<&str>,
 ) -> ExplorerOutput {
     let mut output = ExplorerOutput::default();
@@ -453,12 +452,6 @@ pub fn show(
                     .and_then(|path| node.path.as_deref().map(|p| (path, p)))
                     .map(|(a, b)| eq_path(a, b))
                     .unwrap_or(false);
-                let is_startup = node.kind == NodeKind::Project
-                    && startup_project
-                        .and_then(|path| node.path.as_deref().map(|p| (path, p)))
-                        .map(|(a, b)| eq_path(a, b))
-                        .unwrap_or(false);
-
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
                 let hovered = response.hovered();
@@ -553,20 +546,7 @@ pub fn show(
                     text_color,
                 );
 
-                // Startup project play marker.
                 let mut right_x = rect.max.x - 8.0;
-                if is_startup {
-                    icons::paint(
-                        ui.painter(),
-                        Rect::from_center_size(
-                            Pos2::new(right_x - 6.0, rect.center().y),
-                            Vec2::splat(12.0),
-                        ),
-                        Icon::Play,
-                        theme::SUCCESS,
-                    );
-                    right_x -= 20.0;
-                }
 
                 // Warning marker.
                 if node.warning.is_some() {

@@ -7,7 +7,9 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 ## Lo que ya funciona
 
 ### Ventana de inicio
-- Página **Introducción** de «Visual Studio Sharp» con el icono de la app, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
+- La ventana se abre un 30 % más pequeña por defecto (1050×658 px) y recupera el tamaño del IDE (1500×940 px) al abrir un proyecto o continuar sin código.
+- **Actualizaciones desde GitHub**: al abrir la ventana de inicio (y con **Ayuda → Buscar actualizaciones**) la app detecta cambios en la rama `main` de `leonardoburgosd/VisualCodeSharp` y avisa en la pantalla de inicio. Tras confirmar, cierra los proyectos abiertos y pasa a una pantalla de actualización con dos barras de progreso (descarga e instalación) mientras descarga el código, lo compila en Release e instala los binarios nuevos conservando los recientes. El commit instalado se guarda en `%APPDATA%\VisualCodeSharp\update.json` y los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup`.
+- Página **Introducción** de «Visual Studio Sharp» con el logotipo «VCS» (`icon.png`, `crates/app/assets/launch_logo.png`) en la cabecera, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
 - Barra de título propia (sin barra nativa de Windows) con Minimizar, Maximizar/Restaurar y Cerrar a la derecha, arrastre desde la barra y doble clic para maximizar/restaurar.
 - Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto.
 - Acciones laterales: **Crear proyecto**, **Abrir proyecto o solución**, **Abrir carpeta local**, **Abrir área de trabajo** y **Clonar repositorio**.

@@ -50,6 +50,9 @@ pub enum JobKind {
     GitCommit,
     GitPull,
     GitPush,
+    UpdateCheck,
+    UpdateFetch,
+    UpdateBuild,
     Other,
 }
 
@@ -78,6 +81,9 @@ impl JobKind {
             JobKind::GitCommit => "Confirmación de Git",
             JobKind::GitPull => "Actualización de Git",
             JobKind::GitPush => "Inserción de Git",
+            JobKind::UpdateCheck => "Comprobación de actualizaciones",
+            JobKind::UpdateFetch => "Descarga de la actualización",
+            JobKind::UpdateBuild => "Compilación de la actualización",
             JobKind::Other => "Proceso",
         }
     }
