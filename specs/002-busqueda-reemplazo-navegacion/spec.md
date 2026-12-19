@@ -1,6 +1,6 @@
 # Especificación 002 — Búsqueda y reemplazo, Ir a definición, formato de documento y corrección de Git sin repositorio
 
-- **Estado:** Implementada (código, pruebas unitarias, contrato JSON-RPC y parte de UI verificados; smoke completo de UI pendiente)
+- **Estado:** Verificada
 - **Fecha:** 2026-12-18
 - **Ámbito:** `vcs-core`, `vcs-csharp`, sidecar `RoslynBridge`, editor y UI de la app
 

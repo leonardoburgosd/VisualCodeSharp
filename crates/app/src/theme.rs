@@ -177,6 +177,26 @@ fn register(
 }
 
 
+fn register_custom_font(
+    fonts: &mut FontDefinitions,
+    name: &str,
+    data: Option<Vec<u8>>,
+    family_name: &str,
+) {
+    let family = FontFamily::Name(family_name.into());
+    if let Some(data) = data {
+        register(fonts, name, data, &[family]);
+    } else {
+        let fallback = fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        fonts.families.entry(family).or_insert(fallback);
+    }
+}
+
+
 pub fn configure(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
@@ -188,19 +208,18 @@ pub fn configure(ctx: &egui::Context) {
             &[FontFamily::Proportional],
         );
     }
-    if let Some(data) = windows_font("seguisb.ttf") {
-        let family = FontFamily::Name(FONT_UI_SEMIBOLD.into());
-        fonts.families.entry(family.clone()).or_default();
-        register(&mut fonts, FONT_UI_SEMIBOLD, data, &[family]);
-    }
+    register_custom_font(
+        &mut fonts,
+        FONT_UI_SEMIBOLD,
+        windows_font("seguisb.ttf"),
+        FONT_UI_SEMIBOLD,
+    );
     if let Some(data) = windows_font("consola.ttf") {
         register(&mut fonts, FONT_MONO, data, &[FontFamily::Monospace]);
     }
-    if let Some(data) = windows_font("SegoeIcons.ttf") {
-        let family = FontFamily::Name(FONT_ICONS.into());
-        fonts.families.entry(family.clone()).or_default();
-        register(&mut fonts, FONT_ICONS, data, &[family]);
-    }
+    let icon_font =
+        windows_font("SegoeIcons.ttf").or_else(|| windows_font("segmdl2.ttf"));
+    register_custom_font(&mut fonts, FONT_ICONS, icon_font, FONT_ICONS);
 
     ctx.set_fonts(fonts);
 
@@ -326,4 +345,33 @@ pub fn draw_vs_logo(painter: &egui::Painter, rect: egui::Rect) {
         (0.07 * w).min(0.07 * h),
         teal,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_families_fallback_without_font_data() {
+        let mut fonts = FontDefinitions::default();
+        register_custom_font(&mut fonts, FONT_UI_SEMIBOLD, None, FONT_UI_SEMIBOLD);
+        register_custom_font(&mut fonts, FONT_ICONS, None, FONT_ICONS);
+
+        let semibold_family = FontFamily::Name(FONT_UI_SEMIBOLD.into());
+        let icons_family = FontFamily::Name(FONT_ICONS.into());
+        assert!(!fonts.families.get(&semibold_family).unwrap().is_empty());
+        assert!(!fonts.families.get(&icons_family).unwrap().is_empty());
+    }
+
+    #[test]
+    fn custom_family_registers_font_when_data_exists() {
+        let mut fonts = FontDefinitions::default();
+        register_custom_font(&mut fonts, FONT_ICONS, Some(vec![0, 1, 2, 3]), FONT_ICONS);
+
+        let icons_family = FontFamily::Name(FONT_ICONS.into());
+        assert_eq!(
+            fonts.families.get(&icons_family).unwrap().first().map(String::as_str),
+            Some(FONT_ICONS)
+        );
+    }
 }

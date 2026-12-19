@@ -52,6 +52,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
   `rustup override set stable-x86_64-pc-windows-gnu` (ya aplicado en esta carpeta).
 - `.NET 10 SDK`. En este equipo está instalado en `%USERPROFILE%\.dotnet` (el IDE lo detecta automáticamente).
 - Para compilar las gramáticas C de tree-sitter: un compilador de C. En este equipo se usa `C:\msys64\mingw64\bin\gcc.exe` (los scripts lo añaden al `PATH`).
+- Windows 10 u 11: la app usa `Segoe Fluent Icons` (`SegoeIcons.ttf`) si existe; en Windows 10 recurre a `Segoe MDL2 Assets` (`segmdl2.ttf`) y, si faltan ambas, a las fuentes de egui como último recurso para evitar pánicos.
 
 ## Compilar y ejecutar
 

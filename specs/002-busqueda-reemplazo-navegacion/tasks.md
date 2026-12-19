@@ -41,22 +41,18 @@
 
 - [x] **T013** `cargo check --workspace --all-targets` sin errores ni avisos.
 - [x] **T014** `cargo test --workspace` en verde.
-- [ ] **T015** `scripts\build.ps1 -Configuration Debug` correcto (RoslynBridge +
-  app Rust, sin errores). Bloqueado: la instancia abierta de la app mantenía
-  bloqueado `RoslynBridge\bin\Debug\net10.0\RoslynBridge.dll` (error MSB3027).
-  Verificación alternativa: `RoslynBridge.csproj` compiló con 0 avisos y 0
-  errores en una salida temporal; el ejecutable `target\debug\visualcodesharp.exe`
-  es posterior a todos los fuentes.
-- [ ] **T016** Smoke de UI: diálogo Buscar y reemplazar, Reemplazar todo + undo,
-  F12, Ctrl+K Ctrl+D, Salida sin error rojo de Git. Verificado solo FR-009 en
-  ventana aislada: abrir carpeta sin Git mostró en Salida
-  `Abriendo espacio de trabajo` y `Workspace cargado` sin errores rojos, y la barra
-  de estado mostró «Agregar al control de código fuente» y «Seleccionar
-  repositorio». El resto de interacciones no se pudo automatizar en la ventana
-  de prueba (quedó fuera de pantalla).
+- [x] **T015** `scripts\build.ps1 -Configuration Debug` correcto (RoslynBridge +
+  app Rust, sin errores).
+- [x] **T016** Smoke de UI completado en `AuditApp` con la app compilada:
+  diálogo «Buscar y reemplazar» abierto con `Ctrl+H`, **Reemplazar todo**
+  cambió `foo foo FOO` por `bar bar bar` (3 reemplazos) y `Ctrl+Z` restauró el
+  texto en un único paso; `F12` sobre `Helper.Greet` abrió `Helper.cs` con
+  `Definición: Helper.cs (L5, C24)`; `Ctrl+K, Ctrl+D` formateó `Program.cs`
+  («Formato aplicado al documento»); al abrir la carpeta sin Git, Salida mostró
+  solo mensajes informativos y la barra de estado «Agregar al control de código
+  fuente» / «Seleccionar repositorio», sin errores rojos.
 - [x] **T017** Actualizar `README.md`, `specs/README.md` y estado de la
-  especificación (queda en `Implementada` hasta completar el smoke de UI);
-  anotar verificación en este archivo.
+  especificación; anotar verificación en este archivo.
 
 ## Verificación final
 
@@ -64,6 +60,6 @@
 |---|---|
 | `cargo check --workspace --all-targets` | Correcto, 0 errores y 0 avisos (2026-12-19) |
 | `cargo test --workspace` | Correcto: 19 pruebas en `vcs-core`, 3 en `vcs-csharp`, 0 fallos (2026-12-19) |
-| `scripts\build.ps1 -Configuration Debug` | Falló por bloqueo de `RoslynBridge.dll` en la instancia abierta (MSB3027). RoslynBridge compilado aparte en salida temporal: 0 avisos, 0 errores |
+| `scripts\build.ps1 -Configuration Debug` | Correcto: RoslynBridge (0 avisos, 0 errores) y app Rust, código 0 (2026-12-19) |
 | Prueba JSON-RPC del sidecar | Correcto: definición cruzada, definición en el mismo archivo, metadatos, sin símbolo, formato con cambios, formato sin cambios y formato fuera del workspace (2026-12-19) |
-| Smoke de UI | Parcial: FR-009 verificado en copia aislada con proyecto temporal sin Git. Pendiente automatizar diálogo, undo, F12 y Ctrl+K, Ctrl+D |
+| Smoke de UI | Correcto en `AuditApp`: diálogo Buscar y reemplazar, Reemplazar todo (3 reemplazos) + `Ctrl+Z` en un paso, F12 a `Helper.cs`, Ctrl+K Ctrl+D con «Formato aplicado al documento» y Salida sin errores rojos de Git al abrir carpeta sin repositorio (2026-12-19) |

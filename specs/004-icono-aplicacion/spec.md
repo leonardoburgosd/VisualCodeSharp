@@ -1,6 +1,6 @@
 # Especificación 004 — Icono de la aplicación desde `icon.png`
 
-- **Estado:** Verificada (build.ps1 bloqueado por una instancia abierta de la app; build Rust equivalente correcto)
+- **Estado:** Verificada
 - **Fecha:** 2026-12-19
 - **Ámbito:** `crates/app` (`main.rs`, recursos de imagen)
 
