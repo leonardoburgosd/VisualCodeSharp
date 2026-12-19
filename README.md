@@ -8,6 +8,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 
 ### Ventana de inicio
 - Página **Introducción** de «Visual Studio Sharp» con el icono de la app, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
+- Barra de título propia (sin barra nativa de Windows) con Minimizar, Maximizar/Restaurar y Cerrar a la derecha, arrastre desde la barra y doble clic para maximizar/restaurar.
 - Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto.
 - Acciones laterales: **Crear proyecto**, **Abrir proyecto o solución**, **Abrir carpeta local**, **Abrir área de trabajo** y **Clonar repositorio**.
 - Banner de actualizaciones y botón **Continuar sin código** (abre el IDE vacío).
@@ -15,6 +16,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 ### Ventana principal
 - Paleta de colores basada en el logotipo de la app, con el morado oscuro `#443479` como color principal (fondos, selección, paneles, editor y resaltado de sintaxis).
 - Icono propio de la aplicación (`crates/app/assets/icon.png`) en la ventana y la barra de tareas.
+- Barra de título personalizada sin barra nativa: controles **Minimizar**, **Maximizar/Restaurar** y **Cerrar** integrados al extremo derecho de la fila de menús (26 px, iconos Segoe Fluent, ayuda emergente en español y hover rojo en Cerrar), arrastre de la ventana desde el hueco libre, doble clic para maximizar/restaurar y redimensionado desde los bordes y esquinas con mínimo 1024×640.
 - Barra de menús completa en español: Archivo, Editar, Ver, Git, Proyecto, Compilar, Depurar, Prueba, Analizar, Herramientas, Extensiones, Ventana y Ayuda.
 - Barra de herramientas estilo Visual Studio (navegación, guardar, deshacer/rehacer, buscar, compilar, ejecutar/detener, configuración Debug/Release, búsqueda rápida `Ctrl+Q`).
 - Pestañas de documentos, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter.

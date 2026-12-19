@@ -93,6 +93,14 @@ pub const WARN_BANNER_BORDER: Color32 = Color32::from_rgb(0x5C, 0x4A, 0x85);
 
 pub const WARN_BANNER_TEXT: Color32 = Color32::from_rgb(0xEA, 0xD9, 0xA8);
 
+// Custom title bar controls.
+
+pub const TITLE_BUTTON_HOVER: Color32 = Color32::from_rgb(0x35, 0x2C, 0x5C);
+
+pub const TITLE_CLOSE_HOVER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
+
+pub const TITLE_CLOSE_TEXT: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+
 
 pub const STATUS_BG: Color32 = Color32::from_rgb(0x18, 0x14, 0x28);
 

@@ -23,6 +23,7 @@ fn main() -> eframe::Result {
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Visual Studio 2026 — VisualCodeSharp")
+        .with_decorations(false)
         .with_inner_size([1500.0, 940.0])
         .with_min_inner_size([1024.0, 640.0])
         .with_app_id("VisualCodeSharp");

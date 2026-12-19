@@ -1559,6 +1559,9 @@ impl App {
                 }
             }
             UiAction::Exit => {
+                if self.pending_confirm.is_some() {
+                    return;
+                }
                 if self.has_dirty_docs() {
                     self.pending_confirm = Some(ConfirmKind::Exit);
                 } else {
@@ -3212,19 +3215,45 @@ impl App {
     }
 
     fn show_menu_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        let maximized = is_maximized(ctx);
         egui::TopBottomPanel::top("vcs_menu")
-            .exact_height(26.0)
+            .exact_height(TITLE_BAR_HEIGHT)
             .frame(
-                egui::Frame::NONE
-                    .fill(theme::MENU_BG)
-                    .inner_margin(egui::Margin::symmetric(6, 2)),
+                egui::Frame::NONE.fill(theme::MENU_BG).inner_margin(egui::Margin {
+                    left: 6,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                }),
             )
             .show(ctx, |ui| {
-                egui::menu::bar(ui, |ui| {
+                let row_rect = ui.max_rect();
+                let controls_left =
+                    (row_rect.right() - TITLE_BUTTON_WIDTH * 3.0).max(row_rect.left());
+                let controls_rect = Rect::from_min_max(
+                    Pos2::new(controls_left, row_rect.min.y),
+                    row_rect.max,
+                );
+                let bar_rect =
+                    Rect::from_min_max(row_rect.min, Pos2::new(controls_left, row_rect.max.y));
+
+                let mut bar_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("vcs_menu_bar")
+                        .max_rect(bar_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                bar_ui.set_clip_rect(bar_rect);
+                bar_ui.spacing_mut().interact_size.y = TITLE_BAR_HEIGHT;
+
+                let mut menus_right = bar_rect.left();
+                let mut solution_rect: Option<Rect> = None;
+                egui::menu::bar(&mut bar_ui, |ui| {
                     let (logo_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    menus_right = menus_right.max(logo_rect.right());
                     icons::paint(ui.painter(), logo_rect, Icon::VSLogo, theme::ACCENT);
-                    ui.menu_button(RichText::new("Archivo").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Archivo").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(290.0);
                         menu_action(ui, "Nuevo proyecto...", "Ctrl+Shift+N", UiAction::NewProject, actions);
                         menu_action(ui, "Abrir archivo...", "Ctrl+O", UiAction::OpenFile, actions);
@@ -3241,7 +3270,7 @@ impl App {
                         ui.separator();
                         menu_action(ui, "Salir", "Alt+F4", UiAction::Exit, actions);
                     });
-                    ui.menu_button(RichText::new("Editar").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Editar").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(290.0);
                         menu_action(ui, "Deshacer", "Ctrl+Z", UiAction::Undo, actions);
                         menu_action(ui, "Rehacer", "Ctrl+Y", UiAction::Redo, actions);
@@ -3265,7 +3294,7 @@ impl App {
                         ui.separator();
                         menu_action(ui, "IntelliSense: completar palabra", "Ctrl+Space", UiAction::RequestCompletion, actions);
                     });
-                    ui.menu_button(RichText::new("Ver").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Ver").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(280.0);
                         menu_action(ui, "Explorador de soluciones", "Ctrl+Alt+L", UiAction::FocusExplorer, actions);
                         menu_action(ui, "Lista de errores", "Ctrl+Shift+E", UiAction::ToggleErrors, actions);
@@ -3274,7 +3303,7 @@ impl App {
                         ui.separator();
                         menu_action(ui, "Ventana de inicio", "", UiAction::OpenStartWindow, actions);
                     });
-                    ui.menu_button(RichText::new("Git").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Git").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(290.0);
                         menu_action(ui, "Cambios y estado de Git...", "", UiAction::OpenGit, actions);
                         ui.separator();
@@ -3286,7 +3315,7 @@ impl App {
                         ui.separator();
                         menu_action(ui, "Clonar repositorio...", "", UiAction::CloneRepo, actions);
                     });
-                    ui.menu_button(RichText::new("Proyecto").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Proyecto").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(300.0);
                         menu_action(ui, "Nuevo proyecto...", "Ctrl+Shift+N", UiAction::NewProject, actions);
                         ui.separator();
@@ -3298,7 +3327,7 @@ impl App {
                         menu_action(ui, "Instalar carga de trabajo MAUI", "", UiAction::InstallMaui, actions);
                         menu_action(ui, "Emulador de Android...", "", UiAction::OpenEmulator, actions);
                     });
-                    ui.menu_button(RichText::new("Compilar").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Compilar").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(280.0);
                         menu_action(ui, "Compilar solución", "Ctrl+Shift+B", UiAction::Build, actions);
                         menu_action(ui, "Recompilar solución", "", UiAction::Rebuild, actions);
@@ -3306,18 +3335,18 @@ impl App {
                         ui.separator();
                         menu_action(ui, "Ejecutar pruebas", "", UiAction::Test, actions);
                     });
-                    ui.menu_button(RichText::new("Depurar").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Depurar").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(270.0);
                         menu_action(ui, "Iniciar depuración", "F5", UiAction::Run, actions);
                         menu_action(ui, "Iniciar sin depurar", "Ctrl+F5", UiAction::Run, actions);
                         menu_action(ui, "Detener depuración", "Shift+F5", UiAction::Stop, actions);
                     });
-                    ui.menu_button(RichText::new("Prueba").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Prueba").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(270.0);
                         menu_action(ui, "Ejecutar todas las pruebas", "", UiAction::Test, actions);
                         menu_action(ui, "Ejecutar pruebas de la solución", "", UiAction::Test, actions);
                     });
-                    ui.menu_button(RichText::new("Analizar").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Analizar").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(310.0);
                         menu_action(ui, "Analizar vulnerabilidades NuGet", "", UiAction::AuditPackages, actions);
                         menu_action(ui, "Ver vulnerabilidades...", "", UiAction::OpenNuGet, actions);
@@ -3325,7 +3354,7 @@ impl App {
                         ui.separator();
                         menu_action(ui, "Restaurar paquetes NuGet", "", UiAction::RestorePackages, actions);
                     });
-                    ui.menu_button(RichText::new("Herramientas").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Herramientas").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(320.0);
                         menu_action(ui, "Administrar paquetes NuGet...", "", UiAction::OpenNuGet, actions);
                         ui.separator();
@@ -3345,12 +3374,12 @@ impl App {
                         });
                         menu_action(ui, "Cambios de Git...", "", UiAction::OpenGit, actions);
                     });
-                    ui.menu_button(RichText::new("Extensiones").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Extensiones").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(250.0);
                         ui.add_enabled(false, egui::Button::new("Administrar extensiones..."));
                         ui.add_enabled(false, egui::Button::new("Buscar extensiones..."));
                     });
-                    ui.menu_button(RichText::new("Ventana").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Ventana").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(270.0);
                         menu_action(ui, "Ventana de inicio", "", UiAction::OpenStartWindow, actions);
                         menu_action(ui, "Siguiente documento", "Ctrl+Tab", UiAction::NextTab, actions);
@@ -3358,7 +3387,7 @@ impl App {
                         ui.separator();
                         menu_action(ui, "Cerrar solución", "Ctrl+Shift+W", UiAction::CloseSolution, actions);
                     });
-                    ui.menu_button(RichText::new("Ayuda").size(12.5), |ui| {
+                    tracked_menu_button(ui, RichText::new("Ayuda").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(290.0);
                         menu_action(ui, "Atajos de teclado", "", UiAction::ShowShortcuts, actions);
                         ui.separator();
@@ -3372,14 +3401,50 @@ impl App {
                                 .as_ref()
                                 .map(|sol| format!("Solución '{}'", sol.name))
                                 .unwrap_or_else(|| ws.root.display().to_string());
-                            ui.label(
-                                RichText::new(name)
-                                    .size(11.0)
-                                    .color(theme::TEXT_FAINT),
+                            ui.add_space(8.0);
+                            let label = ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .size(11.0)
+                                        .color(theme::TEXT_FAINT),
+                                )
+                                .sense(Sense::click())
+                                .selectable(false),
                             );
+                            solution_rect = Some(label.rect);
                         }
                     });
                 });
+
+                let main_left = (menus_right + 1.0).min(bar_rect.right());
+                let main_right = solution_rect
+                    .map(|rect| rect.left() - 1.0)
+                    .unwrap_or(bar_rect.right())
+                    .max(main_left)
+                    .min(bar_rect.right());
+                if main_right > main_left {
+                    let rect = Rect::from_min_max(
+                        Pos2::new(main_left, bar_rect.min.y),
+                        Pos2::new(main_right, bar_rect.max.y),
+                    );
+                    let drag = title_drag_zone(&mut bar_ui, rect, "vcs_title_bar_drag");
+                    handle_title_drag(ctx, &drag);
+                }
+                if let Some(rect) = solution_rect {
+                    let gap_left = (rect.right() + 1.0).min(bar_rect.right());
+                    if bar_rect.right() > gap_left {
+                        let rect = Rect::from_min_max(
+                            Pos2::new(gap_left, bar_rect.min.y),
+                            Pos2::new(bar_rect.right(), bar_rect.max.y),
+                        );
+                        let drag =
+                            title_drag_zone(&mut bar_ui, rect, "vcs_title_bar_drag_gap");
+                        handle_title_drag(ctx, &drag);
+                    }
+                }
+                if let Some(control) = window_controls_ui(ui, controls_rect, maximized) {
+                    send_window_control(ctx, control, actions);
+                }
             });
     }
 
@@ -3506,6 +3571,7 @@ impl eframe::App for App {
         let mut actions: Vec<UiAction> = Vec::new();
 
         if self.view == View::Launch {
+            show_launch_title_bar(ctx);
             if let Some(action) =
                 launch::show(ctx, &mut self.launch, &mut self.recents, self.app_icon.as_ref())
             {
@@ -3619,6 +3685,10 @@ impl eframe::App for App {
             for action in actions {
                 self.process_action(action, ctx);
             }
+        }
+
+        if !is_maximized(ctx) {
+            show_resize_borders(ctx);
         }
 
         if !self.pending.is_empty() || self.workspace_loading {
@@ -6675,6 +6745,253 @@ fn secondary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -> eg
     .corner_radius(4.0)
     .min_size(Vec2::new(0.0, 26.0));
     ui.add_enabled(enabled, button)
+}
+
+const TITLE_BAR_HEIGHT: f32 = 26.0;
+const TITLE_BUTTON_WIDTH: f32 = 45.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowControl {
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
+fn window_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    tooltip: &str,
+    danger: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(TITLE_BUTTON_WIDTH, TITLE_BAR_HEIGHT),
+        Sense::click(),
+    );
+    if response.hovered() {
+        let fill = if danger {
+            theme::TITLE_CLOSE_HOVER
+        } else {
+            theme::TITLE_BUTTON_HOVER
+        };
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    let color = if danger && response.hovered() {
+        theme::TITLE_CLOSE_TEXT
+    } else {
+        theme::TEXT_BRIGHT
+    };
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(12.0));
+    icons::paint(ui.painter(), icon_rect, icon, color);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+}
+
+fn window_controls_ui(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    maximized: bool,
+) -> Option<WindowControl> {
+    let mut controls = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("vcs_window_controls")
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    controls.spacing_mut().item_spacing = Vec2::ZERO;
+    controls.set_clip_rect(rect.intersect(ui.clip_rect()));
+
+    let mut clicked = None;
+    if window_button(&mut controls, Icon::WindowClose, "Cerrar", true).clicked() {
+        clicked = Some(WindowControl::Close);
+    }
+    let (icon, tooltip) = if maximized {
+        (Icon::Restore, "Restaurar")
+    } else {
+        (Icon::Maximize, "Maximizar")
+    };
+    if window_button(&mut controls, icon, tooltip, false).clicked() {
+        clicked = Some(WindowControl::ToggleMaximize);
+    }
+    if window_button(&mut controls, Icon::Minimize, "Minimizar", false).clicked() {
+        clicked = Some(WindowControl::Minimize);
+    }
+    clicked
+}
+
+fn is_maximized(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+}
+
+fn toggle_maximize(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized(ctx)));
+    ctx.request_repaint();
+}
+
+fn handle_title_drag(ctx: &egui::Context, response: &egui::Response) {
+    if response.double_clicked() {
+        toggle_maximize(ctx);
+    } else if response.drag_started() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
+fn send_window_control(ctx: &egui::Context, control: WindowControl, actions: &mut Vec<UiAction>) {
+    match control {
+        WindowControl::Minimize => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        WindowControl::ToggleMaximize => toggle_maximize(ctx),
+        WindowControl::Close => actions.push(UiAction::Exit),
+    }
+}
+
+fn title_drag_zone(ui: &mut egui::Ui, rect: Rect, id: &str) -> egui::Response {
+    ui.interact(rect, egui::Id::new(id), Sense::click_and_drag())
+}
+
+fn tracked_menu_button<R>(
+    ui: &mut egui::Ui,
+    title: impl Into<egui::WidgetText>,
+    menus_right: &mut f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let response = ui.menu_button(title, add_contents);
+    *menus_right = menus_right.max(response.response.rect.right());
+    response
+}
+
+const WINDOW_RESIZE_BORDER: f32 = 5.0;
+
+fn show_resize_borders(ctx: &egui::Context) {
+    let screen = ctx.screen_rect();
+    let edge = WINDOW_RESIZE_BORDER
+        .min(screen.width() * 0.5)
+        .min(screen.height() * 0.5);
+    if edge <= 0.0 {
+        return;
+    }
+    let (left, right) = (screen.min.x, screen.max.x);
+    let (top, bottom) = (screen.min.y, screen.max.y);
+    let zones: [(Rect, egui::viewport::ResizeDirection, egui::CursorIcon, &str); 8] = [
+        (
+            Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + edge, top + edge)),
+            egui::viewport::ResizeDirection::NorthWest,
+            egui::CursorIcon::ResizeNwSe,
+            "vcs_resize_nw",
+        ),
+        (
+            Rect::from_min_max(Pos2::new(right - edge, top), Pos2::new(right, top + edge)),
+            egui::viewport::ResizeDirection::NorthEast,
+            egui::CursorIcon::ResizeNeSw,
+            "vcs_resize_ne",
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(right - edge, bottom - edge),
+                Pos2::new(right, bottom),
+            ),
+            egui::viewport::ResizeDirection::SouthEast,
+            egui::CursorIcon::ResizeNwSe,
+            "vcs_resize_se",
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(left, bottom - edge),
+                Pos2::new(left + edge, bottom),
+            ),
+            egui::viewport::ResizeDirection::SouthWest,
+            egui::CursorIcon::ResizeNeSw,
+            "vcs_resize_sw",
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(left + edge, top),
+                Pos2::new(right - edge, top + edge),
+            ),
+            egui::viewport::ResizeDirection::North,
+            egui::CursorIcon::ResizeVertical,
+            "vcs_resize_n",
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(left + edge, bottom - edge),
+                Pos2::new(right - edge, bottom),
+            ),
+            egui::viewport::ResizeDirection::South,
+            egui::CursorIcon::ResizeVertical,
+            "vcs_resize_s",
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(left, top + edge),
+                Pos2::new(left + edge, bottom - edge),
+            ),
+            egui::viewport::ResizeDirection::West,
+            egui::CursorIcon::ResizeHorizontal,
+            "vcs_resize_w",
+        ),
+        (
+            Rect::from_min_max(
+                Pos2::new(right - edge, top + edge),
+                Pos2::new(right, bottom - edge),
+            ),
+            egui::viewport::ResizeDirection::East,
+            egui::CursorIcon::ResizeHorizontal,
+            "vcs_resize_e",
+        ),
+    ];
+    for (zone, direction, cursor, id) in zones {
+        let response = egui::Area::new(egui::Id::new(id))
+            .order(egui::Order::Foreground)
+            .fixed_pos(zone.min)
+            .constrain(false)
+            .interactable(true)
+            .sense(Sense::click_and_drag())
+            .show(ctx, |ui| {
+                ui.set_min_size(zone.size());
+            })
+            .response
+            .on_hover_cursor(cursor);
+        if response.is_pointer_button_down_on()
+            && ctx.input(|i| i.pointer.primary_pressed())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
+fn show_launch_title_bar(ctx: &egui::Context) {
+    let maximized = is_maximized(ctx);
+    egui::TopBottomPanel::top("vcs_launch_titlebar")
+        .exact_height(TITLE_BAR_HEIGHT)
+        .frame(egui::Frame::NONE.fill(theme::LAUNCH_BG))
+        .show(ctx, |ui| {
+            let row_rect = ui.max_rect();
+            let controls_left =
+                (row_rect.right() - TITLE_BUTTON_WIDTH * 3.0).max(row_rect.left());
+            let controls_rect = Rect::from_min_max(
+                Pos2::new(controls_left, row_rect.min.y),
+                row_rect.max,
+            );
+            let drag_rect = Rect::from_min_max(
+                row_rect.min,
+                Pos2::new(controls_left, row_rect.max.y),
+            );
+            let drag = title_drag_zone(ui, drag_rect, "vcs_launch_title_drag");
+            handle_title_drag(ctx, &drag);
+            if let Some(control) = window_controls_ui(ui, controls_rect, maximized) {
+                match control {
+                    WindowControl::Minimize => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    WindowControl::ToggleMaximize => toggle_maximize(ctx),
+                    WindowControl::Close => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        });
 }
 
 fn menu_action(

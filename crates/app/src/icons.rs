@@ -126,6 +126,10 @@ pub enum Icon {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    Minimize,
+    Maximize,
+    Restore,
+    WindowClose,
 }
 
 impl Icon {
@@ -220,6 +224,10 @@ impl Icon {
             Icon::ArrowDown => "\u{e74b}",
             Icon::ArrowLeft => "\u{e76b}",
             Icon::ArrowRight => "\u{e76c}",
+            Icon::Minimize => "\u{e921}",
+            Icon::Maximize => "\u{e922}",
+            Icon::Restore => "\u{e923}",
+            Icon::WindowClose => "\u{e8bb}",
             _ => return None,
         })
     }

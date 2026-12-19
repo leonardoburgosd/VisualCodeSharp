@@ -1,6 +1,6 @@
 # Especificación 003 — Barra de título personalizada con controles de ventana en la fila del menú
 
-- **Estado:** Borrador
+- **Estado:** Verificada
 - **Fecha:** 2026-12-19
 - **Ámbito:** ventana de la app (`crates/app`: `main.rs`, `app.rs`, `icons.rs`, `theme.rs`)
 
