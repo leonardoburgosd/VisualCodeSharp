@@ -95,7 +95,7 @@ romper Windows. El alcance es escritorio Linux; macOS queda fuera.
 
 ### Instalación y empaquetado
 
-- **FR-016:** `scripts/install.sh` instala la app compilada en Linux en
+- **FR-016:** `installers/linux/install.sh` instala la app compilada en Linux en
   `~/.local/bin/visualcodesharp` (o en `$PREFIX/bin` si se define `PREFIX`),
   instala el sidecar Roslyn y sus dependencias junto a ella en un directorio
   propio de la aplicación (por ejemplo `~/.local/lib/visualcodesharp/`),
@@ -105,9 +105,9 @@ romper Windows. El alcance es escritorio Linux; macOS queda fuera.
 - **FR-017:** El lanzador `.desktop` abre `visualcodesharp` con el icono y el
   nombre «Visual Studio Sharp», puede recibir una carpeta, solución o archivo
   como argumento y funciona al hacer clic desde el menú de aplicaciones.
-- **FR-018:** `scripts/package-linux.sh` genera un archivo `.tar.gz`
-  instalable (con la app, el sidecar, el icono, el `.desktop` y un README de
-  instalación) pensado para distribuir la compilación Release.
+- **FR-018:** `scripts/package-linux.sh` genera en `installers/linux/` un
+  archivo `.tar.gz` instalable (con la app, el sidecar, el icono, el `.desktop`
+  y un README de instalación) pensado para distribuir la compilación Release.
 - **FR-019:** La app documenta y comprueba las dependencias del sistema
   necesarias para ejecutarse (por ejemplo bibliotecas de ventana/OpenGL y
   `xdg-open`) y para compilar (`gcc`, `pkg-config`, `libgtk-3-dev` o el portal
@@ -140,7 +140,7 @@ romper Windows. El alcance es escritorio Linux; macOS queda fuera.
 - **AC-002:** En Linux (x86_64), `cargo check --workspace --all-targets`,
   `cargo test --workspace`, `dotnet build src-dotnet/RoslynBridge` y
   `scripts/build.sh --release` terminan sin errores.
-- **AC-003:** `scripts/install.sh` deja la app instalada en `~/.local/bin`, el
+- **AC-003:** `installers/linux/install.sh` deja la app instalada en `~/.local/bin`, el
   lanzador en el menú de aplicaciones y la app arranca desde el lanzador
   mostrando la ventana de inicio con fuentes e iconos correctos.
 - **AC-004:** En Linux se abre una solución de ejemplo, se ven los proyectos,
@@ -150,8 +150,9 @@ romper Windows. El alcance es escritorio Linux; macOS queda fuera.
   pantalla con las dos barras, compila con `scripts/build.sh`, instala y
   relanza la versión nueva conservando recientes; si falta una herramienta,
   muestra un error claro.
-- **AC-006:** `scripts/package-linux.sh` genera un `.tar.gz` que se puede
-  descomprimir e instalar en otra máquina Linux con el script incluido.
+- **AC-006:** `scripts/package-linux.sh` genera un `.tar.gz` en
+  `installers/linux/` que se puede descomprimir e instalar en otra máquina
+  Linux con el script incluido.
 - **AC-007:** `README.md`, `AGENTS.md`, `docs/sdd/README.md` y
   `specs/README.md` reflejan el soporte Linux.
 
@@ -159,5 +160,5 @@ romper Windows. El alcance es escritorio Linux; macOS queda fuera.
 
 - macOS.
 - Paquetes nativos `.deb`/`.rpm`/Flatpak/AppImage (se deja como mejora futura;
-  el `.tar.gz` y `scripts/install.sh` son suficientes para esta iteración).
+  el `.tar.gz` e `installers/linux/install.sh` son suficientes para esta iteración).
 - Publicación automática en tiendas o repositorios de distribuciones.

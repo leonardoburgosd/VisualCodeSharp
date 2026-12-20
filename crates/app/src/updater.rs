@@ -117,10 +117,41 @@ pub fn is_sha(text: &str) -> bool {
     (len == 40 || len == 64) && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Devuelve el SHA recortado si es un hexadecimal de 40 o 64 caracteres.
+pub fn valid_sha(text: Option<&str>) -> Option<&str> {
+    let text = text?.trim();
+    let len = text.len();
+    if (len == 40 || len == 64) && text.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+/// Commit incrustado en el ejecutable al compilar mediante `build.rs`.
+pub fn embedded_commit() -> Option<&'static str> {
+    valid_sha(option_env!("VCS_BUILD_COMMIT"))
+}
+
+/// Versión instalada efectiva: commit incrustado → `update.json` → desconocida.
+pub fn resolve_installed_commit(embedded: Option<&str>, stored: Option<&str>) -> Option<String> {
+    valid_sha(embedded)
+        .or_else(|| valid_sha(stored))
+        .map(str::to_string)
+}
+
+/// Versión instalada efectiva de este ejecutable con el estado guardado.
+pub fn effective_installed(state: &UpdateState) -> Option<String> {
+    resolve_installed_commit(embedded_commit(), state.installed_commit.as_deref())
+}
+
+/// Hay actualización solo si se conoce la versión instalada y difiere de la
+/// remota. Con versión desconocida se devuelve `false` (se establece como
+/// referencia en la primera comprobación).
 pub fn update_available(installed: Option<&str>, remote: &str) -> bool {
-    match installed {
-        Some(commit) => !commit.eq_ignore_ascii_case(remote),
-        None => true,
+    match valid_sha(installed) {
+        Some(commit) => !commit.eq_ignore_ascii_case(remote.trim()),
+        None => false,
     }
 }
 
@@ -305,8 +336,44 @@ mod tests {
     fn detects_update_available() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         assert!(!update_available(Some(sha), sha));
+        assert!(!update_available(Some(&sha.to_uppercase()), sha));
         assert!(update_available(Some("1111111111111111111111111111111111111111"), sha));
-        assert!(update_available(None, sha));
+        assert!(!update_available(None, sha));
+    }
+
+    #[test]
+    fn resolves_installed_commit_priority() {
+        let embedded = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let stored = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let sha256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+        assert_eq!(
+            resolve_installed_commit(Some(embedded), Some(stored)),
+            Some(embedded.to_string())
+        );
+        assert_eq!(
+            resolve_installed_commit(None, Some(stored)),
+            Some(stored.to_string())
+        );
+        assert_eq!(
+            resolve_installed_commit(Some("no-es-un-sha"), Some(stored)),
+            Some(stored.to_string())
+        );
+        assert_eq!(resolve_installed_commit(None, Some("abc")), None);
+        assert_eq!(resolve_installed_commit(Some(""), None), None);
+        assert_eq!(resolve_installed_commit(None, None), None);
+        assert_eq!(
+            resolve_installed_commit(Some(sha256), None),
+            Some(sha256.to_string())
+        );
+    }
+
+    #[test]
+    fn unknown_installed_does_not_report_update() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert!(!update_available(None, sha));
+        assert!(!update_available(Some("no-valido"), sha));
+        let state = UpdateState::default();
+        let _ = effective_installed(&state);
     }
 
     #[test]

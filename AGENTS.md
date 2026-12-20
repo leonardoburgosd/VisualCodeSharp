@@ -61,7 +61,7 @@ En Linux (x86_64):
 ```bash
 ./scripts/build.sh --release
 ./installers/linux/install.sh
-./installers/linux/package-linux.sh
+./scripts/package-linux.sh
 cargo check --workspace --all-targets && cargo test --workspace
 ```
 

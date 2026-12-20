@@ -52,7 +52,10 @@ impl Default for ExplorerState {
 
 #[derive(Default)]
 pub struct ExplorerOutput {
+    /// Apertura explícita (doble clic, teclado o menú contextual): pestaña fijada.
     pub open_file: Option<PathBuf>,
+    /// Clic simple en un archivo: se abre como pestaña de vista previa.
+    pub preview_file: Option<PathBuf>,
     pub startup_project: Option<PathBuf>,
     pub build_project: Option<PathBuf>,
     pub reveal_path: Option<PathBuf>,
@@ -741,14 +744,18 @@ pub fn show_explorer(
                 } else {
                     response = response.on_hover_text(node.label.clone());
                 }
-                if response.clicked() {
-                    state.selected = Some(node.id.clone());
-                    focus_response.request_focus();
-                }
                 if response.double_clicked() {
                     state.selected = Some(node.id.clone());
                     focus_response.request_focus();
                     activate_node(node, state, &mut output, false);
+                } else if response.clicked() {
+                    state.selected = Some(node.id.clone());
+                    focus_response.request_focus();
+                    if node.kind == NodeKind::File {
+                        if let Some(path) = &node.path {
+                            output.preview_file = Some(path.clone());
+                        }
+                    }
                 }
                 if state.scroll_to_selected && selected {
                     response.scroll_to_me(Some(Align::Center));

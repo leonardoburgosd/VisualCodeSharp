@@ -1,11 +1,25 @@
 //! Tree-sitter based syntax highlighting for C#.
 //!
-//! Highlighting is local and immediate: it never waits for Roslyn. Semantic
-//! (Roslyn) highlighting layers on top in a later phase.
+//! Highlighting is local and immediate: it never waits for Roslyn.
+//!
+//! Paleta y prioridades (especificaciones 054 y 059):
+//! - Las capturas de tree-sitter se resuelven por **prioridad de categoría**,
+//!   no por el orden de la consulta: una categoría específica (`keyword`,
+//!   `type`, `function`, `property`, `string`, `comment`…) siempre prevalece
+//!   sobre `@variable`, y dentro de la misma prioridad lo interior prevalece
+//!   sobre lo exterior.
+//! - `@variable` es solo el color de reserva para identificadores que no
+//!   reciben otra categoría.
+//! - `@type.heuristic`: un identificador receptor de un acceso a miembro que
+//!   empieza por mayúscula se considera tipo (`WebApplication.CreateBuilder`,
+//!   `Environment.GetEnvironmentVariable`); es la regla de reserva cuando
+//!   tree-sitter no conoce el símbolo.
+//! - Las expresiones dentro de una interpolación reciben prioridad 93 para
+//!   resaltarse por encima del color de la cadena.
 
 use eframe::egui::Color32;
 use streaming_iterator::StreamingIterator;
-use tree_sitter::{Parser, Query, QueryCursor};
+use tree_sitter::{Node, Parser, Query, QueryCursor};
 use vcs_core::Document;
 
 // Paleta de sintaxis basada en el tema oscuro de Visual Studio 2026 para C#:
@@ -27,6 +41,43 @@ pub const COL_NAMESPACE: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
 pub const COL_ESCAPE: Color32 = Color32::from_rgb(0xD7, 0xBA, 0x7D);
 pub const COL_OPERATOR: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD4);
 pub const COL_PUNCTUATION: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD4);
+
+/// Patrones propios añadidos a los resaltados de tree-sitter para acercar la
+/// clasificación a Visual Studio 2026.
+const EXTRA_QUERY: &str = r#"
+;; Declaraciones y llamadas
+(method_declaration name: (identifier) @function)
+(local_function_statement name: (identifier) @function)
+(invocation_expression function: (identifier) @function.call)
+(invocation_expression function: (generic_name (identifier) @function.call))
+(invocation_expression (member_access_expression name: (generic_name (identifier) @function.call)))
+(invocation_expression (member_access_expression name: (identifier) @function.call))
+
+;; Tipos de retorno de métodos (campo `returns` en la gramática)
+(method_declaration returns: (identifier) @type)
+(method_declaration returns: (generic_name) @type)
+(method_declaration returns: (qualified_name) @type)
+
+;; Propiedades, campos y constantes
+(property_declaration name: (identifier) @property)
+(field_declaration (variable_declaration (variable_declarator name: (identifier) @field)))
+(event_field_declaration (variable_declaration (variable_declarator name: (identifier) @field)))
+
+;; Tipos genéricos y miembros
+(type_parameter (identifier) @type.parameter)
+(member_access_expression name: (identifier) @property)
+(member_access_expression expression: (identifier) @type.heuristic)
+
+;; Atributos y espacios de nombres
+(attribute name: (qualified_name) @attribute)
+(using_directive (qualified_name) @namespace)
+(using_directive (identifier) @namespace)
+(using_directive name: (identifier) @type)
+(namespace_declaration name: (qualified_name) @namespace)
+(namespace_declaration name: (identifier) @namespace)
+(file_scoped_namespace_declaration name: (qualified_name) @namespace)
+(file_scoped_namespace_declaration name: (identifier) @namespace)
+"#;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HighlightRun {
@@ -56,7 +107,8 @@ impl Highlighter {
         parser
             .set_language(&language)
             .expect("tree-sitter-c-sharp language must be compatible");
-        let query = Query::new(&language, tree_sitter_c_sharp::HIGHLIGHTS_QUERY)
+        let query_source = format!("{}\n{}", tree_sitter_c_sharp::HIGHLIGHTS_QUERY, EXTRA_QUERY);
+        let query = Query::new(&language, &query_source)
             .expect("tree-sitter-c-sharp highlights query must compile");
         Self { parser, query }
     }
@@ -64,7 +116,8 @@ impl Highlighter {
     pub fn highlight(&mut self, doc: &Document) -> HighlightState {
         let source = doc.text();
         let line_count = doc.line_count();
-        let mut raw: Vec<Vec<(usize, usize, Color32, usize)>> = vec![Vec::new(); line_count];
+        // (inicio, fin, prioridad, orden, color)
+        let mut raw: Vec<Vec<(usize, usize, u8, usize, Color32)>> = vec![Vec::new(); line_count];
         let mut max_line_chars = 0usize;
         for line in 0..line_count {
             let (start, end) = doc.line_char_range(line);
@@ -86,6 +139,12 @@ impl Highlighter {
                     let Some(color) = color_for_capture(name, text) else {
                         continue;
                     };
+                    let mut priority = priority_for_capture(name);
+                    // Las expresiones dentro de una interpolación se resaltan
+                    // por encima del color de la cadena que las contiene.
+                    if !name.starts_with("string") && inside_interpolation(node) {
+                        priority = priority.max(93);
+                    }
                     let start_char = doc.rope().try_byte_to_char(start_byte).unwrap_or(0);
                     let end_char = doc.rope().try_byte_to_char(end_byte).unwrap_or(0);
                     if end_char <= start_char {
@@ -107,8 +166,9 @@ impl Highlighter {
                             raw[line].push((
                                 seg_start - line_start,
                                 seg_end - line_start,
-                                color,
+                                priority,
                                 order,
+                                color,
                             ));
                         }
                         if line + 1 >= line_count {
@@ -131,15 +191,19 @@ impl Highlighter {
                 if runs.is_empty() {
                     return Vec::new();
                 }
-                // Apply wider/outer captures first, then inner ones on top.
+                // Primero las prioridades bajas y los rangos exteriores; al
+                // final las categorías más específicas y los rangos interiores.
                 let mut sorted = runs;
                 sorted.sort_by(|a, b| {
                     let a_len = a.1.saturating_sub(a.0);
                     let b_len = b.1.saturating_sub(b.0);
-                    b_len.cmp(&a_len).then(a.0.cmp(&b.0)).then(a.3.cmp(&b.3))
+                    a.2.cmp(&b.2)
+                        .then(b_len.cmp(&a_len))
+                        .then(a.0.cmp(&b.0))
+                        .then(a.3.cmp(&b.3))
                 });
                 let mut result: Vec<HighlightRun> = Vec::new();
-                for (start, end, color, _) in sorted {
+                for (start, end, _, _, color) in sorted {
                     overlay(&mut result, start, end, color);
                 }
                 result.sort_by_key(|r| r.start);
@@ -151,6 +215,56 @@ impl Highlighter {
             lines,
             max_line_chars,
         }
+    }
+}
+
+/// `true` si el nodo está dentro de una expresión interpolada `{ ... }`.
+fn inside_interpolation(mut node: Node) -> bool {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "interpolation" {
+            return true;
+        }
+        node = parent;
+    }
+    false
+}
+
+/// Prioridad de especificidad de una captura. Mayor número = más específica.
+/// Documentada en el plan de la especificación 059.
+fn priority_for_capture(name: &str) -> u8 {
+    if name == "string.escape" {
+        return 96;
+    }
+    if name == "type.builtin" || name == "constant.builtin" {
+        return 80;
+    }
+    if name == "type.heuristic" {
+        return 76;
+    }
+    if name == "type.parameter" {
+        return 72;
+    }
+    // Una llamada genérica (`AddInjectionApplication<WatchDog>`) también es
+    // capturada como `generic_name` de tipo; la llamada debe ganar.
+    if name == "function.call" {
+        return 75;
+    }
+    let base = name.split('.').next().unwrap_or(name);
+    match base {
+        "comment" => 100,
+        "string" => 90,
+        "number" | "integer" | "float" => 88,
+        "operator" => 86,
+        "punctuation" | "delimiter" => 84,
+        "keyword" => 78,
+        "attribute" => 74,
+        "type" | "class" | "struct" | "interface" | "enum" | "record" | "delegate" => 72,
+        "function" | "method" | "constructor" => 68,
+        "property" | "field" => 64,
+        "constant" => 62,
+        "namespace" | "module" => 60,
+        "parameter" | "variable" => 10,
+        _ => 0,
     }
 }
 
@@ -241,6 +355,14 @@ fn color_for_capture(name: &str, text: &str) -> Option<Color32> {
         // string, int, bool, double…: azul de palabra clave en Visual Studio.
         return Some(COL_KEYWORD);
     }
+    if name == "type.heuristic" {
+        // Receptor estático probable: empieza por mayúscula.
+        return text
+            .chars()
+            .next()
+            .filter(|c| c.is_uppercase())
+            .map(|_| COL_TYPE);
+    }
     let base = name.split('.').next().unwrap_or(name);
     Some(match base {
         "keyword" => {
@@ -295,5 +417,171 @@ mod tests {
         assert_eq!(color_for_capture("comment", "// x"), Some(COL_COMMENT));
         assert_eq!(color_for_capture("number", "42"), Some(COL_NUMBER));
         assert_eq!(color_for_capture("function", "Main"), Some(COL_FUNCTION));
+        // Heurística de receptor estático.
+        assert_eq!(
+            color_for_capture("type.heuristic", "WebApplication"),
+            Some(COL_TYPE)
+        );
+        assert_eq!(color_for_capture("type.heuristic", "builder"), None);
+    }
+
+    const SAMPLE: &str = r#"using System;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Demo.App;
+
+[Serializable]
+public class Program
+{
+    private const int Max = 42;
+    public string Name { get; set; }
+
+    public static async Task Main(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        var conf = builder.Configuration;
+        string userName = conf.WatchPageUsername;
+        // comentario con AddControllers
+        builder.Services.AddControllers();
+        builder.Services.AddInjectionApplication<WatchDog>(conf, builder.WebHost);
+        builder.Services.AddInjectionInfrastructure(conf);
+        builder.Services.AddInjectionPCloudService(conf);
+        builder.Services.AddInjectionGoogleService(conf);
+        var app = builder.Build();
+        app.UseCors("policy");
+        app.UseErrorHandlingMiddleware();
+        app.UseHttpsRedirection();
+        app.UseAuthorization();
+        app.MapControllers();
+        app.UseWatchDog(o => o.WatchPageUsername = userName);
+        string text = $"Hola {userName} {42}";
+        if (userName != null && Max > 0)
+        {
+            Console.WriteLine(text);
+        }
+        await Task.Delay(100);
+        app.Run();
+        Environment.GetEnvironmentVariable("X")!.ToString();
+    }
+}
+"#;
+
+    fn line_text(doc: &Document, line: usize) -> String {
+        let (start, end) = doc.line_char_range(line);
+        doc.text().chars().skip(start).take(end.saturating_sub(start)).collect()
+    }
+
+    /// Color final de la `occurrence`-ésima aparición de `needle` en el texto.
+    fn color_of(state: &HighlightState, doc: &Document, needle: &str, occurrence: usize) -> Color32 {
+        let mut seen = 0usize;
+        for line in 0..doc.line_count() {
+            let text = line_text(doc, line);
+            let mut from = 0usize;
+            while let Some(byte_pos) = text[from..].find(needle) {
+                let abs = from + byte_pos;
+                if seen == occurrence {
+                    let col = text[..abs].chars().count();
+                    for run in &state.lines[line] {
+                        if run.start <= col && col < run.end {
+                            return run.color;
+                        }
+                    }
+                    return COL_TEXT;
+                }
+                seen += 1;
+                from = abs + needle.len();
+            }
+        }
+        panic!("no se encontró '{needle}' (ocurrencia {occurrence})");
+    }
+
+    #[test]
+    fn java_style_sample_has_distinct_colors() {
+        let mut highlighter = Highlighter::new();
+        let doc = Document::from_text(std::path::Path::new("Program.cs"), SAMPLE);
+        let state = highlighter.highlight(&doc);
+
+        // Palabras clave y tipos predefinidos.
+        assert_eq!(color_of(&state, &doc, "using", 0), COL_KEYWORD);
+        assert_eq!(color_of(&state, &doc, "class", 0), COL_KEYWORD);
+        assert_eq!(color_of(&state, &doc, "string", 0), COL_KEYWORD);
+        assert_eq!(color_of(&state, &doc, "null", 0), COL_KEYWORD);
+        assert_eq!(color_of(&state, &doc, "var", 0), COL_KEYWORD);
+        // Flujo de control.
+        assert_eq!(color_of(&state, &doc, "if", 0), COL_CONTROL);
+        assert_eq!(color_of(&state, &doc, "await", 0), COL_CONTROL);
+        // Espacios de nombres (using) y atributo.
+        assert_eq!(color_of(&state, &doc, "Microsoft", 0), COL_NAMESPACE);
+        assert_eq!(color_of(&state, &doc, "Serializable", 0), COL_TYPE);
+        // Tipos declarados y usados.
+        assert_eq!(color_of(&state, &doc, "Program", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "Task", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "WebApplication", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "WatchDog", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "Environment", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "Console", 0), COL_TYPE);
+        // Métodos y llamadas encadenadas.
+        assert_eq!(color_of(&state, &doc, "Main", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "CreateBuilder", 0), COL_FUNCTION);
+        // La primera aparición está dentro del comentario de la línea anterior.
+        assert_eq!(color_of(&state, &doc, "AddControllers", 0), COL_COMMENT);
+        assert_eq!(color_of(&state, &doc, "AddControllers", 1), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "AddInjectionApplication", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "AddInjectionInfrastructure", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "AddInjectionPCloudService", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "AddInjectionGoogleService", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "Build", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "UseCors", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "UseErrorHandlingMiddleware", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "UseHttpsRedirection", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "UseAuthorization", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "MapControllers", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "UseWatchDog", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "Run", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "GetEnvironmentVariable", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "ToString", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "WriteLine", 0), COL_FUNCTION);
+        // Variables y parámetros.
+        assert_eq!(color_of(&state, &doc, "args", 0), COL_VARIABLE);
+        assert_eq!(color_of(&state, &doc, "builder", 0), COL_VARIABLE);
+        assert_eq!(color_of(&state, &doc, "conf", 0), COL_VARIABLE);
+        assert_eq!(color_of(&state, &doc, "app", 0), COL_VARIABLE);
+        assert_eq!(color_of(&state, &doc, "userName", 0), COL_VARIABLE);
+        // Variables dentro de una lambda y de una interpolación.
+        assert_eq!(color_of(&state, &doc, "userName", 1), COL_VARIABLE);
+        assert_eq!(color_of(&state, &doc, "userName", 2), COL_VARIABLE);
+        // Propiedades, campos y constantes.
+        assert_eq!(color_of(&state, &doc, "Max", 0), COL_PROPERTY);
+        assert_eq!(color_of(&state, &doc, "Name", 0), COL_PROPERTY);
+        assert_eq!(color_of(&state, &doc, "Configuration", 0), COL_PROPERTY);
+        assert_eq!(color_of(&state, &doc, "Services", 0), COL_PROPERTY);
+        assert_eq!(color_of(&state, &doc, "WebHost", 0), COL_PROPERTY);
+        assert_eq!(color_of(&state, &doc, "WatchPageUsername", 0), COL_PROPERTY);
+        // Cadenas, números y comentarios.
+        assert_eq!(color_of(&state, &doc, "Hola", 0), COL_STRING);
+        assert_eq!(color_of(&state, &doc, "\"policy\"", 0), COL_STRING);
+        assert_eq!(color_of(&state, &doc, "42", 0), COL_NUMBER);
+        assert_eq!(color_of(&state, &doc, "42", 1), COL_NUMBER);
+        assert_eq!(color_of(&state, &doc, "comentario", 0), COL_COMMENT);
+        // Operadores y puntuación.
+        assert_eq!(color_of(&state, &doc, "!=", 0), COL_OPERATOR);
+        assert_eq!(color_of(&state, &doc, "&&", 0), COL_OPERATOR);
+        assert_eq!(color_of(&state, &doc, "=>", 0), COL_OPERATOR);
+        assert_eq!(color_of(&state, &doc, ";", 0), COL_PUNCTUATION);
+    }
+
+    #[test]
+    fn type_parameter_and_constructor_creation() {
+        let mut highlighter = Highlighter::new();
+        let source = "class Box<T>\n{\n    public Box(T value) { Value = value; }\n    public T Value { get; }\n}\nclass Use\n{\n    static void Run()\n    {\n        var box = new Box<int>(5);\n        System.Console.WriteLine(box.Value);\n    }\n}\n";
+        let doc = Document::from_text(std::path::Path::new("Box.cs"), source);
+        let state = highlighter.highlight(&doc);
+        assert_eq!(color_of(&state, &doc, "Box", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "T", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "Value", 1), COL_PROPERTY);
+        assert_eq!(color_of(&state, &doc, "Run", 0), COL_FUNCTION);
+        assert_eq!(color_of(&state, &doc, "System", 0), COL_TYPE);
+        assert_eq!(color_of(&state, &doc, "Console", 0), COL_PROPERTY);
+        assert_eq!(color_of(&state, &doc, "WriteLine", 0), COL_FUNCTION);
     }
 }

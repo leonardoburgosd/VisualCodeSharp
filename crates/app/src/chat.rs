@@ -679,7 +679,7 @@ fn run_worker(
 
 fn build_system_prompt(request: &ChatRequest) -> String {
     format!(
-        "Eres el asistente de VisualCodeSharp, un IDE ligero para C# y .NET.\n\
+        "Eres el asistente de Visual Code Sharp, un IDE ligero para C# y .NET.\n\
          Responde siempre en español, de forma breve y clara.\n\
          Trabaja dentro de la carpeta del proyecto usando rutas relativas a la raíz: {root}.\n\
          Herramientas disponibles: read_file, list_files, create_file, edit_file, build, run_tests, get_diagnostics.\n\

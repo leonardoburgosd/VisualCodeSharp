@@ -33,9 +33,9 @@
 ## Scripts e instalación
 
 - [x] **T015** Crear `scripts/build.sh` (Debug/Release) equivalente a `scripts/build.ps1`.
-- [x] **T016** Crear `scripts/install.sh` (binario, RoslynBridge, `.desktop`, icono, `PREFIX` configurable).
-- [x] **T017** Crear `scripts/package-linux.sh` que genere `dist/visualcodesharp-<versión>-linux-x86_64.tar.gz`.
-- [ ] **T018** (requiere entorno Linux) Probar en Linux: `cargo check`, `cargo test`, `scripts/build.sh --release`, `scripts/install.sh` y arranque desde el lanzador.
+- [x] **T016** Crear `installers/linux/install.sh` (binario, RoslynBridge, `.desktop`, icono, `PREFIX` configurable); detecta el layout del paquete `.tar.gz` descomprimido y el del repositorio compilado.
+- [x] **T017** Crear `scripts/package-linux.sh` que genere `installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz`.
+- [ ] **T018** (requiere entorno Linux) Probar en Linux: `cargo check`, `cargo test`, `scripts/build.sh --release`, `installers/linux/install.sh` y arranque desde el lanzador.
 
 ## Documentación y verificación
 
@@ -50,8 +50,9 @@
 | Windows: `cargo check --workspace --all-targets` | Correcto, 0 errores y 0 avisos (2026-12-19) |
 | Windows: `cargo test --workspace` | Correcto, 0 fallos: 19 + 3 + 11 pruebas (2026-12-19) |
 | Sintaxis de `build.sh`, `install.sh`, `package-linux.sh` | Correcta (`bash -n`, 2026-12-19) |
+| `installers/linux/install.sh` con layout de paquete y de repositorio | Correcto en simulación con Git Bash sobre Windows: instala binario, sidecar, lanzador e icono en el prefijo indicado (2026-12-19) |
 | Windows: `scripts/build.ps1 -Configuration Debug` | Pendiente |
 | Linux: `cargo check --workspace --all-targets` | Pendiente (requiere entorno Linux) |
 | Linux: `cargo test --workspace` | Pendiente (requiere entorno Linux) |
-| Linux: `scripts/build.sh --release` y `scripts/install.sh` | Pendiente (requiere entorno Linux) |
+| Linux: `scripts/build.sh --release` e `installers/linux/install.sh` | Pendiente (requiere entorno Linux) |
 | Prueba de humo manual en Linux | Pendiente |

@@ -1,4 +1,4 @@
-# VisualCodeSharp
+# Visual Code Sharp
 
 IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
@@ -8,12 +8,12 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 
 ### Ventana de inicio
 - La ventana se abre un 30 % más pequeña por defecto (1050×658 px) y recupera el tamaño del IDE (1500×940 px) al abrir un proyecto o continuar sin código.
-- **Actualizaciones desde GitHub**: al abrir la ventana de inicio (y con **Ayuda → Buscar actualizaciones**) la app detecta cambios en la rama `main` de `leonardoburgosd/VisualCodeSharp` y avisa en la pantalla de inicio. Tras confirmar, cierra los proyectos abiertos y pasa a una pantalla de actualización con dos barras de progreso (descarga e instalación) mientras descarga el código, lo compila en Release e instala los binarios nuevos conservando los recientes. El commit instalado se guarda en `%APPDATA%\VisualCodeSharp\update.json` y los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup`.
-- Página **Introducción** de «Visual Studio Sharp» con el logotipo «VCS» (`icon.png`, `crates/app/assets/launch_logo.png`) en la cabecera, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
+- **Actualizaciones desde GitHub**: al abrir la ventana de inicio (y con **Ayuda → Buscar actualizaciones**) la app detecta cambios en la rama `main` de `leonardoburgosd/VisualCodeSharp`. El commit de la compilación se incrusta en el ejecutable al compilar (o se define con la variable `VCS_BUILD_COMMIT` en el empaquetado), así que solo aparece una **barra inferior de ancho completo** con «Nueva actualización» y un botón **Instalar** cuando el commit remoto es distinto del instalado; si se desconoce la versión, la primera comprobación guarda el commit remoto como referencia y no muestra el aviso. Tras confirmar, cierra los proyectos abiertos y pasa a una pantalla de actualización con dos barras de progreso (descarga e instalación) mientras descarga el código, lo compila en Release e instala los binarios nuevos conservando los recientes. El commit instalado también se guarda en `%APPDATA%\VisualCodeSharp\update.json` y los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup`.
+- Página **Introducción** de «Visual Code Sharp» con el logotipo «VCS» (`icon.png`, `crates/app/assets/launch_logo.png`) en la cabecera, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
 - Barra de título propia (sin barra nativa de Windows) con Minimizar, Maximizar/Restaurar y Cerrar a la derecha, arrastre desde la barra y doble clic para maximizar/restaurar.
 - Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto.
 - Acciones laterales: **Crear proyecto**, **Abrir proyecto o solución**, **Abrir carpeta local**, **Abrir área de trabajo** y **Clonar repositorio**.
-- Banner de actualizaciones y botón **Continuar sin código** (abre el IDE vacío).
+- Botón **Continuar sin código** (abre el IDE vacío) y, solo si hay actualización real, barra inferior «Nueva actualización» con **Instalar**.
 
 ### Ventana principal
 - Paleta de colores basada en el logotipo de la app, con el morado oscuro `#443479` como color principal (fondos, selección, paneles, editor y resaltado de sintaxis).
@@ -21,7 +21,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 - Barra de título personalizada sin barra nativa: controles **Minimizar**, **Maximizar/Restaurar** y **Cerrar** integrados al extremo derecho de la fila de menús (26 px, iconos Segoe Fluent, ayuda emergente en español y hover rojo en Cerrar), arrastre de la ventana desde el hueco libre, doble clic para maximizar/restaurar y redimensionado desde los bordes y esquinas con mínimo 1024×640.
 - Barra de menús completa en español: Archivo, Editar, Ver, Git, Proyecto, Compilar, Depurar, Prueba, Analizar, Herramientas, Extensiones, Ventana y Ayuda.
 - Barra de herramientas estilo Visual Studio (navegación, guardar, deshacer/rehacer, buscar, compilar, ejecutar/detener, configuración Debug/Release, búsqueda rápida `Ctrl+Q`).
-- Pestañas de documentos, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter.
+- Pestañas de documentos, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter. En el Explorador de soluciones, un clic simple abre el archivo en una pestaña de **vista previa** temporal a la derecha (se reemplaza al hacer clic en otro archivo y se fija sola si tiene cambios sin guardar); el doble clic o el icono de fijar la convierten en pestaña **fijada** a la izquierda.
 - **Explorador de soluciones** construido directamente desde `.sln`, `.slnx` y `.csproj` (soluciones, proyectos, dependencias, propiedades y archivos), con búsqueda y banner de vulnerabilidades NuGet. En la parte inferior del panel hay pestañas **Explorador de soluciones** y **Chat**, con texto recortado con «…» cuando no cabe.
 - **Chat con IA** en la pestaña del panel derecho: asistente configurable con API compatible con OpenAI (`VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_API_KEY` o la configuración de la app fuera del repositorio). Puede leer/crear archivos y proponer ediciones con vista previa para confirmar, además de compilar y ejecutar pruebas. Las ediciones confirmadas se aplican en un solo paso de deshacer. `Ctrl+Alt+C` enfoca la entrada del chat.
 - Panel inferior con pestañas **Lista de errores** y **Salida** (streaming de compilación, ejecución, NuGet, Git, emuladores y Roslyn).
@@ -30,7 +30,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 
 ### Edición y lenguaje
 - Editor propio: escritura, selección con ratón/teclado, copiar/cortar/pegar, deshacer/rehacer, navegación, guardado y guardar todo.
-- Resaltado de sintaxis C# con tree-sitter (inmediato, local).
+- Resaltado de sintaxis C# con tree-sitter (inmediato, local) con colores diferenciados estilo Visual Studio 2026: palabras clave azules, flujo de control lavanda, tipos y atributos verde azulado, métodos y llamadas encadenadas amarillas, variables y parámetros azul claro, propiedades y campos neutros, espacios de nombres de `using`/`namespace` separados, cadenas naranjas, números verdes y comentarios verdes. Las capturas específicas prevalecen siempre sobre el color genérico de variable.
 - **Diagnósticos** de Roslyn (errores/avisos) con subrayado en el editor y listado clicable en la Lista de errores; también se analizan los diagnósticos de compilación (`MSBuild`).
 - **Autocompletado IntelliSense** con Roslyn: se abre al escribir `.` o identificadores, o con `Ctrl+Space`; navegación con flechas, `Enter`/`Tab` para aceptar, `Esc` para cerrar.
 - **Buscar y reemplazar** (`Ctrl+F` / `Ctrl+H`) con opción de mayúsculas/minúsculas, **Reemplazar**, **Reemplazar todo** en un solo paso de deshacer y buscar siguiente (`F3`).
@@ -82,39 +82,43 @@ La carpeta `installers/` contiene los instaladores para Windows y Linux.
 ### Windows (MSI)
 
 En un equipo de compilación con Rust, el SDK de .NET 10 y WiX Toolset v5
-(`dotnet tool install --global wix`) se genera un instalador completo para
-Windows sin requerir Rust en el equipo destino:
+(`dotnet tool install --global wix --version "5.*"`) se genera un instalador
+completo para Windows sin requerir Rust en el equipo destino:
 
 ```powershell
-.\installers\windows\installer.ps1
-# Resultado: dist\VisualCodeSharp-<versión>-x64.msi
+.\scripts\package-windows.ps1
+# Resultado: installers\windows\VisualCodeSharp-<versión>-x64.msi
 ```
 
-El MSI instala la app y el sidecar Roslyn en
-`%LOCALAPPDATA%\Programs\VisualCodeSharp`, crea accesos directos en el menú
-Inicio y el escritorio, y se desinstala de forma estándar.
+El instalador se guarda directamente en `installers\windows\` (junto al
+`.wxs` y el icono); esa carpeta no contiene scripts `.ps1`. El MSI instala la
+app y el sidecar Roslyn en
+`%LOCALAPPDATA%\Programs\Visual Code Sharp`, crea automáticamente accesos
+directos «Visual Code Sharp» en el menú Inicio y el escritorio (ese también es
+el nombre visible en «Aplicaciones instaladas» y en la ventana de la app), y se
+desinstala de forma estándar.
 
 Si el equipo destino no tiene .NET 10, la primera pantalla muestra una alerta
 en español con el botón «Descargar .NET», que abre
 `https://dotnet.microsoft.com/es-es/download/dotnet/10.0`. La app sigue
 permitiendo abrir y editar archivos sin .NET; solo se desactiva lo que depende
- del sidecar (IntelliSense, diagnósticos, compilación) y se indica en la barra
+del sidecar (IntelliSense, diagnósticos, compilación) y se indica en la barra
 de estado.
 
 ### Linux (tar.gz)
 
 En un equipo de compilación con Rust y el SDK de .NET 10 se genera un paquete
-tar.gz con la app y el sidecar Roslyn:
+tar.gz con la app y el sidecar Roslyn en `installers/linux/`:
 
 ```bash
-./installers/linux/package-linux.sh
-# Resultado: dist/visualcodesharp-<versión>-linux-x86_64.tar.gz
+./scripts/package-linux.sh
+# Resultado: installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 ```
 
 Para instalar en el equipo destino:
 
 ```bash
-tar -xzf visualcodesharp-<versión>-linux-x86_64.tar.gz
+tar -xzf installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 cd visualcodesharp-<versión>-linux-x86_64
 ./install.sh
 ```
@@ -140,8 +144,8 @@ en Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`).
 # Instala por usuario en ~/.local (bin, lib, lanzador .desktop e icono)
 ./installers/linux/install.sh
 
-# Genera dist/visualcodesharp-<versión>-linux-x86_64.tar.gz
-./installers/linux/package-linux.sh
+# Genera installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
+./scripts/package-linux.sh
 ```
 
 La actualización desde la app usa `scripts/build.sh --release` en Linux y
@@ -151,7 +155,7 @@ renombrar el ejecutable en ejecución.
 ### Primeros pasos en la app
 
 1. Al arrancar verás la ventana de inicio. Haz clic en **Abrir carpeta local** y elige `samples\HelloWorld` (o la raíz del repositorio), o usa **Crear proyecto** con la plantilla «Aplicación de consola».
-2. Haz clic en `Program.cs` en el Explorador de soluciones.
+2. Haz clic en `Program.cs` en el Explorador de soluciones: se abre como pestaña de vista previa a la derecha. Haz doble clic para fijarla a la izquierda.
 3. Escribe `Console.Wri` dentro de `Main`: aparecerá el desplegable con `WriteLine`, etc.
 4. Prueba a quitar un `;` o escribir un identificador inexistente para ver los diagnósticos en el editor y en la Lista de errores.
 5. Pulsa `F5` para compilar y ejecutar; la salida aparece en el panel **Salida**.

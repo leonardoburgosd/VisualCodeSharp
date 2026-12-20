@@ -52,7 +52,7 @@ En Linux (x86_64):
 cargo check --workspace --all-targets
 cargo test --workspace
 ./scripts/build.sh --release
-./scripts/install.sh
+./installers/linux/install.sh
 ./scripts/package-linux.sh
 ```
 

@@ -143,7 +143,6 @@ pub enum LaunchAction {
     ContinueWithoutCode,
     InstallMauiWorkload,
     UpdateNow,
-    UpdateLater,
     DownloadDotnet,
     RecheckDotnet,
 }
@@ -153,9 +152,9 @@ pub struct DotnetNotice {
     pub reason: String,
 }
 
-/// Aviso de versión nueva en GitHub que se muestra en la ventana de inicio.
+/// Aviso de versión nueva en GitHub que se muestra en la barra inferior de la
+/// ventana de inicio.
 pub struct UpdateNotice {
-    pub message: String,
     pub busy: bool,
 }
 
@@ -338,43 +337,65 @@ pub fn show(
         .show(ctx, |ui| {
             top_bar(ui, app_icon);
             ui.add_space(32.0);
-            let content_h = ui.available_height().max(200.0);
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), content_h),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.horizontal_top(|ui| {
-                        let total_w = ui.available_width();
-                        let gap = 40.0;
-                        let left_w = ((total_w - gap) * 0.58).max(430.0);
-                        let right_w = (total_w - left_w - gap).max(320.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(left_w, content_h),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                let (open, remove) = recent_list(ui, state, recents, left_w);
-                                if let Some(path) = open {
-                                    action = Some(LaunchAction::OpenRecent(path));
-                                }
-                                if let Some(path) = remove {
-                                    recents.remove(&path);
-                                }
-                            },
-                        );
-                        ui.add_space(gap);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(right_w, content_h),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                if let Some(chosen) = actions_panel(ui, state, update, dotnet) {
-                                    action = Some(chosen);
-                                }
-                            },
-                        );
-                    });
-                },
-            );
+            // Reserva la altura de la barra inferior para que «Nueva
+            // actualización» quede siempre pegada al borde inferior. El
+            // contenido se dibuja en un área hija recortada para que no invada
+            // la barra aunque la lista de acciones sea más alta.
+            let panel_w = ui.available_width();
+            let bar_space = if update.is_some() { 12.0 + 46.0 } else { 0.0 };
+            let content_h = (ui.available_height() - bar_space).max(160.0);
+            let content_rect =
+                Rect::from_min_size(ui.cursor().min, Vec2::new(panel_w, content_h));
+            {
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(content_rect)
+                        .layout(Layout::top_down(Align::LEFT)),
+                );
+                child.set_clip_rect(content_rect.intersect(ui.clip_rect()));
+                child.allocate_ui_with_layout(
+                    Vec2::new(panel_w, content_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.horizontal_top(|ui| {
+                            let total_w = ui.available_width();
+                            let gap = 40.0;
+                            let left_w = ((total_w - gap) * 0.58).max(430.0);
+                            let right_w = (total_w - left_w - gap).max(320.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(left_w, content_h),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    let (open, remove) = recent_list(ui, state, recents, left_w);
+                                    if let Some(path) = open {
+                                        action = Some(LaunchAction::OpenRecent(path));
+                                    }
+                                    if let Some(path) = remove {
+                                        recents.remove(&path);
+                                    }
+                                },
+                            );
+                            ui.add_space(gap);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(right_w, content_h),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    if let Some(chosen) = actions_panel(ui, state, dotnet) {
+                                        action = Some(chosen);
+                                    }
+                                },
+                            );
+                        });
+                    },
+                );
+            }
+            ui.allocate_rect(content_rect, Sense::hover());
+            if let Some(notice) = update {
+                ui.add_space(12.0);
+                if let Some(chosen) = update_bar(ui, notice) {
+                    action = Some(chosen);
+                }
+            }
         });
 
     action
@@ -407,7 +428,7 @@ fn top_bar(ui: &mut egui::Ui, launch_logo: Option<&egui::TextureHandle>) {
         }
         ui.add_space(8.0);
         ui.label(
-            RichText::new("Visual Studio Sharp")
+            RichText::new("Visual Code Sharp")
                 .font(theme::semibold(15.0))
                 .color(theme::LAUNCH_TEXT),
         );
@@ -657,10 +678,61 @@ fn recent_row(
         .on_hover_text(&entry.path)
 }
 
+/// Barra inferior de ancho completo con «Nueva actualización» y un único botón
+/// «Instalar».
+fn update_bar(ui: &mut egui::Ui, notice: &UpdateNotice) -> Option<LaunchAction> {
+    let mut action = None;
+    egui::Frame::NONE
+        .fill(theme::LAUNCH_SEARCH_BOX)
+        .corner_radius(7.0)
+        .stroke(Stroke::new(1.0_f32, theme::LAUNCH_ACCENT))
+        .inner_margin(egui::Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let button_area = 108.0;
+                let text_w = (ui.available_width() - button_area - 12.0).max(60.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 26.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Nueva actualización")
+                                    .font(theme::semibold(13.0))
+                                    .color(theme::LAUNCH_TEXT),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(!notice.busy, |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Instalar")
+                                        .font(theme::semibold(12.0))
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(theme::ACCENT)
+                                .corner_radius(4.0)
+                                .min_size(Vec2::new(86.0, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            action = Some(LaunchAction::UpdateNow);
+                        }
+                    });
+                });
+            });
+        });
+    action
+}
+
 fn actions_panel(
     ui: &mut egui::Ui,
     state: &mut LaunchState,
-    update: Option<&UpdateNotice>,
     dotnet: Option<&DotnetNotice>,
 ) -> Option<LaunchAction> {
     ui.add_space(2.0);
@@ -719,67 +791,6 @@ fn actions_panel(
                         action = Some(LaunchAction::RecheckDotnet);
                     }
                 });
-            });
-        ui.add_space(10.0);
-    }
-    if let Some(notice) = update {
-        egui::Frame::NONE
-            .fill(theme::LAUNCH_SEARCH_BOX)
-            .corner_radius(7.0)
-            .inner_margin(egui::Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Hay una versión nueva en GitHub")
-                        .font(theme::semibold(12.5))
-                        .color(theme::LAUNCH_TEXT),
-                );
-                if !notice.message.is_empty() {
-                    ui.label(
-                        RichText::new(&notice.message)
-                            .size(10.8)
-                            .color(theme::LAUNCH_DIM),
-                    );
-                }
-                ui.add_space(6.0);
-                if notice.busy {
-                    ui.label(
-                        RichText::new("Actualizando… revisa el panel Salida")
-                            .size(11.0)
-                            .color(theme::LAUNCH_ACCENT),
-                    );
-                } else {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Actualizar")
-                                        .font(theme::semibold(11.5))
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(theme::ACCENT)
-                                .corner_radius(4.0),
-                            )
-                            .clicked()
-                        {
-                            action = Some(LaunchAction::UpdateNow);
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Ahora no")
-                                        .size(11.5)
-                                        .color(theme::LAUNCH_TEXT),
-                                )
-                                .fill(theme::LAUNCH_PANEL)
-                                .corner_radius(4.0),
-                            )
-                            .clicked()
-                        {
-                            action = Some(LaunchAction::UpdateLater);
-                        }
-                    });
-                }
             });
         ui.add_space(10.0);
     }

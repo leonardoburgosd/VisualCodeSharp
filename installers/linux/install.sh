@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Instala VisualCodeSharp para el usuario actual en Linux.
-# Uso: scripts/install.sh [--prefix ~/.local] [--build-dir DIR]
+# Uso: installers/linux/install.sh [--prefix ~/.local] [--build-dir DIR]
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "${script_dir}/../.." && pwd)"
 prefix="${PREFIX:-${HOME}/.local}"
 build_dir="${root}"
 
@@ -12,8 +13,8 @@ while [ "$#" -gt 0 ]; do
         --prefix) prefix="$2"; shift 2 ;;
         --build-dir) build_dir="$2"; shift 2 ;;
         -h|--help)
-            echo "Uso: scripts/install.sh [--prefix ~/.local] [--build-dir DIR]"
-            echo "Requiere una compilación Release previa (scripts/build.sh --release)."
+            echo "Uso: installers/linux/install.sh [--prefix ~/.local] [--build-dir DIR]"
+            echo "Desde el repositorio requiere una compilación Release previa (scripts/build.sh --release)."
             exit 0
             ;;
         *) echo "Opción no reconocida: $1" >&2; exit 2 ;;
@@ -25,8 +26,17 @@ lib_dir="${prefix}/lib/visualcodesharp"
 apps_dir="${prefix}/share/applications"
 icons_dir="${prefix}/share/icons/hicolor/256x256/apps"
 
-app_src="${build_dir}/target/release/visualcodesharp"
-sidecar_src="${build_dir}/src-dotnet/RoslynBridge/bin/Release/net10.0"
+if [ -f "${script_dir}/bin/visualcodesharp" ]; then
+    # Paquete descomprimido generado por scripts/package-linux.sh.
+    app_src="${script_dir}/bin/visualcodesharp"
+    sidecar_src="${script_dir}/lib/visualcodesharp/sidecar"
+    icon_src="${script_dir}/share/icons/hicolor/256x256/apps/visualcodesharp.png"
+else
+    # Repositorio tras compilar en Release.
+    app_src="${build_dir}/target/release/visualcodesharp"
+    sidecar_src="${build_dir}/src-dotnet/RoslynBridge/bin/Release/net10.0"
+    icon_src="${build_dir}/crates/app/assets/icon.png"
+fi
 
 if [ ! -f "$app_src" ]; then
     echo "No se encontró ${app_src}. Ejecuta antes: scripts/build.sh --release" >&2
@@ -48,7 +58,6 @@ if [ -f "${sidecar_src}/RoslynBridge" ]; then
     install -m 0755 "${sidecar_src}/RoslynBridge" "${lib_dir}/sidecar/RoslynBridge" || true
 fi
 
-icon_src="${build_dir}/crates/app/assets/icon.png"
 if [ -f "$icon_src" ]; then
     install -m 0644 "$icon_src" "${icons_dir}/visualcodesharp.png"
 fi
@@ -57,7 +66,7 @@ cat > "${apps_dir}/visualcodesharp.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Visual Studio Sharp
+Name=Visual Code Sharp
 Comment=IDE ligero para C# y .NET
 Exec=${bin_dir}/visualcodesharp %F
 Path=${HOME}

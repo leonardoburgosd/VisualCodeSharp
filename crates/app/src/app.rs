@@ -30,6 +30,7 @@ use crate::runner::{
     self, BuildDiagnostic, DiagnosticSeverity, JobKind, Runner, RunnerEvent, VulnerablePackage,
 };
 use crate::solution::{self, ExplorerNode, ProjectInfo, SolutionInfo};
+use crate::tabs;
 use crate::theme::{self, ERROR, INFO, SUCCESS, WARNING};
 use crate::updater::{self, UpdateCheck, UpdateState};
 
@@ -268,8 +269,13 @@ pub struct App {
     workspace: Option<Workspace>,
     workspace_loaded: bool,
     workspace_loading: bool,
+    /// El proyecto se abrió antes de terminar la comprobación de .NET y hay que
+    /// iniciar el sidecar en cuanto esté disponible.
+    sidecar_start_pending: bool,
     docs: Vec<Document>,
     active: Option<usize>,
+    /// Ruta normalizada de la pestaña de vista previa (siempre la última).
+    preview: Option<PathBuf>,
     synced: HashSet<String>,
     diagnostics: HashMap<String, Vec<Diagnostic>>,
     completion: Option<CompletionState>,
@@ -383,8 +389,10 @@ impl App {
             workspace: None,
             workspace_loaded: false,
             workspace_loading: false,
+            sidecar_start_pending: false,
             docs: Vec::new(),
             active: None,
+            preview: None,
             synced: HashSet::new(),
             diagnostics: HashMap::new(),
             completion: None,
@@ -396,7 +404,7 @@ impl App {
             logs: vec![LogLine {
                 source: LogSource::App,
                 color: theme::TEXT_DIM,
-                text: "Visual Studio 2026 — VisualCodeSharp".into(),
+                text: "Visual Code Sharp".into(),
             }],
             bottom_tab: BottomTab::Errors,
             bottom_visible: true,
@@ -527,7 +535,7 @@ impl App {
         }));
     }
 
-    fn poll_dotnet_check(&mut self) {
+    fn poll_dotnet_check(&mut self, ctx: &egui::Context) {
         let done = self
             .dotnet_check_job
             .as_ref()
@@ -554,8 +562,38 @@ impl App {
                     DotnetStatus::Checking => {}
                 }
                 self.dotnet_status = status;
+                if self.sidecar_start_pending
+                    && !matches!(self.dotnet_status, DotnetStatus::Checking)
+                {
+                    self.retry_sidecar_after_dotnet(ctx);
+                }
             }
         }
+    }
+
+    /// Si un proyecto se abrió antes de terminar la comprobación de .NET,
+    /// inicia el sidecar y vuelve a pedir la carga del espacio de trabajo.
+    fn retry_sidecar_after_dotnet(&mut self, ctx: &egui::Context) {
+        self.sidecar_start_pending = false;
+        let Some((open_path, root)) = self
+            .workspace
+            .as_ref()
+            .map(|ws| (ws.open_path.clone(), ws.root.clone()))
+        else {
+            return;
+        };
+        self.workspace_loading = true;
+        self.ensure_sidecar(ctx);
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            self.workspace_loading = false;
+            return;
+        };
+        let id = sidecar.request(
+            "workspace/open",
+            json!({ "path": open_path.to_string_lossy() }),
+        );
+        self.pending.insert(id, Pending::OpenWorkspace { root });
+        self.sidecar_status = "Roslyn: cargando solución...".into();
     }
 
     fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
@@ -671,26 +709,29 @@ impl App {
 
     fn apply_update_check(&mut self, check: UpdateCheck, manual: bool) {
         self.update_state.checked_at = Some(updater::now_unix());
+        let Some(installed) = updater::effective_installed(&self.update_state) else {
+            // Versión desconocida: se guarda el commit remoto como referencia y
+            // no se muestra el aviso; una comprobación posterior sí detectará
+            // cambios en main.
+            self.update_state.installed_commit = Some(check.sha.clone());
+            self.update_state.save();
+            self.update_available = None;
+            if manual {
+                self.log(
+                    LogSource::App,
+                    WARNING,
+                    format!(
+                        "No se pudo determinar la versión instalada; se guardó el commit {} como referencia",
+                        check.short_sha()
+                    ),
+                );
+                self.set_status("No se pudo determinar la versión instalada");
+            }
+            return;
+        };
+        let available = updater::update_available(Some(&installed), &check.sha);
         self.update_state.save();
-        let available = updater::update_available(
-            self.update_state.installed_commit.as_deref(),
-            &check.sha,
-        );
         if available {
-            let skipped = self
-                .update_state
-                .skipped_sha
-                .as_deref()
-                .map(|sha| sha.eq_ignore_ascii_case(&check.sha))
-                .unwrap_or(false);
-            if skipped && !manual {
-                self.update_available = None;
-                return;
-            }
-            if skipped {
-                self.update_state.skipped_sha = None;
-                self.update_state.save();
-            }
             let summary = if check.message.is_empty() {
                 format!("Commit {}", check.short_sha())
             } else {
@@ -1131,7 +1172,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(20.0);
                     ui.label(
-                        RichText::new("Actualizando Visual Studio Sharp")
+                        RichText::new("Actualizando Visual Code Sharp")
                             .font(theme::semibold(24.0))
                             .color(theme::LAUNCH_TEXT),
                     );
@@ -1336,7 +1377,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(500.0);
                 ui.label(
-                    RichText::new("Actualizar Visual Studio Sharp")
+                    RichText::new("Actualizar Visual Code Sharp")
                         .font(theme::semibold(15.0))
                         .color(theme::TEXT_BRIGHT),
                 );
@@ -1859,12 +1900,6 @@ impl App {
                     self.update_confirm = true;
                 }
             }
-            LaunchAction::UpdateLater => {
-                if let Some(check) = self.update_available.take() {
-                    self.update_state.skipped_sha = Some(check.sha);
-                    self.update_state.save();
-                }
-            }
             LaunchAction::DownloadDotnet => {
                 open_external_url("https://dotnet.microsoft.com/es-es/download/dotnet/10.0");
             }
@@ -2038,6 +2073,7 @@ impl App {
     fn close_all_docs(&mut self) {
         self.docs.clear();
         self.active = None;
+        self.preview = None;
         self.synced.clear();
         self.completion = None;
         self.completion_seq += 1;
@@ -2052,6 +2088,7 @@ impl App {
         self.workspace = None;
         self.workspace_loaded = false;
         self.workspace_loading = false;
+        self.sidecar_start_pending = false;
         self.startup_project = None;
         self.build_project = None;
         self.build_diags.clear();
@@ -2074,9 +2111,11 @@ impl App {
 
     fn ensure_sidecar(&mut self, ctx: &egui::Context) {
         if self.sidecar.is_some() {
+            self.sidecar_start_pending = false;
             return;
         }
         if let DotnetStatus::Missing { reason } = &self.dotnet_status {
+            self.sidecar_start_pending = false;
             let reason = reason.clone();
             self.sidecar_status = "Roslyn: falta .NET 10".into();
             self.set_status("Falta .NET 10: Roslyn, depuración y pruebas no disponibles.");
@@ -2087,9 +2126,11 @@ impl App {
         if matches!(self.dotnet_status, DotnetStatus::Checking) {
             self.sidecar_status = "Roslyn: comprobando .NET…".into();
             self.set_status("Comprobando .NET 10…");
+            self.sidecar_start_pending = true;
             return;
         }
         let Some(dll) = vcs_csharp::locate_sidecar() else {
+            self.sidecar_start_pending = false;
             self.sidecar_status = "Roslyn: sidecar no encontrado".into();
             self.log(
                 LogSource::Roslyn,
@@ -2104,6 +2145,7 @@ impl App {
             repaint_ctx.request_repaint();
         }) {
             Ok(mut sidecar) => {
+                self.sidecar_start_pending = false;
                 let id = sidecar.request("initialize", json!({}));
                 self.pending.insert(id, Pending::Initialize);
                 self.sidecar_status = "Roslyn: iniciando...".into();
@@ -2119,6 +2161,7 @@ impl App {
                 self.sidecar = Some(sidecar);
             }
             Err(err) => {
+                self.sidecar_start_pending = false;
                 self.sidecar_status = "Roslyn: error de arranque".into();
                 self.log(
                     LogSource::Roslyn,
@@ -2174,16 +2217,106 @@ impl App {
 
     // ------------------------------------------------------------------ documents & editor
 
-    fn open_file(&mut self, path: PathBuf, ctx: &egui::Context) {
+    fn preview_index(&self) -> Option<usize> {
+        let preview = self.preview.as_ref()?;
+        let key = solution::path_key(preview);
+        self.docs
+            .iter()
+            .position(|doc| solution::path_key(&doc.path) == key)
+    }
+
+    fn is_preview_doc(&self, idx: usize) -> bool {
+        self.preview_index() == Some(idx)
+    }
+
+    /// Fija la pestaña `idx`. Si era la vista previa deja de ser reemplazable;
+    /// con `to_front` se mueve al extremo izquierdo de la barra.
+    fn pin_doc(&mut self, idx: usize, to_front: bool) -> usize {
+        if idx >= self.docs.len() {
+            return idx;
+        }
+        let was_preview = self.is_preview_doc(idx);
+        if was_preview {
+            self.preview = None;
+        }
+        if !was_preview || !to_front || idx == 0 {
+            return idx;
+        }
+        let doc = self.docs.remove(idx);
+        self.docs.insert(0, doc);
+        self.active = tabs::active_after_move_to_front(self.active, idx);
+        0
+    }
+
+    /// Elimina el documento `idx` manteniendo el estado de vista previa,
+    /// `synced` y la pestaña activa coherentes.
+    fn remove_doc(&mut self, idx: usize) {
+        if idx >= self.docs.len() {
+            return;
+        }
+        let removed = self.docs.remove(idx);
+        let removed_key = solution::path_key(&removed.path);
+        let was_preview = self
+            .preview
+            .as_ref()
+            .map(|preview| solution::path_key(preview) == removed_key)
+            .unwrap_or(false);
+        if was_preview {
+            self.preview = None;
+        }
+        self.synced.remove(&removed_key);
+        self.active = tabs::active_after_remove(self.active, idx, self.docs.len());
+    }
+
+    fn reset_active_editor_state(&mut self) {
+        self.highlight_key = None;
+        self.completion = None;
+        self.completion_seq += 1;
+        self.scroll_to_cursor = true;
+    }
+
+    /// Si hay una vista previa con cambios sin guardar, la fija a la izquierda
+    /// para no perder el contenido al abrir otro documento.
+    fn pin_dirty_preview(&mut self) {
+        if let Some(idx) = self.preview_index() {
+            if self.docs[idx].dirty {
+                self.pin_doc(idx, true);
+            }
+        }
+    }
+
+    /// Abre un archivo con clic simple del Explorador como vista previa a la
+    /// derecha. Si ya está abierto, solo lo activa.
+    fn open_preview(&mut self, path: PathBuf, ctx: &egui::Context) {
         let norm = solution::normalize(&path);
         let key = solution::path_key(&norm);
-        if let Some(idx) = self.docs.iter().position(|d| solution::path_key(&d.path) == key) {
+        if let Some(idx) = self
+            .docs
+            .iter()
+            .position(|doc| solution::path_key(&doc.path) == key)
+        {
+            let idx = if self.is_preview_doc(idx) {
+                idx
+            } else {
+                self.pin_dirty_preview();
+                self.docs
+                    .iter()
+                    .position(|doc| solution::path_key(&doc.path) == key)
+                    .unwrap_or(idx)
+            };
             self.switch_to(idx);
             ctx.request_repaint();
             return;
         }
         match Document::open(&norm) {
             Ok(doc) => {
+                if let Some(preview_idx) = self.preview_index() {
+                    if self.docs[preview_idx].dirty {
+                        self.pin_doc(preview_idx, true);
+                    } else {
+                        self.remove_doc(preview_idx);
+                    }
+                }
                 self.log(
                     LogSource::App,
                     theme::TEXT_DIM,
@@ -2191,11 +2324,73 @@ impl App {
                 );
                 self.docs.push(doc);
                 let idx = self.docs.len() - 1;
+                self.preview = Some(norm.clone());
                 self.active = Some(idx);
-                self.highlight_key = None;
-                self.completion = None;
-                self.completion_seq += 1;
-                self.scroll_to_cursor = true;
+                self.reset_active_editor_state();
+                self.send_document(norm.clone());
+                if let Some(ws) = &self.workspace {
+                    self.explorer.reveal(&ws.tree, &norm);
+                }
+            }
+            Err(err) => {
+                self.log(
+                    LogSource::App,
+                    ERROR,
+                    format!("No se pudo abrir {}: {err}", norm.display()),
+                );
+                self.set_status(format!("Error al abrir {}", norm.display()));
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn open_file(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.open_file_pinned(path, ctx, false);
+    }
+
+    /// Apertura fijada desde el Explorador: la pestaña queda en el extremo
+    /// izquierdo de la barra.
+    fn open_file_pinned_left(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.open_file_pinned(path, ctx, true);
+    }
+
+    fn open_file_pinned(&mut self, path: PathBuf, ctx: &egui::Context, to_front: bool) {
+        let norm = solution::normalize(&path);
+        let key = solution::path_key(&norm);
+        if let Some(idx) = self
+            .docs
+            .iter()
+            .position(|doc| solution::path_key(&doc.path) == key)
+        {
+            let idx = if self.is_preview_doc(idx) {
+                self.pin_doc(idx, to_front)
+            } else {
+                self.pin_dirty_preview();
+                self.docs
+                    .iter()
+                    .position(|doc| solution::path_key(&doc.path) == key)
+                    .unwrap_or(idx)
+            };
+            self.switch_to(idx);
+            ctx.request_repaint();
+            return;
+        }
+        match Document::open(&norm) {
+            Ok(doc) => {
+                self.pin_dirty_preview();
+                self.log(
+                    LogSource::App,
+                    theme::TEXT_DIM,
+                    format!("Abierto: {}", norm.display()),
+                );
+                let insert_at = tabs::pinned_insert_index(
+                    self.docs.len(),
+                    self.preview_index(),
+                    to_front,
+                );
+                self.docs.insert(insert_at, doc);
+                self.active = Some(insert_at);
+                self.reset_active_editor_state();
                 self.send_document(norm.clone());
                 if let Some(ws) = &self.workspace {
                     self.explorer.reveal(&ws.tree, &norm);
@@ -2234,22 +2429,10 @@ impl App {
         if idx >= self.docs.len() {
             return;
         }
-        let removed = self.docs.remove(idx);
-        self.synced.remove(&solution::path_key(&removed.path));
+        self.remove_doc(idx);
         self.completion = None;
         self.completion_seq += 1;
         self.highlight_key = None;
-        self.active = match self.active {
-            Some(a) if a == idx => {
-                if self.docs.is_empty() {
-                    None
-                } else {
-                    Some(a.min(self.docs.len() - 1))
-                }
-            }
-            Some(a) if a > idx => Some(a - 1),
-            other => other,
-        };
         if self.docs.is_empty() {
             self.set_status("Listo");
         }
@@ -2328,11 +2511,15 @@ impl App {
         };
         let target = solution::normalize(&target);
         let text = self.docs[idx].text();
+        let was_preview = self.is_preview_doc(idx);
         match std::fs::write(&target, &text) {
             Ok(()) => {
                 let old_key = solution::path_key(&current);
                 self.synced.remove(&old_key);
                 self.docs[idx] = Document::from_text(&target, &text);
+                if was_preview {
+                    self.preview = Some(target.clone());
+                }
                 self.highlight_key = None;
                 self.completion = None;
                 self.completion_seq += 1;
@@ -2983,10 +3170,10 @@ impl App {
                 self.log(
                     LogSource::App,
                     theme::TEXT,
-                    "Visual Studio 2026 — VisualCodeSharp · IDE ligero para C# y .NET (Rust + egui + Roslyn)",
+                    "Visual Code Sharp · IDE ligero para C# y .NET (Rust + egui + Roslyn)",
                 );
                 self.show_output();
-                self.set_status("Visual Studio 2026 — VisualCodeSharp");
+                self.set_status("Visual Code Sharp");
             }
             UiAction::CheckUpdates => {
                 self.show_output();
@@ -4852,7 +5039,7 @@ impl App {
                         ui.separator();
                         menu_action(ui, "Atajos de teclado", "", UiAction::ShowShortcuts, actions);
                         ui.separator();
-                        menu_action(ui, "Acerca de Visual Studio 2026", "", UiAction::ShowAbout, actions);
+                        menu_action(ui, "Acerca de Visual Code Sharp", "", UiAction::ShowAbout, actions);
                     });
 
                     // El nombre de la solución/proyecto ya no se muestra en la
@@ -5001,7 +5188,7 @@ impl eframe::App for App {
         self.poll_chat_events(ctx);
 
         // 2c. Comprobación de .NET en segundo plano.
-        self.poll_dotnet_check();
+        self.poll_dotnet_check(ctx);
 
         let mut actions: Vec<UiAction> = Vec::new();
 
@@ -5010,8 +5197,7 @@ impl eframe::App for App {
             self.show_update_screen(ctx);
         } else if self.view == View::Launch {
             show_launch_title_bar(ctx);
-            let update_notice = self.update_available.as_ref().map(|check| UpdateNotice {
-                message: check.message.clone(),
+            let update_notice = self.update_available.as_ref().map(|_| UpdateNotice {
                 busy: self.updating,
             });
             let dotnet_notice = match &self.dotnet_status {
@@ -5114,8 +5300,11 @@ impl eframe::App for App {
             }
 
             if let Some(out) = explorer_out {
+                if let Some(path) = out.preview_file {
+                    self.open_preview(path, ctx);
+                }
                 if let Some(path) = out.open_file {
-                    self.open_file(path, ctx);
+                    self.open_file_pinned_left(path, ctx);
                 }
                 if let Some(path) = out.startup_project {
                     let name = path
@@ -5741,6 +5930,7 @@ impl App {
                 let mut save_tab: Option<usize> = None;
                 let mut save_as_tab: Option<usize> = None;
                 let mut close_others: Option<usize> = None;
+                let mut pin_tab: Option<usize> = None;
                 let mut close_all_clean = false;
                 let mut copy_path: Option<PathBuf> = None;
                 let tab_h = 31.0f32;
@@ -5757,24 +5947,42 @@ impl App {
                                     let font = FontId::proportional(12.0);
                                     for (i, doc) in self.docs.iter().enumerate() {
                                         let active = Some(i) == self.active;
+                                        let is_preview = self.is_preview_doc(i);
                                         let file_name = doc
                                             .path
                                             .file_name()
                                             .map(|n| n.to_string_lossy().to_string())
                                             .unwrap_or_else(|| doc.path.display().to_string());
-                                        let label = fit_text(ui, &file_name, &font, 190.0);
+                                        let text_font = if active && !is_preview {
+                                            theme::semibold(12.0)
+                                        } else {
+                                            font.clone()
+                                        };
+                                        let label = fit_text(ui, &file_name, &text_font, 190.0);
                                         let text_w = ui.fonts(|f| {
-                                            f.layout_no_wrap(label.clone(), font.clone(), theme::TEXT)
-                                                .size()
-                                                .x
+                                            f.layout_no_wrap(
+                                                label.clone(),
+                                                text_font.clone(),
+                                                theme::TEXT,
+                                            )
+                                            .size()
+                                            .x
                                         });
                                         let icon = solution::icon_for_file(&file_name);
                                         let pad_l = 10.0f32;
                                         let pad_r = 8.0f32;
                                         let close_w = 20.0f32;
+                                        let pin_w = 20.0f32;
                                         let dirty_w = if doc.dirty { 12.0 } else { 0.0 };
-                                        let tab_w =
-                                            pad_l + 15.0 + 6.0 + text_w + dirty_w + 4.0 + close_w + pad_r;
+                                        let tab_w = pad_l
+                                            + 15.0
+                                            + 6.0
+                                            + text_w
+                                            + dirty_w
+                                            + pin_w
+                                            + 2.0
+                                            + close_w
+                                            + pad_r;
                                         let (rect, response) = ui.allocate_exact_size(
                                             Vec2::new(tab_w, tab_h),
                                             Sense::click(),
@@ -5787,13 +5995,24 @@ impl App {
                                             ),
                                             Vec2::splat(18.0),
                                         );
+                                        let pin_rect = Rect::from_center_size(
+                                            Pos2::new(
+                                                close_rect.min.x - 2.0 - pin_w * 0.5,
+                                                rect.center().y,
+                                            ),
+                                            Vec2::splat(18.0),
+                                        );
                                         let close_hovered = hover_pos
                                             .map(|p| close_rect.contains(p))
+                                            .unwrap_or(false);
+                                        let pin_hovered = hover_pos
+                                            .map(|p| pin_rect.contains(p))
                                             .unwrap_or(false);
                                         // Pestañas con esquinas superiores redondeadas,
                                         // estilo VS Code: la activa se funde con el fondo
                                         // del editor y las inactivas quedan un poco más
-                                        // claras sobre la barra.
+                                        // claras sobre la barra. La pestaña fijada activa
+                                        // se resalta con borde morado; la vista previa no.
                                         let fill = if active {
                                             theme::TAB_ACTIVE_BG
                                         } else if response.hovered() {
@@ -5808,6 +6027,14 @@ impl App {
                                             se: 0,
                                         };
                                         ui.painter().rect_filled(rect, tab_radius, fill);
+                                        if active && !is_preview {
+                                            ui.painter().rect_stroke(
+                                                rect.shrink(0.5),
+                                                tab_radius,
+                                                Stroke::new(1.0_f32, theme::ACCENT),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
                                         let icon_rect = Rect::from_center_size(
                                             Pos2::new(rect.min.x + pad_l + 7.0, rect.center().y),
                                             Vec2::splat(15.0),
@@ -5825,7 +6052,7 @@ impl App {
                                             ),
                                             Align2::LEFT_CENTER,
                                             &label,
-                                            font.clone(),
+                                            text_font.clone(),
                                             if active {
                                                 theme::TEXT_BRIGHT
                                             } else {
@@ -5834,12 +6061,7 @@ impl App {
                                         );
                                         if doc.dirty {
                                             let dot = Pos2::new(
-                                                rect.max.x
-                                                    - pad_r
-                                                    - close_w
-                                                    - 4.0
-                                                    - dirty_w * 0.5
-                                                    + 2.0,
+                                                pin_rect.min.x - dirty_w * 0.5,
                                                 rect.center().y,
                                             );
                                             ui.painter().circle_filled(
@@ -5848,6 +6070,31 @@ impl App {
                                                 theme::ACCENT_YELLOW,
                                             );
                                         }
+                                        if pin_hovered && is_preview {
+                                            ui.painter().rect_filled(
+                                                pin_rect,
+                                                3.0,
+                                                theme::HOVER,
+                                            );
+                                        }
+                                        let pin_color = if (is_preview && pin_hovered)
+                                            || (active && !is_preview)
+                                        {
+                                            theme::ACCENT
+                                        } else if active {
+                                            theme::TEXT_BRIGHT
+                                        } else {
+                                            theme::TEXT_DIM
+                                        };
+                                        icons::paint(
+                                            ui.painter(),
+                                            Rect::from_center_size(
+                                                pin_rect.center(),
+                                                Vec2::splat(11.0),
+                                            ),
+                                            Icon::Pin,
+                                            pin_color,
+                                        );
                                         if close_hovered {
                                             ui.painter().rect_filled(close_rect, 3.0, theme::HOVER);
                                         }
@@ -5870,16 +6117,32 @@ impl App {
                                         } else if response.clicked() {
                                             if close_hovered {
                                                 close_tab = Some(i);
+                                            } else if pin_hovered && is_preview {
+                                                pin_tab = Some(i);
                                             } else {
                                                 switch_to = Some(i);
                                             }
                                         }
 
                                         let path = doc.path.clone();
-                                        let tip = path.display().to_string();
+                                        let tip = if is_preview {
+                                            format!(
+                                                "{}\nVista previa: pulsa el icono de fijar o haz doble clic en el Explorador para fijarla",
+                                                path.display()
+                                            )
+                                        } else {
+                                            path.display().to_string()
+                                        };
                                         let response = response.on_hover_text(tip);
                                         response.context_menu(|ui| {
                                             ui.set_min_width(220.0);
+                                            if is_preview {
+                                                if ui.button("Fijar pestaña").clicked() {
+                                                    pin_tab = Some(i);
+                                                    ui.close_menu();
+                                                }
+                                                ui.separator();
+                                            }
                                             if ui.button("Guardar").clicked() {
                                                 save_tab = Some(i);
                                                 ui.close_menu();
@@ -5916,6 +6179,11 @@ impl App {
                     });
 
                 let mut focus_editor = false;
+                if let Some(i) = pin_tab {
+                    let idx = self.pin_doc(i, true);
+                    self.switch_to(idx);
+                    focus_editor = true;
+                }
                 if let Some(i) = switch_to {
                     self.switch_to(i);
                     focus_editor = true;
@@ -6317,7 +6585,7 @@ impl App {
                         icons::paint(ui.painter(), logo_rect, Icon::VSLogo, theme::ACCENT);
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new("Visual Studio 2026")
+                            RichText::new("Visual Code Sharp")
                                 .font(theme::semibold(26.0))
                                 .color(theme::TEXT_BRIGHT),
                         );
@@ -6518,7 +6786,7 @@ impl App {
                                 .color(theme::TEXT_BRIGHT),
                         );
                         ui.label(
-                            RichText::new("Visual Studio 2026")
+                            RichText::new("Visual Code Sharp")
                                 .size(10.5)
                                 .color(theme::TEXT_FAINT),
                         );
@@ -7887,7 +8155,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Visual Studio 2026 · Control de código fuente Git")
+                        RichText::new("Visual Code Sharp · Control de código fuente Git")
                             .size(10.5)
                             .color(theme::TEXT_FAINT),
                     );
@@ -8277,8 +8545,8 @@ fn window_button(
     } else {
         theme::TEXT_BRIGHT
     };
-    // Iconos de minimizar/maximizar/cerrar un 40 % más pequeños (12 → 7,2 px).
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(7.2));
+    // Iconos de minimizar/maximizar/cerrar al doble de tamaño (7,2 → 14,4 px).
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(14.4));
     icons::paint(ui.painter(), icon_rect, icon, color);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)

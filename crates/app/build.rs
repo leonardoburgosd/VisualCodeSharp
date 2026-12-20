@@ -2,8 +2,11 @@
 //! Administrador de tareas, el Explorador y la barra de tareas lo muestren.
 
 fn main() {
+    embed_commit();
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/icon.rc");
+    // El icono se incrusta con rc.exe/windres, que se buscan en PATH.
+    println!("cargo:rerun-if-env-changed=PATH");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -27,6 +30,46 @@ fn main() {
             println!("cargo:rustc-link-arg={}", obj.display());
         } else {
             println!("cargo:warning=No se encontró windres; el ejecutable no tendrá el icono incrustado");
+        }
+    }
+}
+
+/// Valida un SHA hexadecimal de 40 o 64 caracteres.
+fn valid_sha(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let len = text.len();
+    if (len == 40 || len == 64) && text.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+/// Incrusta el commit de la copia de trabajo como `VCS_BUILD_COMMIT` para que
+/// la app conozca la versión instalada sin depender de `update.json`.
+fn embed_commit() {
+    println!("cargo:rerun-if-env-changed=VCS_BUILD_COMMIT");
+    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = manifest_dir.join("..").join("..");
+    println!("cargo:rerun-if-changed={}", root.join(".git").display());
+
+    if let Ok(value) = std::env::var("VCS_BUILD_COMMIT") {
+        if let Some(sha) = valid_sha(&value) {
+            println!("cargo:rustc-env=VCS_BUILD_COMMIT={sha}");
+            return;
+        }
+    }
+    if let Ok(output) = std::process::Command::new("git")
+        .arg("rev-parse")
+        .arg("HEAD")
+        .current_dir(&root)
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(sha) = valid_sha(&text) {
+                println!("cargo:rustc-env=VCS_BUILD_COMMIT={sha}");
+            }
         }
     }
 }

@@ -13,6 +13,7 @@ mod recents;
 mod runner;
 mod sln_icon;
 mod solution;
+mod tabs;
 mod theme;
 mod updater;
 
@@ -29,7 +30,7 @@ fn main() -> eframe::Result {
     // Optional CLI argument: a folder, solution, project or .cs file to open at startup.
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Visual Studio 2026 — VisualCodeSharp")
+        .with_title("Visual Code Sharp")
         .with_decorations(false)
         .with_inner_size(app::LAUNCH_WINDOW_SIZE)
         .with_min_inner_size([1024.0, 640.0])
@@ -42,7 +43,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "VisualCodeSharp",
+        "Visual Code Sharp",
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, initial_path)))),
     )

@@ -1,17 +1,17 @@
-# Genera el instalador MSI de VisualCodeSharp (spec 051).
-# Uso: powershell -NoProfile -ExecutionPolicy Bypass -File installers/windows/installer.ps1
-# Requiere: Rust (cargo), .NET SDK y WiX Toolset v5 (`dotnet tool install --global wix`).
+# Genera installers/windows/VisualCodeSharp-<versión>-x64.msi (spec 051).
+# Uso: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+# Requiere: Rust (cargo), .NET SDK y WiX Toolset v5
+# (`dotnet tool install --global wix --version "5.*"`).
 param(
-    [string]$Configuration = "Release",
     [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
 
-$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$Root = Split-Path -Parent $PSScriptRoot
 $Payload = Join-Path $Root "build\msi\payload"
 $SidecarOut = Join-Path $Payload "sidecar"
-$Dist = Join-Path $Root "dist"
+$OutDir = Join-Path $Root "installers\windows"
 $Wxs = Join-Path $Root "installers\windows\VisualCodeSharp.wxs"
 $Icon = Join-Path $Root "installers\windows\icon.ico"
 
@@ -34,15 +34,46 @@ function Find-Wix {
     if ($cmd) { return $cmd.Source }
     $local = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
     if (Test-Path $local) { return $local }
-    throw "No se encontró WiX Toolset v5. Instálalo con: dotnet tool install --global wix"
+    throw "No se encontró WiX Toolset v5. Instálalo con: dotnet tool install --global wix --version `"5.*`""
 }
 
 if (-not $Version) {
-    $cargoToml = Get-Content (Join-Path $Root "Cargo.toml") -Raw
+    $cargoToml = [System.IO.File]::ReadAllText(
+        (Join-Path $Root "Cargo.toml"),
+        (New-Object System.Text.UTF8Encoding($false)))
     if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
         $Version = $Matches[1]
     } else {
         $Version = "0.1.0"
+    }
+}
+
+# tree-sitter compila C con gcc de MSYS2; si existe, se añade al PATH.
+$msys = "C:\msys64\mingw64\bin"
+if ((Test-Path $msys) -and (($env:PATH -split ';') -notcontains $msys)) {
+    $env:PATH = $msys + ";" + $env:PATH
+}
+
+# El host MSVC necesita rc.exe del Windows SDK para incrustar el icono del
+# ejecutable. Se busca la versión x64 más reciente instalada.
+$sdkRoots = @()
+if (${env:ProgramFiles(x86)}) {
+    $sdkRoots += (Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin")
+}
+if ($env:ProgramFiles) {
+    $sdkRoots += (Join-Path $env:ProgramFiles "Windows Kits\10\bin")
+}
+foreach ($sdkRoot in $sdkRoots) {
+    if (-not (Test-Path $sdkRoot)) { continue }
+    $rc = Get-ChildItem $sdkRoot -Recurse -Filter rc.exe -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\x64\\rc\.exe$' } |
+        Sort-Object FullName -Descending |
+        Select-Object -First 1
+    if ($rc) {
+        if (($env:PATH -split ';') -notcontains $rc.DirectoryName) {
+            $env:PATH = $rc.DirectoryName + ";" + $env:PATH
+        }
+        break
     }
 }
 
@@ -60,7 +91,7 @@ if (-not $cargo) {
 }
 
 Write-Host "==> Versión: $Version"
-Write-Host "==> 1/4 Compilando visualcodesharp (Rust, $Configuration)…"
+Write-Host "==> 1/4 Compilando visualcodesharp (Rust, Release)…"
 & cargo build --release -p visualcodesharp
 if ($LASTEXITCODE -ne 0) { throw "Falló cargo build." }
 
@@ -82,14 +113,16 @@ foreach ($file in @("LICENSE", "README.md")) {
 if (-not (Test-Path $Icon)) { throw "Falta el icono $Icon." }
 
 Write-Host "==> 4/4 Generando el MSI con WiX…"
-New-Item -ItemType Directory -Path $Dist -Force | Out-Null
-$msi = Join-Path $Dist "VisualCodeSharp-$Version-x64.msi"
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+$msi = Join-Path $OutDir "VisualCodeSharp-$Version-x64.msi"
+$pdb = Join-Path $Root "build\msi\VisualCodeSharp.wixpdb"
 $payloadArg = (Resolve-Path $Payload).Path
 $iconArg = (Resolve-Path $Icon).Path
 & $wix build $Wxs -arch x64 `
-    "-dVersion=$Version" `
-    "-dPayloadDir=$payloadArg" `
-    "-dIconFile=$iconArg" `
+    -d "Version=$Version" `
+    -d "PayloadDir=$payloadArg" `
+    -d "IconFile=$iconArg" `
+    -pdb $pdb `
     -o $msi
 if ($LASTEXITCODE -ne 0) { throw "Falló wix build." }
 if (-not (Test-Path $msi)) { throw "No se generó el MSI." }

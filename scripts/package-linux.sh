@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Genera dist/visualcodesharp-<versión>-linux-x86_64.tar.gz con la app
-# compilada en Release, el sidecar Roslyn, el icono, el lanzador .desktop y
-# scripts/install.sh.
+# Genera installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz con la
+# app compilada en Release, el sidecar Roslyn, el icono, el lanzador .desktop y
+# installers/linux/install.sh.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "${root}/Cargo.toml" | head -n 1)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "${root}/Cargo.toml" | head -n 1 | tr -d '\r')"
 [ -n "$version" ] || version="0.1.0"
 
 app_src="${root}/target/release/visualcodesharp"
@@ -16,9 +16,10 @@ if [ ! -f "$app_src" ] || [ ! -f "${sidecar_src}/RoslynBridge.dll" ]; then
 fi
 
 name="visualcodesharp-${version}-linux-x86_64"
-stage="${root}/dist/${name}"
+out_dir="${root}/installers/linux"
+stage="${root}/build/linux/${name}"
 rm -rf "$stage"
-mkdir -p "${stage}/bin" "${stage}/lib/visualcodesharp/sidecar" "${stage}/share/applications" "${stage}/share/icons/hicolor/256x256/apps"
+mkdir -p "${stage}/bin" "${stage}/lib/visualcodesharp/sidecar" "${stage}/share/applications" "${stage}/share/icons/hicolor/256x256/apps" "$out_dir"
 
 cp "$app_src" "${stage}/bin/visualcodesharp"
 cp "${sidecar_src}"/*.dll "${stage}/lib/visualcodesharp/sidecar/"
@@ -31,7 +32,7 @@ cat > "${stage}/visualcodesharp.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Visual Studio Sharp
+Name=Visual Code Sharp
 Comment=IDE ligero para C# y .NET
 Exec=visualcodesharp %F
 Icon=visualcodesharp
@@ -60,7 +61,6 @@ Para desarrollo, descomprime el paquete y ejecuta:
 colocando el sidecar en lib/visualcodesharp/sidecar junto al binario.
 EOF
 
-cd "${root}/dist"
-tar -czf "${name}.tar.gz" "${name}"
+tar -czf "${out_dir}/${name}.tar.gz" -C "${root}/build/linux" "${name}"
 rm -rf "$stage"
-echo "Paquete creado: dist/${name}.tar.gz"
+echo "Paquete creado: installers/linux/${name}.tar.gz"

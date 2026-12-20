@@ -54,6 +54,11 @@
 | 052 | [`052-pestanas-panel-explorador-chat`](052-pestanas-panel-explorador-chat/spec.md) | Pestañas en el panel Explorador: Explorador y Chat con IA | Verificada | 2026-12-19 |
 | 053 | [`053-icono-administrador-tareas`](053-icono-administrador-tareas/spec.md) | Logo de la app en el Administrador de tareas | Verificada | 2026-12-19 |
 | 054 | [`054-paleta-sintaxis-visual-studio-2026`](054-paleta-sintaxis-visual-studio-2026/spec.md) | Paleta de sintaxis estilo Visual Studio 2026 | Verificada | 2026-12-19 |
+| 055 | [`055-iconos-ventana-dobles`](055-iconos-ventana-dobles/spec.md) | Iconos de Minimizar, Maximizar y Cerrar al doble de tamaño | Verificada | 2026-12-19 |
+| 056 | [`056-marca-visual-code-sharp`](056-marca-visual-code-sharp/spec.md) | Marca visible «Visual Code Sharp» en toda la interfaz | Verificada | 2026-12-19 |
+| 057 | [`057-pestana-vista-previa-archivos`](057-pestana-vista-previa-archivos/spec.md) | Apertura de archivos con pestaña de vista previa y pestaña fijada | Verificada | 2026-12-19 |
+| 058 | [`058-aviso-actualizacion-solo-real`](058-aviso-actualizacion-solo-real/spec.md) | Aviso de actualización solo cuando existe una versión nueva y barra inferior «Nueva actualización» | Verificada | 2026-12-20 |
+| 059 | [`059-colores-diferenciados-editor`](059-colores-diferenciados-editor/spec.md) | Colores diferenciados de sintaxis en el editor como Visual Studio 2026 | Verificada | 2026-12-20 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001
