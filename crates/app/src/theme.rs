@@ -36,6 +36,16 @@ pub const LAUNCH_BUTTON: Color32 = Color32::from_rgb(0x4B, 0x3F, 0x82);
 
 pub const LAUNCH_BUTTON_HOVER: Color32 = Color32::from_rgb(0x5C, 0x4A, 0x9E);
 
+// Diálogos modales (crear proyecto, clonar): grises neutros de la ventana de inicio.
+pub const MODAL_BG: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
+pub const MODAL_FIELD_BG: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
+pub const MODAL_HOVER_BG: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2C);
+pub const MODAL_SELECTED_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+pub const MODAL_BORDER: Color32 = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+pub const MODAL_BUTTON_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
+pub const MODAL_TEXT: Color32 = Color32::from_rgb(0xF2, 0xEE, 0xFF);
+pub const MODAL_TEXT_DIM: Color32 = Color32::from_rgb(0xA8, 0xA8, 0xA8);
+
 // ---------------------------------------------------------------- IDE chrome
 
 
@@ -48,6 +58,12 @@ pub const CHROME_BG: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 pub const TOOLBAR_BG: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
 
 pub const MENU_BG: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
+
+/// Fondo redondeado de la opción de menú al pasar el ratón (estilo VS Code).
+pub const MENU_ITEM_HOVER: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x2E);
+
+/// Texto de las opciones de menú en reposo.
+pub const MENU_TEXT: Color32 = Color32::from_rgb(0xA8, 0xA8, 0xA8);
 
 pub const BORDER: Color32 = Color32::from_rgb(0x3B, 0x3B, 0x3B);
 
@@ -114,12 +130,15 @@ pub const TAB_INACTIVE_BG: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1B);
 pub const FOLDER_YELLOW: Color32 = Color32::from_rgb(0xE8, 0xB3, 0x39);
 
 pub const CSHARP_PURPLE: Color32 = Color32::from_rgb(0xA0, 0x7B, 0xE8);
+pub const CSHARP_GREEN: Color32 = Color32::from_rgb(0x00, 0xBD, 0x16);
 
 pub const RAZOR_BLUE: Color32 = Color32::from_rgb(0x61, 0xA4, 0xFF);
 
 pub const XAML_BLUE: Color32 = Color32::from_rgb(0x5A, 0xA9, 0xFF);
 
 pub const JSON_GOLD: Color32 = Color32::from_rgb(0xE0, 0xB3, 0x4E);
+/// Amarillo del icono `json` de Material Icon Theme (https://yesicon.app/es/material-icon-theme/json).
+pub const JSON_YELLOW: Color32 = Color32::from_rgb(0xF9, 0xA8, 0x25);
 
 pub const XML_GOLD: Color32 = Color32::from_rgb(0xE0, 0xB3, 0x4E);
 
@@ -147,9 +166,12 @@ pub const FONT_UI_SEMIBOLD: &str = "segoe-ui-semibold";
 
 pub const FONT_MONO: &str = "consolas";
 
-pub const FONT_ICONS: &str = "segoe-fluent-icons";
+/// Familia de iconos Remix Icon (disponible en https://yesicon.app/ri),
+/// incrustada en el binario.
+pub const FONT_ICONS: &str = "remixicon";
 
-pub const FONT_FA_SOLID: &str = "fa-solid";
+/// Alias histórico de la familia de iconos.
+pub const FONT_FA_SOLID: &str = FONT_ICONS;
 
 
 pub fn semibold(size: f32) -> FontId {
@@ -168,6 +190,59 @@ fn load_font(path: &str) -> Option<Vec<u8>> {
 fn windows_font(name: &str) -> Option<Vec<u8>> {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     load_font(&format!(r"{windir}\Fonts\{name}"))
+}
+
+/// Busca una fuente del sistema en Linux/Unix recorriendo las carpetas
+/// habituales de fuentes y comparando el nombre del archivo sin distinguir
+/// mayúsculas. Devuelve el primer archivo que coincide con `candidates`.
+#[cfg(not(windows))]
+fn system_font(candidates: &[&str]) -> Option<Vec<u8>> {
+    fn walk(dir: &std::path::Path, depth: usize, names: &[String]) -> Option<Vec<u8>> {
+        if depth == 0 {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return None;
+        };
+        let mut paths: Vec<std::path::PathBuf> =
+            entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                if let Some(data) = walk(&path, depth - 1, names) {
+                    return Some(data);
+                }
+            } else if path.is_file() {
+                let file_name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if names.iter().any(|candidate| *candidate == file_name) {
+                    if let Ok(data) = std::fs::read(&path) {
+                        return Some(data);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    let mut dirs: Vec<std::path::PathBuf> = vec![
+        std::path::PathBuf::from("/usr/share/fonts"),
+        std::path::PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let home = std::path::PathBuf::from(home);
+        dirs.push(home.join(".local/share/fonts"));
+        dirs.push(home.join(".fonts"));
+    }
+    let names: Vec<String> = candidates.iter().map(|name| name.to_lowercase()).collect();
+    for dir in dirs {
+        if let Some(data) = walk(&dir, 5, &names) {
+            return Some(data);
+        }
+    }
+    None
 }
 
 fn register(
@@ -212,7 +287,45 @@ fn register_custom_font(
 pub fn configure(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    if let Some(data) = windows_font("segoeui.ttf") {
+    #[cfg(windows)]
+    let (ui_font, semibold_font, mono_font) = (
+        windows_font("segoeui.ttf"),
+        windows_font("seguisb.ttf"),
+        windows_font("consola.ttf"),
+    );
+    #[cfg(not(windows))]
+    let (ui_font, semibold_font, mono_font): (
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+    ) = (
+        system_font(&[
+            "dejavusans.ttf",
+            "notosans-regular.ttf",
+            "notosans.ttf",
+            "liberationsans-regular.ttf",
+            "ubuntur.ttf",
+            "ubuntu-r.ttf",
+            "cantarell-regular.ttf",
+        ]),
+        system_font(&[
+            "dejavusans-bold.ttf",
+            "notosans-bold.ttf",
+            "liberationsans-bold.ttf",
+            "ubuntu-b.ttf",
+            "ubuntu-bold.ttf",
+            "cantarell-bold.ttf",
+        ]),
+        system_font(&[
+            "dejavusansmono.ttf",
+            "liberationmono-regular.ttf",
+            "notosansmono-regular.ttf",
+            "notomono-regular.ttf",
+            "ubuntumono-regular.ttf",
+            "ubuntu-mono.ttf",
+        ]),
+    );
+    if let Some(data) = ui_font {
         register(
             &mut fonts,
             FONT_UI,
@@ -223,20 +336,18 @@ pub fn configure(ctx: &egui::Context) {
     register_custom_font(
         &mut fonts,
         FONT_UI_SEMIBOLD,
-        windows_font("seguisb.ttf"),
+        semibold_font,
         FONT_UI_SEMIBOLD,
     );
-    if let Some(data) = windows_font("consola.ttf") {
+    if let Some(data) = mono_font {
         register(&mut fonts, FONT_MONO, data, &[FontFamily::Monospace]);
     }
-    let icon_font =
-        windows_font("SegoeIcons.ttf").or_else(|| windows_font("segmdl2.ttf"));
-    register_custom_font(&mut fonts, FONT_ICONS, icon_font, FONT_ICONS);
+    // Iconos de Remix Icon (https://yesicon.app/ri), fuente incrustada.
     register(
         &mut fonts,
-        FONT_FA_SOLID,
-        include_bytes!("../assets/fonts/fa-solid-900.ttf").to_vec(),
-        &[FontFamily::Name(FONT_FA_SOLID.into())],
+        FONT_ICONS,
+        include_bytes!("../assets/fonts/remixicon.ttf").to_vec(),
+        &[FontFamily::Name(FONT_ICONS.into())],
     );
 
     ctx.set_fonts(fonts);

@@ -308,7 +308,15 @@ fn parse_solution_file(path: &Path) -> Option<SolutionInfo> {
     })
 }
 
-fn parse_sln(text: &str, root: &Path) -> Vec<PathBuf> {
+/// Extrae las rutas relativas de los `.csproj` de un archivo `.sln`.
+///
+/// Cada entrada tiene el formato
+/// `Project("{GUID}") = "Nombre", "ruta\al\proyecto.csproj", "{GUID}"`:
+/// tras separar por comillas, el nombre es el segundo campo y la ruta el
+/// tercero. Antes se tomaba el nombre (campo 2) y por eso no se encontraba
+/// ningún proyecto y solo aparecía uno por la búsqueda recursiva de respaldo.
+fn sln_csproj_entries(text: &str) -> Vec<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut result = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -316,10 +324,21 @@ fn parse_sln(text: &str, root: &Path) -> Vec<PathBuf> {
             continue;
         }
         let quoted: Vec<&str> = trimmed.split('"').skip(1).step_by(2).collect();
-        if quoted.len() < 2 {
+        let Some(relative) = quoted.get(2) else {
+            continue;
+        };
+        let relative = relative.trim();
+        if relative.is_empty() {
             continue;
         }
-        let relative = quoted[1].replace('\\', "/");
+        result.push(relative.replace('\\', "/"));
+    }
+    result
+}
+
+fn parse_sln(text: &str, root: &Path) -> Vec<PathBuf> {
+    let mut result = Vec::new();
+    for relative in sln_csproj_entries(text) {
         let path = root.join(relative);
         if path.is_file() {
             result.push(normalize(&path));
@@ -907,4 +926,31 @@ pub fn extension(path: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sln_entries_extract_all_csproj_paths() {
+        let text = "\u{feff}\r\nMicrosoft Visual Studio Solution File, Format Version 12.00\r\n\
+Project(\"{2150E333-8FDC-42A3-9474-1A3956D46DE8}\") = \"src\", \"src\", \"{827E0CD3-B72D-47B6-A68D-7590B98EB39B}\"\r\n\
+EndProject\r\n\
+Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"AntaraSoft.Domain\", \"src\\AntaraSoft.Domain\\AntaraSoft.Domain.csproj\", \"{E82A144A-A44D-434B-AA8F-0C27B86A4090}\"\r\n\
+EndProject\r\n\
+Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"AntaraSoft.Api\", \"src\\AntaraSoft.Api\\AntaraSoft.Api.csproj\", \"{4AD1B714-5974-4BF4-A400-F58CFA58FD2E}\"\r\n\
+EndProject\r\n\
+Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"AntaraSoft.UnitTests\", \"tests\\AntaraSoft.UnitTests\\AntaraSoft.UnitTests.csproj\", \"{48DFCF1D-701C-42D4-851D-FF28A6C1F6D6}\"\r\n\
+EndProject\r\n";
+        let entries = sln_csproj_entries(text);
+        assert_eq!(
+            entries,
+            vec![
+                "src/AntaraSoft.Domain/AntaraSoft.Domain.csproj",
+                "src/AntaraSoft.Api/AntaraSoft.Api.csproj",
+                "tests/AntaraSoft.UnitTests/AntaraSoft.UnitTests.csproj",
+            ]
+        );
+    }
 }

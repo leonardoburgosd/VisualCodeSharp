@@ -28,7 +28,7 @@ Las plantillas están en `docs/sdd/templates/`; el flujo completo en
   `dotnet`/`RoslynBridge.dll`.
 - `crates/app`: UI egui (`app.rs`, `launch.rs`, `explorer.rs`, `editor.rs`,
   `highlight.rs`, `solution.rs`, `runner.rs`, `recents.rs`, `icons.rs`,
-  `theme.rs`, `main.rs`).
+  `theme.rs`, `platform.rs`, `main.rs`).
 - `src-dotnet/RoslynBridge`: sidecar Roslyn (`BridgeService.cs`, `Program.cs`).
 - `samples/`: proyectos de ejemplo (no versionar artefactos de compilación).
 
@@ -54,6 +54,15 @@ $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
 cargo check --workspace --all-targets
 cargo test --workspace
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Configuration Debug
+```
+
+En Linux (x86_64):
+
+```bash
+./scripts/build.sh --release
+./installers/linux/install.sh
+./installers/linux/package-linux.sh
+cargo check --workspace --all-targets && cargo test --workspace
 ```
 
 Notas de entorno:

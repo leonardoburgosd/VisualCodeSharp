@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Instalador MSI de VisualCodeSharp (spec 051).
+  WiX Toolset v5. Se construye con installers/windows/installer.ps1:
+    wix build installers/windows/VisualCodeSharp.wxs -arch x64 ^
+      -d Version=0.1.0 -d PayloadDir=... -d IconFile=... -o VisualCodeSharp.msi
+  Instalación por usuario en %LOCALAPPDATA%\Programs\VisualCodeSharp, con
+  accesos directos en el menú Inicio y en el escritorio.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="VisualCodeSharp"
+    Manufacturer="VisualCodeSharp"
+    Version="$(var.Version)"
+    UpgradeCode="8E3B1C7A-5D2F-4F0B-9E61-2F7A4C9B6D10"
+    Scope="perUser"
+    Language="1033"
+    InstallerVersion="500"
+    Compressed="yes">
+    <SummaryInformation
+      Description="Instalador de VisualCodeSharp"
+      Manufacturer="VisualCodeSharp" />
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="Ya hay instalada una versión más reciente de VisualCodeSharp." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="VisualCodeSharp">
+          <Files Include="$(var.PayloadDir)\**" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppStartMenuFolder" Name="VisualCodeSharp">
+        <Component Id="StartMenuShortcut" Guid="1B5F4E2A-2C6D-4B8E-9A31-6E4D8C2F7A01">
+          <Shortcut
+            Id="StartMenuShortcut"
+            Name="VisualCodeSharp"
+            Description="Editor de C# y .NET"
+            Target="[INSTALLFOLDER]visualcodesharp.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon" />
+          <RegistryValue
+            Root="HKCU"
+            Key="Software\VisualCodeSharp"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="5C7A9E31-8D2B-4F6A-B0E4-9A1C3D5E7F02">
+        <Shortcut
+          Id="DesktopShortcut"
+          Name="VisualCodeSharp"
+          Description="Editor de C# y .NET"
+          Target="[INSTALLFOLDER]visualcodesharp.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\VisualCodeSharp"
+          Name="DesktopShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/" />
+  </Package>
+</Wix>

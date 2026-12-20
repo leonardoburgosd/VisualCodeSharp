@@ -18,6 +18,15 @@ use crate::theme;
 const ROW_HEIGHT: f32 = 22.0;
 const INDENT: f32 = 14.0;
 const CHEVRON_AREA: f32 = 16.0;
+const TAB_BAR_HEIGHT: f32 = 26.0;
+
+/// Pestañas inferiores del panel derecho.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PanelTab {
+    #[default]
+    Explorer,
+    Chat,
+}
 
 pub struct ExplorerState {
     pub expanded: HashSet<String>,
@@ -25,6 +34,7 @@ pub struct ExplorerState {
     pub search: String,
     pub pending_focus: bool,
     pub scroll_to_selected: bool,
+    pub active_tab: PanelTab,
 }
 
 impl Default for ExplorerState {
@@ -35,6 +45,7 @@ impl Default for ExplorerState {
             search: String::new(),
             pending_focus: false,
             scroll_to_selected: false,
+            active_tab: PanelTab::Explorer,
         }
     }
 }
@@ -121,14 +132,137 @@ struct VisibleRow<'a> {
     expanded: bool,
 }
 
-pub fn show(
+/// Recorta `text` para que quepa en `max_width` y añade «…» al final si se
+/// acorta. Evita que los textos se monten sobre los controles vecinos.
+fn ellipsize(ui: &egui::Ui, text: &str, font: &FontId, max_width: f32) -> String {
+    let width = |value: &str| {
+        ui.fonts(|f| f.layout_no_wrap(value.to_string(), font.clone(), theme::TEXT).size().x)
+    };
+    ellipsize_with(text, max_width, &width)
+}
+
+/// Recorta `text` a `max_width` usando la función de medida dada. Si no cabe,
+/// termina en «…» sin cortar a mitad de palabra.
+pub fn ellipsize_with(text: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> String {
+    if width(text) <= max_width {
+        return text.to_string();
+    }
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut low = 0usize;
+    let mut high = chars.len();
+    while low < high {
+        let mid = (low + high + 1) / 2;
+        let candidate: String = chars[..mid].iter().collect::<String>() + "…";
+        if width(&candidate) <= max_width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    // Si no cabe ni siquiera la primera letra, al menos se muestra «…».
+    if low == 0 {
+        return "…".to_string();
+    }
+    // Si el corte cae a mitad de una palabra, retrocede hasta el último espacio
+    // para no mostrar palabras incompletas.
+    let mut prefix: String = chars[..low].iter().collect();
+    if low < chars.len() && !chars[low].is_whitespace() {
+        if let Some(space) = prefix.rfind(char::is_whitespace) {
+            if space > 0 {
+                prefix.truncate(space);
+            }
+        }
+    }
+    let mut result = prefix.trim_end().to_string();
+    result.push('…');
+    result
+}
+
+/// Barra inferior de pestañas del panel: «Explorador de soluciones» y «Chat».
+/// Cada etiqueta se recorta con «…» si no cabe y muestra el texto completo en
+/// un tooltip. Devuelve la pestaña pulsada, si cambia.
+pub fn show_tabs(ui: &mut egui::Ui, state: &mut ExplorerState) -> Option<PanelTab> {
+    let full_w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(full_w, TAB_BAR_HEIGHT), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 0.0, theme::TAB_INACTIVE_BG);
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        Stroke::new(1.0_f32, theme::BORDER_SOFT),
+    );
+    let tabs: [(PanelTab, &str); 2] = [
+        (PanelTab::Explorer, "Explorador de soluciones"),
+        (PanelTab::Chat, "Chat"),
+    ];
+    let tab_w = (full_w / tabs.len() as f32).max(1.0);
+    let font = FontId::proportional(11.0);
+    let mut clicked = None;
+    for (index, (tab, label)) in tabs.iter().enumerate() {
+        let min_x = rect.min.x + tab_w * index as f32;
+        let max_x = if index + 1 == tabs.len() {
+            rect.max.x
+        } else {
+            rect.min.x + tab_w * (index + 1) as f32
+        };
+        let tab_rect = Rect::from_min_max(
+            Pos2::new(min_x, rect.min.y),
+            Pos2::new(max_x, rect.max.y),
+        );
+        let resp = ui.interact(
+            tab_rect,
+            egui::Id::new(("vcs_panel_tab", index)),
+            Sense::click(),
+        );
+        let active = state.active_tab == *tab;
+        if active {
+            ui.painter().rect_filled(
+                Rect::from_min_max(tab_rect.min, Pos2::new(tab_rect.max.x - 1.0, tab_rect.max.y)),
+                0.0,
+                theme::TAB_ACTIVE_BG,
+            );
+            ui.painter().line_segment(
+                [tab_rect.left_top(), tab_rect.right_top()],
+                Stroke::new(1.0_f32, theme::ACCENT),
+            );
+        } else if resp.hovered() {
+            ui.painter().rect_filled(tab_rect, 0.0, theme::HOVER);
+        }
+        let text_color = if active {
+            theme::TEXT_BRIGHT
+        } else if resp.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        };
+        let text = ellipsize(ui, label, &font, (tab_rect.width() - 12.0).max(0.0));
+        ui.painter().text(
+            tab_rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            font.clone(),
+            text_color,
+        );
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = resp.on_hover_text(*label);
+        if resp.clicked() && !active {
+            state.active_tab = *tab;
+            clicked = Some(*tab);
+        }
+    }
+    clicked
+}
+
+pub fn show_explorer(
     ui: &mut egui::Ui,
     state: &mut ExplorerState,
     tree: &[ExplorerNode],
     vulnerable: &[VulnerablePackage],
-    audit_done: bool,
-    has_packages: bool,
-    has_solution: bool,
+    _audit_done: bool,
+    _has_packages: bool,
+    _has_solution: bool,
     solution_name: Option<&str>,
     active_path: Option<&Path>,
     git_branch: Option<&str>,
@@ -145,15 +279,28 @@ pub fn show(
 
     // ---------------------------------------------------------------- header
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Explorador de soluciones")
-                .font(theme::semibold(12.0))
-                .color(theme::TEXT_BRIGHT),
+        // Título con puntos suspensivos si no cabe: nunca se monta sobre los
+        // botones de la derecha (actualizar, contraer, más acciones).
+        let controls_w = 78.0;
+        let title_font = theme::semibold(12.0);
+        let title = ellipsize(
+            ui,
+            "Explorador de soluciones",
+            &title_font,
+            (width - controls_w).max(24.0),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(title)
+                    .font(title_font)
+                    .color(theme::TEXT_BRIGHT),
+            )
+            .selectable(false),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let more = ui.menu_button(
                 RichText::new("\u{e712}")
-                    .font(theme::icons(12.0))
+                    .font(theme::icons(9.5))
                     .color(theme::TEXT_DIM),
                 |ui| {
                     if ui.button("Actualizar").clicked() {
@@ -175,10 +322,10 @@ pub fn show(
                 },
             );
             more.response.on_hover_text("Más acciones");
-            if icons::small_button(ui, Icon::Refresh, "Actualizar", true).clicked() {
+            if icons::compact_button(ui, Icon::Refresh, "Actualizar", true).clicked() {
                 output.refresh = true;
             }
-            if icons::small_button(ui, Icon::ChevronUp, "Contraer todo", true).clicked() {
+            if icons::compact_button(ui, Icon::ChevronUp, "Contraer todo", true).clicked() {
                 state.expanded.clear();
             }
         });
@@ -197,7 +344,7 @@ pub fn show(
         ui.painter(),
         Rect::from_center_size(
             Pos2::new(search_rect.min.x + 12.0, search_rect.center().y),
-            Vec2::splat(13.0),
+            Vec2::splat(11.5),
         ),
         Icon::Search,
         theme::TEXT_FAINT,
@@ -205,6 +352,14 @@ pub fn show(
     let text_rect = Rect::from_min_max(
         Pos2::new(search_rect.min.x + 24.0, search_rect.min.y + 3.0),
         Pos2::new(search_rect.max.x - 22.0, search_rect.max.y - 3.0),
+    );
+    // El texto de ayuda también se recorta con «…» si no cabe en el ancho
+    // disponible, para que nunca se corte a mitad de palabra.
+    let hint = ellipsize(
+        ui,
+        "Buscar en el Explorador de soluciones",
+        &FontId::proportional(11.5),
+        text_rect.width(),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -215,7 +370,7 @@ pub fn show(
         egui::TextEdit::singleline(&mut state.search)
             .id(search_id)
             .hint_text(
-                RichText::new("Buscar en el Explorador de soluciones")
+                RichText::new(hint)
                     .size(10.8)
                     .color(theme::TEXT_FAINT),
             )
@@ -235,7 +390,7 @@ pub fn show(
         }
         icons::paint(
             ui.painter(),
-            clear_rect.shrink(3.0),
+            clear_rect.shrink(4.0),
             Icon::Close,
             if resp.hovered() {
                 theme::TEXT
@@ -267,7 +422,7 @@ pub fn show(
             ui.painter(),
             Rect::from_center_size(
                 Pos2::new(rect.min.x + 16.0, rect.center().y),
-                Vec2::splat(14.0),
+                Vec2::splat(12.0),
             ),
             Icon::Warning,
             theme::WARNING,
@@ -291,45 +446,9 @@ pub fn show(
         }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.add_space(4.0);
-    } else if audit_done && has_packages {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(
-                Pos2::new(rect.min.x + 12.0, rect.center().y),
-                Vec2::splat(12.0),
-            ),
-            Icon::Shield,
-            theme::SUCCESS,
-        );
-        ui.painter().text(
-            Pos2::new(rect.min.x + 24.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            "Sin vulnerabilidades conocidas",
-            FontId::proportional(10.5),
-            theme::TEXT_DIM,
-        );
-        ui.add_space(2.0);
-    } else if has_packages && has_solution && !audit_done {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(
-                Pos2::new(rect.min.x + 12.0, rect.center().y),
-                Vec2::splat(12.0),
-            ),
-            Icon::Info,
-            theme::INFO,
-        );
-        ui.painter().text(
-            Pos2::new(rect.min.x + 24.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            "Analizando paquetes NuGet…",
-            FontId::proportional(10.5),
-            theme::TEXT_DIM,
-        );
-        ui.add_space(2.0);
     }
+    // Sin vulnerabilidades no se muestra ningún texto ni estado: solo aparece
+    // el aviso cuando hay paquetes con vulnerabilidades conocidas.
 
     ui.separator();
 
@@ -416,9 +535,36 @@ pub fn show(
     }
 
     // ---------------------------------------------------------------- tree
+    // Ancho del contenido: el mayor entre el panel y la fila más larga
+    // (sangría + icono + etiqueta + badge). Así el ScrollArea horizontal deja
+    // ver completos los nombres de proyectos/archivos largos sin recortarlos.
+    let font_semibold =
+        FontId::new(12.0, FontFamily::Name(theme::FONT_UI_SEMIBOLD.into()));
+    let font_regular = FontId::proportional(12.0);
+    let mut content_w = width;
+    for row in rows.iter() {
+        let node = row.node;
+        let text_x = 6.0 + row.depth as f32 * INDENT + CHEVRON_AREA + 22.0;
+        let font = if node.kind == NodeKind::Project || node.kind == NodeKind::Solution {
+            font_semibold.clone()
+        } else {
+            font_regular.clone()
+        };
+        let label_w = ui.fonts(|f| {
+            f.layout_no_wrap(node.label.clone(), font, theme::TEXT)
+                .size()
+                .x
+        });
+        let reserved = if node.warning.is_some() || node.badge.is_some() {
+            72.0
+        } else {
+            10.0
+        };
+        content_w = content_w.max(text_x + label_w + reserved + 8.0);
+    }
     let mut toggles: Vec<String> = Vec::new();
     let mut context_actions: Vec<ContextAction> = Vec::new();
-    egui::ScrollArea::vertical()
+    egui::ScrollArea::both()
         .id_salt("vcs_explorer_tree")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -453,7 +599,7 @@ pub fn show(
                     .map(|(a, b)| eq_path(a, b))
                     .unwrap_or(false);
                 let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(content_w, ROW_HEIGHT), Sense::click());
                 let hovered = response.hovered();
                 if selected {
                     ui.painter().rect_filled(rect, 0.0, theme::SELECTED);
@@ -483,7 +629,7 @@ pub fn show(
                 // Chevron.
                 let chevron_rect = Rect::from_center_size(
                     Pos2::new(x + CHEVRON_AREA / 2.0, rect.center().y),
-                    Vec2::splat(14.0),
+                    Vec2::splat(12.0),
                 );
                 if row.has_children {
                     let glyph = if row.expanded {
@@ -493,7 +639,7 @@ pub fn show(
                     };
                     icons::paint(
                         ui.painter(),
-                        chevron_rect.shrink(2.0),
+                        chevron_rect.shrink(3.0),
                         glyph,
                         if selected || hovered {
                             theme::TEXT
@@ -515,14 +661,18 @@ pub fn show(
                 // Icon.
                 let icon_rect = Rect::from_center_size(
                     Pos2::new(x + CHEVRON_AREA + 10.0, rect.center().y),
-                    Vec2::splat(16.0),
+                    Vec2::splat(13.5),
                 );
                 let icon = file_icon_for_row(node, row.expanded);
                 icons::paint(ui.painter(), icon_rect, icon, icon.tint());
 
                 // Label.
                 let text_x = x + CHEVRON_AREA + 22.0;
-                let right_reserved = 72.0;
+                let right_reserved = if node.warning.is_some() || node.badge.is_some() {
+                    72.0
+                } else {
+                    8.0
+                };
                 let clip = Rect::from_min_max(
                     Pos2::new(text_x, rect.min.y),
                     Pos2::new(rect.max.x - right_reserved, rect.max.y),
@@ -554,7 +704,7 @@ pub fn show(
                         ui.painter(),
                         Rect::from_center_size(
                             Pos2::new(right_x - 6.0, rect.center().y),
-                            Vec2::splat(13.0),
+                            Vec2::splat(11.5),
                         ),
                         Icon::Warning,
                         theme::WARNING,
@@ -585,7 +735,11 @@ pub fn show(
                 } else if let Some(path) = &node.path {
                     if node.kind == NodeKind::File {
                         response = response.on_hover_text(path.to_string_lossy());
+                    } else {
+                        response = response.on_hover_text(node.label.clone());
                     }
+                } else {
+                    response = response.on_hover_text(node.label.clone());
                 }
                 if response.clicked() {
                     state.selected = Some(node.id.clone());
@@ -885,4 +1039,23 @@ fn key(path: &Path) -> String {
 
 fn eq_path(a: &Path, b: &Path) -> bool {
     key(a) == key(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ellipsize_adds_ellipsis_when_text_does_not_fit() {
+        // Cada carácter mide 10 px.
+        let width = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(ellipsize_with("Chat", 100.0, &width), "Chat");
+        let cut = ellipsize_with("Explorador de soluciones", 120.0, &width);
+        assert!(cut.ends_with('…'));
+        assert!(width(&cut) <= 120.0);
+        // No debe cortar a mitad de palabra si hay un espacio antes del límite.
+        assert_eq!(cut, "Explorador…");
+        assert_eq!(ellipsize_with("Explorador de soluciones", 0.0, &width), String::new());
+        assert_eq!(ellipsize_with("Explorador", 5.0, &width), "…");
+    }
 }

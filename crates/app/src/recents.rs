@@ -158,21 +158,7 @@ fn now_unix() -> i64 {
 }
 
 fn recents_file() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata)
-            .join("VisualCodeSharp")
-            .join("recent.json");
-    }
-    if let Ok(config) = std::env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(config)
-            .join("VisualCodeSharp")
-            .join("recent.json");
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home)
-        .join(".config")
-        .join("VisualCodeSharp")
-        .join("recent.json")
+    crate::platform::config_dir().join("recent.json")
 }
 
 fn normalize_key(path: &Path) -> String {

@@ -8,23 +8,25 @@ use streaming_iterator::StreamingIterator;
 use tree_sitter::{Parser, Query, QueryCursor};
 use vcs_core::Document;
 
-// Dark palette derived from the logo (dark purple #443479 as the base,
-// with #6D4BD6 / #8B5CE8, #61A4FF and #4EC9B0 as accents).
-pub const COL_TEXT: Color32 = Color32::from_rgb(0xE2, 0xDE, 0xF0);
-pub const COL_KEYWORD: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xE8);
-pub const COL_CONTROL: Color32 = Color32::from_rgb(0xA7, 0x8B, 0xFA);
+// Paleta de sintaxis basada en el tema oscuro de Visual Studio 2026 para C#:
+// palabras clave azules (#569CD6), palabras clave de control en lavanda
+// (#D8A0DF), tipos verde azulado (#4EC9B0), cadenas (#D69D85), comentarios
+// (#57A64A), números (#B5CEA8), funciones (#DCDCAA) y variables (#9CDCFE).
+pub const COL_TEXT: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
+pub const COL_KEYWORD: Color32 = Color32::from_rgb(0x56, 0x9C, 0xD6);
+pub const COL_CONTROL: Color32 = Color32::from_rgb(0xD8, 0xA0, 0xDF);
 pub const COL_TYPE: Color32 = Color32::from_rgb(0x4E, 0xC9, 0xB0);
-pub const COL_STRING: Color32 = Color32::from_rgb(0xCE, 0x91, 0x78);
-pub const COL_COMMENT: Color32 = Color32::from_rgb(0x6A, 0x99, 0x55);
+pub const COL_STRING: Color32 = Color32::from_rgb(0xD6, 0x9D, 0x85);
+pub const COL_COMMENT: Color32 = Color32::from_rgb(0x57, 0xA6, 0x4A);
 pub const COL_NUMBER: Color32 = Color32::from_rgb(0xB5, 0xCE, 0xA8);
 pub const COL_FUNCTION: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xAA);
-pub const COL_PROPERTY: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xAA);
-pub const COL_VARIABLE: Color32 = Color32::from_rgb(0x61, 0xA4, 0xFF);
-pub const COL_CONSTANT: Color32 = Color32::from_rgb(0x7F, 0xB8, 0xFF);
-pub const COL_NAMESPACE: Color32 = Color32::from_rgb(0xB8, 0xD7, 0xE8);
+pub const COL_PROPERTY: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
+pub const COL_VARIABLE: Color32 = Color32::from_rgb(0x9C, 0xDC, 0xFE);
+pub const COL_CONSTANT: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
+pub const COL_NAMESPACE: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
 pub const COL_ESCAPE: Color32 = Color32::from_rgb(0xD7, 0xBA, 0x7D);
-pub const COL_OPERATOR: Color32 = Color32::from_rgb(0xB3, 0xAC, 0xC9);
-pub const COL_PUNCTUATION: Color32 = Color32::from_rgb(0x9A, 0x92, 0xB8);
+pub const COL_OPERATOR: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD4);
+pub const COL_PUNCTUATION: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD4);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HighlightRun {
@@ -77,12 +79,13 @@ impl Highlighter {
             while let Some(m) = matches.next() {
                 for capture in m.captures.iter().copied() {
                     let name = names[capture.index as usize];
-                    let Some(color) = color_for_capture(name) else {
-                        continue;
-                    };
                     let node = capture.node;
                     let start_byte = node.start_byte().min(source.len());
                     let end_byte = node.end_byte().min(source.len());
+                    let text = source.get(start_byte..end_byte).unwrap_or("");
+                    let Some(color) = color_for_capture(name, text) else {
+                        continue;
+                    };
                     let start_char = doc.rope().try_byte_to_char(start_byte).unwrap_or(0);
                     let end_char = doc.rope().try_byte_to_char(end_byte).unwrap_or(0);
                     if end_char <= start_char {
@@ -196,11 +199,52 @@ fn merge_adjacent(runs: Vec<HighlightRun>) -> Vec<HighlightRun> {
     out
 }
 
-fn color_for_capture(name: &str) -> Option<Color32> {
+/// Palabras clave de flujo de control que Visual Studio muestra en lavanda.
+fn is_control_keyword(text: &str) -> bool {
+    matches!(
+        text,
+        "if" | "else"
+            | "for"
+            | "foreach"
+            | "while"
+            | "do"
+            | "switch"
+            | "case"
+            | "default"
+            | "break"
+            | "continue"
+            | "return"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "goto"
+            | "yield"
+            | "await"
+            | "when"
+            | "lock"
+    )
+}
+
+/// Color de un capture de tree-sitter según la paleta de Visual Studio 2026.
+/// `text` es el texto del nodo (se usa para distinguir palabras clave de control
+/// y tipos predefinidos como `string` o `int`).
+fn color_for_capture(name: &str, text: &str) -> Option<Color32> {
+    if name == "string.escape" {
+        return Some(COL_ESCAPE);
+    }
+    if name == "constant.builtin" {
+        // true, false, null: azul de palabra clave en Visual Studio.
+        return Some(COL_KEYWORD);
+    }
+    if name == "type.builtin" {
+        // string, int, bool, double…: azul de palabra clave en Visual Studio.
+        return Some(COL_KEYWORD);
+    }
     let base = name.split('.').next().unwrap_or(name);
     Some(match base {
         "keyword" => {
-            if name.contains("control") || name.contains("return") {
+            if name.contains("control") || is_control_keyword(text) {
                 COL_CONTROL
             } else if name.contains("operator") {
                 COL_OPERATOR
@@ -211,7 +255,8 @@ fn color_for_capture(name: &str) -> Option<Color32> {
         "string" => COL_STRING,
         "comment" => COL_COMMENT,
         "number" | "integer" | "float" => COL_NUMBER,
-        "type" | "class" | "struct" | "interface" | "enum" | "record" | "delegate" => COL_TYPE,
+        "type" | "class" | "struct" | "interface" | "enum" | "record" | "delegate"
+        | "attribute" => COL_TYPE,
         "function" | "method" | "constructor" => COL_FUNCTION,
         "property" | "field" => COL_PROPERTY,
         "variable" | "parameter" => COL_VARIABLE,
@@ -222,4 +267,33 @@ fn color_for_capture(name: &str) -> Option<Color32> {
         "punctuation" | "delimiter" => COL_PUNCTUATION,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_studio_keyword_palette() {
+        // Palabras clave normales en azul.
+        assert_eq!(color_for_capture("keyword", "public"), Some(COL_KEYWORD));
+        assert_eq!(color_for_capture("keyword", "using"), Some(COL_KEYWORD));
+        assert_eq!(color_for_capture("keyword", "async"), Some(COL_KEYWORD));
+        assert_eq!(color_for_capture("keyword", "var"), Some(COL_KEYWORD));
+        // Flujo de control en lavanda.
+        assert_eq!(color_for_capture("keyword", "if"), Some(COL_CONTROL));
+        assert_eq!(color_for_capture("keyword", "return"), Some(COL_CONTROL));
+        assert_eq!(color_for_capture("keyword", "await"), Some(COL_CONTROL));
+        // Tipos predefinidos en azul de palabra clave; tipos de usuario en verde azulado.
+        assert_eq!(color_for_capture("type.builtin", "string"), Some(COL_KEYWORD));
+        assert_eq!(color_for_capture("type", "Task"), Some(COL_TYPE));
+        // Literales especiales y escape.
+        assert_eq!(color_for_capture("constant.builtin", "null"), Some(COL_KEYWORD));
+        assert_eq!(color_for_capture("string.escape", "\\n"), Some(COL_ESCAPE));
+        // Cadenas, comentarios, números y funciones según Visual Studio.
+        assert_eq!(color_for_capture("string", "\"hola\""), Some(COL_STRING));
+        assert_eq!(color_for_capture("comment", "// x"), Some(COL_COMMENT));
+        assert_eq!(color_for_capture("number", "42"), Some(COL_NUMBER));
+        assert_eq!(color_for_capture("function", "Main"), Some(COL_FUNCTION));
+    }
 }

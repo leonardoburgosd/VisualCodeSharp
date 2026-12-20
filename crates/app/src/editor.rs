@@ -65,7 +65,17 @@ pub fn show(
 ) -> EditorOutput {
     let font_id = FontId::monospace(FONT_SIZE);
     let row_h = ui.fonts(|f| f.row_height(&font_id)) + 3.0;
-    let char_w = ui.fonts(|f| f.glyph_width(&font_id, 'M')).max(6.0);
+    // Ancho real de avance de la fuente monoespaciada (medido con 10 «M»),
+    // para que las columnas, la selección y el caret coincidan exactamente
+    // con el texto dibujado.
+    let char_w = ui
+        .fonts(|f| {
+            f.layout_no_wrap("MMMMMMMMMM".to_string(), font_id.clone(), theme::TEXT)
+                .size()
+                .x
+                / 10.0
+        })
+        .max(6.0);
 
     let total_lines = doc.line_count().max(1);
     let gutter_digits = total_lines.to_string().len();
@@ -88,7 +98,10 @@ pub fn show(
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
 
             let id = egui::Id::new("vcs_code_editor");
-            let response = ui.interact(rect, id, Sense::click_and_drag());
+            let response = ui
+                .interact(rect, id, Sense::click_and_drag())
+                // Puntero con forma de I latina sobre el área de escritura.
+                .on_hover_cursor(egui::CursorIcon::Text);
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,
@@ -612,20 +625,43 @@ pub fn show(
                 }
             }
 
-            // Caret.
-            let cursor_pos = Pos2::new(
-                text_x + cursor_col as f32 * char_w,
-                text_y + cursor_line as f32 * row_h,
-            );
+            // Caret: alto igual al del texto (row_height de la fuente, sin el
+            // relleno extra de la fila), centrado verticalmente, y parpadeo
+            // constante de ~530 ms mientras el editor tiene el foco.
+            let caret_h = (row_h - 3.0).max(8.0);
+            let caret_top = text_y + cursor_line as f32 * row_h + (row_h - caret_h) * 0.5;
+            // Posición exacta del caret: ancho real del prefijo de la línea
+            // hasta la columna del cursor, sin hueco respecto al texto.
+            let caret_prefix: String = doc
+                .line_text(cursor_line)
+                .chars()
+                .take(cursor_col)
+                .collect();
+            let caret_x = text_x
+                + ui.fonts(|f| {
+                    f.layout_no_wrap(caret_prefix, font_id.clone(), CARET)
+                        .size()
+                        .x
+                });
+            let cursor_pos = Pos2::new(caret_x, caret_top);
+            let blink_seconds = 0.53_f64;
+            let time = ui.input(|i| i.time);
+            let typing = ui.input(|i| !i.events.is_empty());
+            let phase = (time % (blink_seconds * 2.0)) < blink_seconds;
+            let caret_visible = typing || phase;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(60));
             if response.has_focus() {
-                painter.rect_filled(
-                    Rect::from_min_size(cursor_pos, Vec2::new(2.0, row_h)),
-                    0.0,
-                    CARET,
-                );
+                if caret_visible {
+                    painter.rect_filled(
+                        Rect::from_min_size(cursor_pos, Vec2::new(2.0, caret_h)),
+                        0.0,
+                        CARET,
+                    );
+                }
             } else {
                 painter.rect_stroke(
-                    Rect::from_min_size(cursor_pos, Vec2::new(1.5, row_h)),
+                    Rect::from_min_size(cursor_pos, Vec2::new(1.5, caret_h)),
                     0.0,
                     Stroke::new(1.0_f32, Color32::from_rgb(0x6A, 0x6A, 0x6A)),
                     egui::StrokeKind::Inside,
@@ -634,7 +670,7 @@ pub fn show(
 
             // Keep the caret visible while typing with the keyboard.
             if keyboard_moved && response.has_focus() {
-                let caret_content_x = gutter_w + TEXT_PAD_LEFT + cursor_col as f32 * char_w;
+                let caret_content_x = caret_x - rect.min.x;
                 let caret_content_y = PAD_Y + cursor_line as f32 * row_h;
                 let outside = caret_content_y < viewport.min.y + 2.0
                     || caret_content_y + row_h > viewport.max.y - 2.0

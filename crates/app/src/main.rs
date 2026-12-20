@@ -1,13 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod chat;
 mod editor;
 mod explorer;
 mod highlight;
 mod icons;
+mod json_icon;
 mod launch;
+mod platform;
 mod recents;
 mod runner;
+mod sln_icon;
 mod solution;
 mod theme;
 mod updater;

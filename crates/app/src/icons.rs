@@ -1,4 +1,4 @@
-//! Vector and Segoe Fluent Icons based icon set.
+//! Vector icons and Remix Icon glyphs (https://yesicon.app/ri).
 //!
 //! Using the Windows icon font keeps the executable small while matching the
 //! Visual Studio chrome. A handful of Visual Studio specific glyphs (solution,
@@ -133,101 +133,101 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// Glifos de Remix Icon (https://yesicon.app/ri), estilo de línea.
     pub fn glyph(self) -> Option<&'static str> {
         Some(match self {
-            Icon::Search | Icon::FolderSearch => "\u{e721}",
-            Icon::Folder => "\u{e8b7}",
-            Icon::FolderOpen => "\u{e838}",
-            Icon::NewFolder => "\u{e8f4}",
-            Icon::Package => "\u{e7b8}",
-            Icon::Dependencies => "\u{e8f1}",
-            Icon::Framework => "\u{e943}",
-            Icon::Reference | Icon::Connected | Icon::Link => "\u{e71b}",
-            Icon::Analyzer => "\u{ec7a}",
-            Icon::Properties => "\u{e713}",
-            Icon::Code => "\u{e943}",
-            Icon::FileExplorer => "\u{ec50}",
-            Icon::Save => "\u{e74e}",
-            Icon::SaveAll => "\u{ea35}",
-            Icon::Undo => "\u{e7a7}",
-            Icon::Redo => "\u{e7a6}",
-            Icon::Play => "\u{e768}",
-            Icon::PlayOutline => "\u{f5b0}",
-            Icon::Stop => "\u{e71a}",
-            Icon::Build => "\u{e90f}",
-            Icon::Rebuild => "\u{e72c}",
-            Icon::Clean => "\u{e74d}",
-            Icon::Debug => "\u{ebe8}",
-            Icon::Bug => "\u{ebe8}",
-            Icon::Beaker => "\u{f196}",
-            Icon::Test => "\u{f196}",
-            Icon::Settings => "\u{e713}",
-            Icon::Add => "\u{e710}",
-            Icon::Remove => "\u{e738}",
-            Icon::Close | Icon::Cancel => "\u{e711}",
-            Icon::ChevronDown => "\u{e70d}",
-            Icon::ChevronUp => "\u{e70e}",
-            Icon::ChevronLeft => "\u{e76b}",
-            Icon::ChevronRight => "\u{e76c}",
-            Icon::Back => "\u{e72b}",
-            Icon::Forward => "\u{e72a}",
-            Icon::More => "\u{e712}",
-            Icon::Pin => "\u{e718}",
-            Icon::Refresh => "\u{e72c}",
-            Icon::Sync => "\u{e895}",
-            Icon::Chat => "\u{e90a}",
-            Icon::Bell => "\u{ea8f}",
-            Icon::Terminal => "\u{e756}",
-            Icon::Home => "\u{e80f}",
-            Icon::User => "\u{e77b}",
-            Icon::Cloud => "\u{e753}",
-            Icon::Globe => "\u{e774}",
-            Icon::Device => "\u{e772}",
-            Icon::Phone => "\u{e717}",
-            Icon::Tablet => "\u{e70a}",
-            Icon::Monitor => "\u{e7f4}",
-            Icon::Android => "\u{e8ea}",
-            Icon::Warning => "\u{e7ba}",
-            Icon::Error => "\u{e783}",
-            Icon::Info => "\u{e946}",
-            Icon::Success => "\u{e73e}",
-            Icon::Help => "\u{e897}",
-            Icon::Lightbulb | Icon::Copilot => "\u{ea80}",
-            Icon::History => "\u{e81c}",
-            Icon::Clock => "\u{e917}",
-            Icon::Calendar => "\u{e787}",
-            Icon::Filter => "\u{e71c}",
-            Icon::Sort => "\u{e8cb}",
-            Icon::Copy => "\u{e8c8}",
-            Icon::Cut => "\u{e8c6}",
-            Icon::Paste => "\u{e77f}",
-            Icon::SelectAll => "\u{e8b3}",
-            Icon::Delete => "\u{e74d}",
-            Icon::Edit => "\u{e70f}",
-            Icon::Download => "\u{e896}",
-            Icon::Upload => "\u{e898}",
-            Icon::Share => "\u{e72d}",
-            Icon::Mail => "\u{e715}",
-            Icon::People => "\u{e716}",
-            Icon::Lock => "\u{e72e}",
-            Icon::Unlock => "\u{e785}",
-            Icon::Shield => "\u{ea18}",
-            Icon::Extensions => "\u{ea86}",
-            Icon::OpenFile => "\u{e8e5}",
-            Icon::Document => "\u{e8a5}",
-            Icon::Page => "\u{e7c3}",
-            Icon::ZoomIn => "\u{e8a3}",
-            Icon::ZoomOut => "\u{e71f}",
-            Icon::FullScreen => "\u{e740}",
-            Icon::Dot => "\u{ea37}",
-            Icon::ArrowUp => "\u{e74a}",
-            Icon::ArrowDown => "\u{e74b}",
-            Icon::ArrowLeft => "\u{e76b}",
-            Icon::ArrowRight => "\u{e76c}",
-            Icon::Minimize => "\u{e921}",
-            Icon::Maximize => "\u{e922}",
-            Icon::Restore => "\u{e923}",
-            Icon::WindowClose => "\u{e8bb}",
+            Icon::Search | Icon::FolderSearch => "\u{f0d1}",
+            Icon::Folder => "\u{ed6a}",
+            Icon::FolderOpen => "\u{ed70}",
+            Icon::NewFolder => "\u{ed5a}",
+            Icon::Package => "\u{f2f5}",
+            Icon::Dependencies => "\u{f181}",
+            Icon::Framework => "\u{ebf0}",
+            Icon::Reference | Icon::Connected | Icon::Link => "\u{eeb2}",
+            Icon::Analyzer => "\u{f035}",
+            Icon::Properties => "\u{f0e6}",
+            Icon::Code => "\u{ebad}",
+            Icon::FileExplorer => "\u{ed70}",
+            Icon::Save => "\u{f0b3}",
+            Icon::SaveAll => "\u{f0b1}",
+            Icon::Undo => "\u{ea58}",
+            Icon::Redo => "\u{ea5a}",
+            Icon::Play => "\u{f00a}",
+            Icon::PlayOutline => "\u{f00b}",
+            Icon::Stop => "\u{f1a0}",
+            Icon::Build => "\u{edef}",
+            Icon::Rebuild => "\u{f064}",
+            Icon::Clean => "\u{ec9f}",
+            Icon::Debug | Icon::Bug => "\u{eb07}",
+            Icon::Beaker | Icon::Test => "\u{ed3f}",
+            Icon::Settings => "\u{f0e6}",
+            Icon::Add => "\u{ea13}",
+            Icon::Remove => "\u{f1af}",
+            Icon::Close | Icon::Cancel => "\u{eb99}",
+            Icon::ChevronDown => "\u{ea4e}",
+            Icon::ChevronUp => "\u{ea78}",
+            Icon::ChevronLeft => "\u{ea64}",
+            Icon::ChevronRight => "\u{ea6e}",
+            Icon::Back => "\u{ea60}",
+            Icon::Forward => "\u{ea6c}",
+            Icon::More => "\u{ef79}",
+            Icon::Pin => "\u{f039}",
+            Icon::Refresh => "\u{f064}",
+            Icon::Sync => "\u{f33f}",
+            Icon::Chat => "\u{eb51}",
+            Icon::Bell => "\u{ef94}",
+            Icon::Terminal => "\u{f1f6}",
+            Icon::Home => "\u{ee2b}",
+            Icon::User => "\u{f264}",
+            Icon::Cloud => "\u{eb9d}",
+            Icon::Globe => "\u{edcf}",
+            Icon::Device => "\u{f1e0}",
+            Icon::Phone => "\u{f15a}",
+            Icon::Tablet => "\u{f1e0}",
+            Icon::Monitor => "\u{ebca}",
+            Icon::Android => "\u{ea35}",
+            Icon::Warning => "\u{eca1}",
+            Icon::Error => "\u{eb97}",
+            Icon::Info => "\u{ee59}",
+            Icon::Success => "\u{eb81}",
+            Icon::Help => "\u{f045}",
+            Icon::Lightbulb => "\u{eea9}",
+            Icon::Copilot => "\u{f3d9}",
+            Icon::History => "\u{ee17}",
+            Icon::Clock => "\u{f20f}",
+            Icon::Calendar => "\u{eb27}",
+            Icon::Filter => "\u{ed25}",
+            Icon::Sort => "\u{f15f}",
+            Icon::Copy => "\u{ecd5}",
+            Icon::Cut => "\u{f0c3}",
+            Icon::Paste => "\u{eb91}",
+            Icon::SelectAll => "\u{eb89}",
+            Icon::Delete => "\u{ec2a}",
+            Icon::Edit => "\u{ec86}",
+            Icon::Download => "\u{ec5a}",
+            Icon::Upload => "\u{f250}",
+            Icon::Share => "\u{f0fe}",
+            Icon::Mail => "\u{eef6}",
+            Icon::People => "\u{ede3}",
+            Icon::Lock => "\u{eece}",
+            Icon::Unlock => "\u{eed2}",
+            Icon::Shield => "\u{f100}",
+            Icon::Extensions => "\u{f452}",
+            Icon::OpenFile => "\u{ed70}",
+            Icon::Document => "\u{eceb}",
+            Icon::Page => "\u{ed0f}",
+            Icon::ZoomIn => "\u{f2db}",
+            Icon::ZoomOut => "\u{f2dd}",
+            Icon::FullScreen => "\u{ed9c}",
+            Icon::Dot => "\u{ef79}",
+            Icon::ArrowUp => "\u{ea76}",
+            Icon::ArrowDown => "\u{ea4c}",
+            Icon::ArrowLeft => "\u{ea60}",
+            Icon::ArrowRight => "\u{ea6c}",
+            Icon::Minimize => "\u{f1af}",
+            Icon::Maximize => "\u{eb7f}",
+            Icon::Restore => "\u{ecd5}",
+            Icon::WindowClose => "\u{eb99}",
             _ => return None,
         })
     }
@@ -238,10 +238,12 @@ impl Icon {
                 theme::FOLDER_YELLOW
             }
             Icon::Solution => theme::ACCENT,
-            Icon::Project | Icon::CsFile | Icon::CsprojFile => theme::CSHARP_PURPLE,
+            Icon::CsFile => theme::CSHARP_GREEN,
+            Icon::Project | Icon::CsprojFile => theme::CSHARP_PURPLE,
             Icon::RazorFile => theme::RAZOR_BLUE,
             Icon::XamlFile => theme::XAML_BLUE,
-            Icon::JsonFile | Icon::XmlFile => theme::JSON_GOLD,
+            Icon::JsonFile => theme::JSON_YELLOW,
+            Icon::XmlFile => theme::JSON_GOLD,
             Icon::ImageFile => theme::IMAGE_GREEN,
             Icon::Git => theme::GIT_ORANGE,
             Icon::Warning => theme::WARNING,
@@ -262,7 +264,7 @@ impl Icon {
 }
 
 
-/// Single-color Font Awesome Free (solid) icons used in the launch actions.
+/// Iconos monocromos de Remix Icon (https://yesicon.app/ri) usados en las acciones de inicio y en la interfaz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaIcon {
     Plus,
@@ -270,24 +272,238 @@ pub enum FaIcon {
     FolderOpen,
     LayerGroup,
     CodeBranch,
-    /// `code` (</>) de Font Awesome Free Solid: icono minimalista para archivos C#.
+    /// `code-s-slash-line` de Remix Icon: icono minimalista de código.
     Code,
-    /// `file-code` de Font Awesome Free Solid: documento con código.
+    /// `file-code-line` de Remix Icon: documento con código para archivos C#.
     FileCode,
+    Search,
+    Folder,
+    Save,
+    Undo,
+    Redo,
+    Play,
+    Stop,
+    Hammer,
+    Broom,
+    Bug,
+    Flask,
+    Gear,
+    Minus,
+    Xmark,
+    ChevronDown,
+    ChevronUp,
+    ChevronLeft,
+    ChevronRight,
+    Ellipsis,
+    Pin,
+    Rotate,
+    Bell,
+    Terminal,
+    House,
+    User,
+    Cloud,
+    Globe,
+    Mobile,
+    Desktop,
+    TriangleExclamation,
+    CircleX,
+    CircleInfo,
+    CircleCheck,
+    CircleQuestion,
+    Lightbulb,
+    Clock,
+    Calendar,
+    Filter,
+    Sort,
+    Link,
+    Copy,
+    Scissors,
+    Paste,
+    Trash,
+    Pen,
+    Download,
+    Upload,
+    ShareNodes,
+    Envelope,
+    Users,
+    Lock,
+    Unlock,
+    Shield,
+    PuzzlePiece,
+    File,
+    FileLines,
+    Cube,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
+    Expand,
 }
 
 impl FaIcon {
+    /// Glifos de Remix Icon (https://yesicon.app/ri).
     pub fn glyph(self) -> &'static str {
         match self {
-            FaIcon::Plus => "\u{f067}",
-            FaIcon::DiagramProject => "\u{f542}",
-            FaIcon::FolderOpen => "\u{f07c}",
-            FaIcon::LayerGroup => "\u{f5fd}",
-            FaIcon::CodeBranch => "\u{f126}",
-            FaIcon::Code => "\u{f121}",
-            FaIcon::FileCode => "\u{f1c9}",
+            FaIcon::Plus => "\u{ea13}",
+            FaIcon::DiagramProject => "\u{ef90}",
+            FaIcon::FolderOpen => "\u{ed70}",
+            FaIcon::LayerGroup => "\u{f181}",
+            FaIcon::CodeBranch => "\u{edbd}",
+            FaIcon::Code => "\u{ebad}",
+            FaIcon::FileCode => "\u{ecd1}",
+            FaIcon::Search => "\u{f0d1}",
+            FaIcon::Folder => "\u{ed6a}",
+            FaIcon::Save => "\u{f0b3}",
+            FaIcon::Undo => "\u{ea58}",
+            FaIcon::Redo => "\u{ea5a}",
+            FaIcon::Play => "\u{f00a}",
+            FaIcon::Stop => "\u{f1a0}",
+            FaIcon::Hammer => "\u{edef}",
+            FaIcon::Broom => "\u{ec9f}",
+            FaIcon::Bug => "\u{eb07}",
+            FaIcon::Flask => "\u{ed3f}",
+            FaIcon::Gear => "\u{f0e6}",
+            FaIcon::Minus => "\u{f1af}",
+            FaIcon::Xmark => "\u{eb99}",
+            FaIcon::ChevronDown => "\u{ea4e}",
+            FaIcon::ChevronUp => "\u{ea78}",
+            FaIcon::ChevronLeft => "\u{ea64}",
+            FaIcon::ChevronRight => "\u{ea6e}",
+            FaIcon::Ellipsis => "\u{ef79}",
+            FaIcon::Pin => "\u{f039}",
+            FaIcon::Rotate => "\u{f33f}",
+            FaIcon::Bell => "\u{ef94}",
+            FaIcon::Terminal => "\u{f1f6}",
+            FaIcon::House => "\u{ee2b}",
+            FaIcon::User => "\u{f264}",
+            FaIcon::Cloud => "\u{eb9d}",
+            FaIcon::Globe => "\u{edcf}",
+            FaIcon::Mobile => "\u{f15a}",
+            FaIcon::Desktop => "\u{ebca}",
+            FaIcon::TriangleExclamation => "\u{eca1}",
+            FaIcon::CircleX => "\u{eb97}",
+            FaIcon::CircleInfo => "\u{ee59}",
+            FaIcon::CircleCheck => "\u{eb81}",
+            FaIcon::CircleQuestion => "\u{f045}",
+            FaIcon::Lightbulb => "\u{eea9}",
+            FaIcon::Clock => "\u{f20f}",
+            FaIcon::Calendar => "\u{eb27}",
+            FaIcon::Filter => "\u{ed25}",
+            FaIcon::Sort => "\u{f15f}",
+            FaIcon::Link => "\u{eeb2}",
+            FaIcon::Copy => "\u{ecd5}",
+            FaIcon::Scissors => "\u{f0c3}",
+            FaIcon::Paste => "\u{eb91}",
+            FaIcon::Trash => "\u{ec2a}",
+            FaIcon::Pen => "\u{ec86}",
+            FaIcon::Download => "\u{ec5a}",
+            FaIcon::Upload => "\u{f250}",
+            FaIcon::ShareNodes => "\u{f0fe}",
+            FaIcon::Envelope => "\u{eef6}",
+            FaIcon::Users => "\u{ede3}",
+            FaIcon::Lock => "\u{eece}",
+            FaIcon::Unlock => "\u{eed2}",
+            FaIcon::Shield => "\u{f100}",
+            FaIcon::PuzzlePiece => "\u{f452}",
+            FaIcon::File => "\u{eceb}",
+            FaIcon::FileLines => "\u{ed0f}",
+            FaIcon::Cube => "\u{f2f5}",
+            FaIcon::ArrowUp => "\u{ea76}",
+            FaIcon::ArrowDown => "\u{ea4c}",
+            FaIcon::ArrowLeft => "\u{ea60}",
+            FaIcon::ArrowRight => "\u{ea6c}",
+            FaIcon::WindowMinimize => "\u{f1af}",
+            FaIcon::WindowMaximize => "\u{eb7f}",
+            FaIcon::WindowRestore => "\u{ecd5}",
+            FaIcon::Expand => "\u{ed9c}",
         }
     }
+}
+
+/// Equivalente de Remix Icon para los iconos de la interfaz; se pinta el glifo
+/// monocromo de la fuente incrustada.
+#[cfg(not(windows))]
+fn fa_fallback(icon: Icon) -> Option<FaIcon> {
+    Some(match icon {
+        Icon::Search | Icon::FolderSearch => FaIcon::Search,
+        Icon::Folder | Icon::FileExplorer => FaIcon::Folder,
+        Icon::FolderOpen | Icon::OpenFile => FaIcon::FolderOpen,
+        Icon::NewFolder => FaIcon::Plus,
+        Icon::Solution => FaIcon::DiagramProject,
+        Icon::Project | Icon::CsprojFile => FaIcon::DiagramProject,
+        Icon::CsFile => FaIcon::FileCode,
+        Icon::Code => FaIcon::Code,
+        Icon::Save | Icon::SaveAll => FaIcon::Save,
+        Icon::Undo => FaIcon::Undo,
+        Icon::Redo => FaIcon::Redo,
+        Icon::Play | Icon::PlayOutline => FaIcon::Play,
+        Icon::Stop => FaIcon::Stop,
+        Icon::Build | Icon::Rebuild => FaIcon::Hammer,
+        Icon::Clean => FaIcon::Broom,
+        Icon::Debug | Icon::Bug => FaIcon::Bug,
+        Icon::Beaker | Icon::Test => FaIcon::Flask,
+        Icon::Settings | Icon::Properties => FaIcon::Gear,
+        Icon::Add => FaIcon::Plus,
+        Icon::Remove => FaIcon::Minus,
+        Icon::Close | Icon::Cancel | Icon::WindowClose => FaIcon::Xmark,
+        Icon::ChevronDown => FaIcon::ChevronDown,
+        Icon::ChevronUp => FaIcon::ChevronUp,
+        Icon::ChevronLeft | Icon::Back | Icon::ArrowLeft => FaIcon::ChevronLeft,
+        Icon::ChevronRight | Icon::Forward | Icon::ArrowRight => FaIcon::ChevronRight,
+        Icon::More => FaIcon::Ellipsis,
+        Icon::Pin => FaIcon::Pin,
+        Icon::Refresh | Icon::Sync => FaIcon::Rotate,
+        Icon::Bell => FaIcon::Bell,
+        Icon::Terminal => FaIcon::Terminal,
+        Icon::Home => FaIcon::House,
+        Icon::User => FaIcon::User,
+        Icon::Cloud => FaIcon::Cloud,
+        Icon::Globe => FaIcon::Globe,
+        Icon::Device | Icon::Monitor | Icon::Windows => FaIcon::Desktop,
+        Icon::Phone | Icon::Tablet | Icon::Android | Icon::Apple => FaIcon::Mobile,
+        Icon::Linux => FaIcon::Terminal,
+        Icon::Warning => FaIcon::TriangleExclamation,
+        Icon::Error => FaIcon::CircleX,
+        Icon::Info => FaIcon::CircleInfo,
+        Icon::Success => FaIcon::CircleCheck,
+        Icon::Help => FaIcon::CircleQuestion,
+        Icon::Lightbulb | Icon::Copilot => FaIcon::Lightbulb,
+        Icon::History | Icon::Clock => FaIcon::Clock,
+        Icon::Calendar => FaIcon::Calendar,
+        Icon::Filter => FaIcon::Filter,
+        Icon::Sort => FaIcon::Sort,
+        Icon::Reference | Icon::Connected | Icon::Link => FaIcon::Link,
+        Icon::Copy => FaIcon::Copy,
+        Icon::Cut => FaIcon::Scissors,
+        Icon::Paste => FaIcon::Paste,
+        Icon::Delete => FaIcon::Trash,
+        Icon::Edit => FaIcon::Pen,
+        Icon::Download => FaIcon::Download,
+        Icon::Upload => FaIcon::Upload,
+        Icon::Share => FaIcon::ShareNodes,
+        Icon::Mail => FaIcon::Envelope,
+        Icon::People => FaIcon::Users,
+        Icon::Lock => FaIcon::Lock,
+        Icon::Unlock => FaIcon::Unlock,
+        Icon::Shield => FaIcon::Shield,
+        Icon::Extensions => FaIcon::PuzzlePiece,
+        Icon::Document | Icon::Page => FaIcon::File,
+        Icon::Package | Icon::Dependencies | Icon::Framework | Icon::Analyzer => {
+            FaIcon::Cube
+        }
+        Icon::ArrowUp => FaIcon::ArrowUp,
+        Icon::ArrowDown => FaIcon::ArrowDown,
+        Icon::ZoomIn => FaIcon::Search,
+        Icon::ZoomOut => FaIcon::Search,
+        Icon::FullScreen => FaIcon::Expand,
+        Icon::Minimize => FaIcon::WindowMinimize,
+        Icon::Maximize => FaIcon::WindowMaximize,
+        Icon::Restore => FaIcon::WindowRestore,
+        _ => return None,
+    })
 }
 
 pub fn paint_fa(painter: &egui::Painter, rect: Rect, icon: FaIcon, color: Color32) {
@@ -296,23 +512,60 @@ pub fn paint_fa(painter: &egui::Painter, rect: Rect, icon: FaIcon, color: Color3
         rect.center(),
         Align2::CENTER_CENTER,
         icon.glyph(),
-        FontId::new(size, egui::FontFamily::Name(theme::FONT_FA_SOLID.into())),
+        FontId::new(size, egui::FontFamily::Name(theme::FONT_ICONS.into())),
         color,
     );
 }
 
 pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    // En Linux/Unix no hay Segoe Fluent Icons: se usa Font Awesome Free Solid
+    // para los iconos que en Windows se dibujan con esa fuente.
+    #[cfg(not(windows))]
+    {
+        let vector_icon = matches!(
+            icon,
+            Icon::VSLogo
+                | Icon::Solution
+                | Icon::RazorFile
+                | Icon::XamlFile
+                | Icon::JsonFile
+                | Icon::XmlFile
+                | Icon::TextFile
+                | Icon::LogFile
+                | Icon::ImageFile
+                | Icon::ConfigFile
+                | Icon::CsFile
+                | Icon::Git
+                | Icon::Windows
+                | Icon::Apple
+                | Icon::Linux
+                | Icon::Dot
+        );
+        if !vector_icon {
+            if let Some(fa) = fa_fallback(icon) {
+                paint_fa(painter, rect, fa, color);
+                return;
+            }
+            // Último recurso: pequeño rombo para no pintar un glifo vacío.
+            let r = rect.shrink(rect.width() * 0.28);
+            painter.rect_filled(r, 1.0, color);
+            return;
+        }
+    }
     match icon {
         Icon::VSLogo => theme::draw_vs_logo(painter, rect),
         Icon::Solution => draw_solution(painter, rect, color),
-        // Iconos minimalistas de Font Awesome Free Solid para C# y proyectos.
-        Icon::CsFile => paint_fa(painter, rect, FaIcon::FileCode, theme::CSHARP_PURPLE),
+        // Archivos C#: logotipo `brand-c-sharp` de Tabler Icons (https://yesicon.app/es/tabler/brand-c-sharp)
+        // en verde #00bd16; proyectos con Remix Icon.
+        Icon::CsFile => draw_brand_csharp(painter, rect, theme::CSHARP_GREEN),
         Icon::Project | Icon::CsprojFile => {
             paint_fa(painter, rect, FaIcon::DiagramProject, color)
         }
         Icon::RazorFile => draw_file(painter, rect, theme::RAZOR_BLUE, "@"),
         Icon::XamlFile => draw_file(painter, rect, theme::XAML_BLUE, "X"),
-        Icon::JsonFile => draw_file(painter, rect, theme::JSON_GOLD, "{}"),
+        // Archivos JSON: icono `json` de Material Icon Theme (https://yesicon.app/es/material-icon-theme/json)
+        // en su amarillo #f9a825.
+        Icon::JsonFile => draw_json_icon(painter, rect, theme::JSON_YELLOW),
         Icon::XmlFile => draw_file(painter, rect, theme::XML_GOLD, "<>"),
         Icon::TextFile => draw_text_file(painter, rect, theme::TEXT_DIM),
         Icon::LogFile => draw_text_file(painter, rect, theme::TEXT_FAINT),
@@ -384,6 +637,29 @@ pub fn small_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: bool)
     button_sized(ui, icon, Vec2::splat(20.0), tooltip, enabled)
 }
 
+/// Botón de icono compacto (18×18) con glifo de 11 px para cabeceras de panel.
+pub fn compact_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: bool) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), sense);
+    let hovered = enabled && response.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+    }
+    let color = if enabled {
+        icon.tint()
+    } else {
+        theme::TEXT_FAINT.gamma_multiply(0.7)
+    };
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(11.0));
+    paint(ui.painter(), icon_rect, icon, color);
+    if enabled {
+        response.clone().on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+    .on_hover_text(tooltip)
+}
+
 
 pub fn row_icon(ui: &mut egui::Ui, icon: Icon, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -391,6 +667,102 @@ pub fn row_icon(ui: &mut egui::Ui, icon: Icon, size: f32) {
 }
 
 // ------------------------------------------------------------------ vectors
+
+/// Muestra un segmento cúbico Bezier en coordenadas del viewBox 24×24.
+fn cubic_points(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    for i in 1..=10 {
+        let t = i as f32 / 10.0;
+        let u = 1.0 - t;
+        let x = u * u * u * p0.0
+            + 3.0 * u * u * t * p1.0
+            + 3.0 * u * t * t * p2.0
+            + t * t * t * p3.0;
+        let y = u * u * u * p0.1
+            + 3.0 * u * u * t * p1.1
+            + 3.0 * u * t * t * p2.1
+            + t * t * t * p3.1;
+        out.push((x, y));
+    }
+    out
+}
+
+/// Icono `brand-c-sharp` de Tabler Icons (https://yesicon.app/es/tabler/brand-c-sharp):
+/// trazado vectorial monocromo del logotipo C#, escalado al rectángulo dado.
+fn draw_brand_csharp(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height()) / 24.0;
+    let ox = rect.center().x - 12.0 * s;
+    let oy = rect.center().y - 12.0 * s;
+    let to_pos = |(x, y): (f32, f32)| Pos2::new(ox + x * s, oy + y * s);
+
+    let mut main = vec![(10.0, 9.0)];
+    main.extend(cubic_points(
+        (10.0, 9.0),
+        (10.0, 7.343),
+        (8.657, 6.0),
+        (7.0, 6.0),
+    ));
+    main.push((6.5, 6.0));
+    main.extend(cubic_points(
+        (6.5, 6.0),
+        (4.567, 6.0),
+        (3.0, 7.567),
+        (3.0, 9.5),
+    ));
+    main.push((3.0, 14.5));
+    main.extend(cubic_points(
+        (3.0, 14.5),
+        (3.0, 16.433),
+        (4.567, 18.0),
+        (6.5, 18.0),
+    ));
+    main.push((7.0, 18.0));
+    main.extend(cubic_points(
+        (7.0, 18.0),
+        (7.0, 16.343),
+        (8.343, 15.0),
+        (10.0, 15.0),
+    ));
+
+    let stroke = Stroke::new(2.0 * s, color);
+    let paths: Vec<Vec<(f32, f32)>> = vec![
+        main,
+        vec![(16.0, 7.0), (15.0, 17.0)],
+        vec![(20.0, 7.0), (19.0, 17.0)],
+        vec![(14.0, 10.0), (21.5, 10.0)],
+        vec![(21.0, 14.0), (13.5, 14.0)],
+    ];
+    for path in paths {
+        let points: Vec<Pos2> = path.into_iter().map(&to_pos).collect();
+        painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+            points, stroke,
+        )));
+    }
+}
+
+/// Icono `json` de Material Icon Theme (https://yesicon.app/es/material-icon-theme/json):
+/// corona de triángulos precalculada del trazado SVG, escalada al rectángulo.
+fn draw_json_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let side = rect.width().min(rect.height());
+    let origin = rect.center() - Vec2::splat(side * 0.5);
+    let mut mesh = egui::Mesh::default();
+    for tri in crate::json_icon::JSON_ICON_TRIANGLES {
+        let base = mesh.vertices.len() as u32;
+        for p in tri {
+            mesh.colored_vertex(
+                Pos2::new(origin.x + p[0] * side, origin.y + p[1] * side),
+                color,
+            );
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
 
 fn draw_file(painter: &egui::Painter, rect: Rect, accent: Color32, label: &str) {
     let r = fit(rect, 16.0, 18.0);
@@ -509,26 +881,27 @@ fn draw_gear_file(painter: &egui::Painter, rect: Rect) {
     );
 }
 
-fn draw_solution(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let r = fit(rect, 18.0, 18.0);
-    let fill = Color32::from_rgb(0x4B, 0x37, 0x75);
-    painter.rect_filled(r.shrink(1.0), 2.5, fill);
-    let c = r.center();
-    let node = |x: f32, y: f32, radius: f32, col: Color32| {
-        painter.circle_filled(Pos2::new(c.x + x, c.y + y), radius, col);
-    };
-    let line = Color32::from_rgb(0xC9, 0xB6, 0xFF);
-    painter.line_segment(
-        [Pos2::new(c.x - 3.5, c.y - 3.0), Pos2::new(c.x + 2.5, c.y)],
-        Stroke::new(1.1_f32, line),
-    );
-    painter.line_segment(
-        [Pos2::new(c.x - 3.5, c.y - 3.0), Pos2::new(c.x - 1.0, c.y + 3.8)],
-        Stroke::new(1.1_f32, line),
-    );
-    node(-3.5, -3.0, 1.8, color);
-    node(2.5, 0.0, 1.8, theme::INFO);
-    node(-1.0, 3.8, 1.8, theme::SUCCESS);
+/// Icono `file-type-sln` de vscode-icons
+/// (https://yesicon.app/es/vscode-icons/file-type-sln): logotipo de la solución
+/// en varios tonos de violeta, a partir de su trazado vectorial.
+fn draw_solution(painter: &egui::Painter, rect: Rect, _color: Color32) {
+    let r = fit(rect, 16.0, 16.0);
+    let side = r.width().min(r.height());
+    let origin = r.center() - Vec2::splat(side * 0.5);
+    let mut mesh = egui::Mesh::default();
+    for part in crate::sln_icon::SLN_ICON {
+        for tri in part.triangles {
+            let base = mesh.vertices.len() as u32;
+            for p in tri {
+                mesh.colored_vertex(
+                    Pos2::new(origin.x + p[0] * side, origin.y + p[1] * side),
+                    part.color,
+                );
+            }
+            mesh.add_triangle(base, base + 1, base + 2);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn draw_project(painter: &egui::Painter, rect: Rect, color: Color32) {

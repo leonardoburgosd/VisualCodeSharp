@@ -132,14 +132,7 @@ pub fn now_unix() -> i64 {
 }
 
 fn app_data_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("VisualCodeSharp");
-    }
-    if let Ok(config) = std::env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(config).join("VisualCodeSharp");
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".config").join("VisualCodeSharp")
+    crate::platform::config_dir()
 }
 
 pub fn update_file() -> PathBuf {
@@ -147,13 +140,7 @@ pub fn update_file() -> PathBuf {
 }
 
 fn local_app_data_dir() -> PathBuf {
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        return PathBuf::from(local).join("VisualCodeSharp");
-    }
-    if let Ok(data) = std::env::var("XDG_DATA_HOME") {
-        return PathBuf::from(data).join("VisualCodeSharp");
-    }
-    app_data_dir()
+    crate::platform::data_dir()
 }
 
 pub fn update_source_dir(sha: &str) -> PathBuf {
@@ -171,7 +158,7 @@ pub fn built_exe_dir(source: &Path) -> PathBuf {
 }
 
 pub fn built_exe(source: &Path) -> PathBuf {
-    built_exe_dir(source).join(format!("visualcodesharp{}", std::env::consts::EXE_SUFFIX))
+    built_exe_dir(source).join(crate::platform::exe_name())
 }
 
 pub fn built_sidecar_dir(source: &Path) -> PathBuf {
@@ -223,7 +210,7 @@ pub fn install_build(source: &Path) -> Result<(), String> {
 
     let backup = backup_dir(now_unix());
     std::fs::create_dir_all(&backup).map_err(|err| format!("No se pudo crear la copia de seguridad: {err}"))?;
-    let backup_exe = backup.join(format!("visualcodesharp{}", std::env::consts::EXE_SUFFIX));
+    let backup_exe = backup.join(crate::platform::exe_name());
     std::fs::copy(&exe, &backup_exe).map_err(|err| format!("No se pudo guardar la copia de seguridad: {err}"))?;
     let current_sidecar = vcs_csharp::locate_sidecar().and_then(|path| path.parent().map(Path::to_path_buf));
     if let Some(dir) = &current_sidecar {
@@ -238,26 +225,41 @@ pub fn install_build(source: &Path) -> Result<(), String> {
         return Err(err);
     }
 
-    let old_exe = exe.with_file_name(format!(
-        "{}.old",
-        exe.file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "visualcodesharp.exe".into())
-    ));
-    let _ = std::fs::remove_file(&old_exe);
-    let renamed = std::fs::rename(&exe, &old_exe).is_ok();
-    if !renamed {
-        // On Unix a running executable can be replaced in place.
+    #[cfg(not(windows))]
+    {
+        // En Linux/Unix se puede sobrescribir el ejecutable en marcha sin el
+        // renombrado a `.old` de Windows. Se conserva el permiso de ejecución.
         if let Err(err) = std::fs::copy(&new_exe, &exe) {
             let _ = restore_backup(&backup_exe, &exe, &backup.join("sidecar"), &sidecar_target);
             return Err(format!("No se pudo instalar el ejecutable: {err}"));
         }
-    } else if let Err(err) = std::fs::copy(&new_exe, &exe) {
-        let _ = std::fs::rename(&old_exe, &exe);
-        let _ = restore_backup(&backup_exe, &exe, &backup.join("sidecar"), &sidecar_target);
-        return Err(format!("No se pudo instalar el ejecutable: {err}"));
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+        }
     }
-    let _ = std::fs::remove_file(&old_exe);
+    #[cfg(windows)]
+    {
+        let old_exe = exe.with_file_name(format!(
+            "{}.old",
+            exe.file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| crate::platform::exe_name().to_string())
+        ));
+        let _ = std::fs::remove_file(&old_exe);
+        let renamed = std::fs::rename(&exe, &old_exe).is_ok();
+        if !renamed {
+            if let Err(err) = std::fs::copy(&new_exe, &exe) {
+                let _ = restore_backup(&backup_exe, &exe, &backup.join("sidecar"), &sidecar_target);
+                return Err(format!("No se pudo instalar el ejecutable: {err}"));
+            }
+        } else if let Err(err) = std::fs::copy(&new_exe, &exe) {
+            let _ = std::fs::rename(&old_exe, &exe);
+            let _ = restore_backup(&backup_exe, &exe, &backup.join("sidecar"), &sidecar_target);
+            return Err(format!("No se pudo instalar el ejecutable: {err}"));
+        }
+        let _ = std::fs::remove_file(&old_exe);
+    }
     Ok(())
 }
 

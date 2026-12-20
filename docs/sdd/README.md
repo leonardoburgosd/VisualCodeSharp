@@ -46,6 +46,16 @@ cargo test --workspace
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Configuration Debug
 ```
 
+En Linux (x86_64):
+
+```bash
+cargo check --workspace --all-targets
+cargo test --workspace
+./scripts/build.sh --release
+./scripts/install.sh
+./scripts/package-linux.sh
+```
+
 Para pruebas de UI/sidecar se pueden usar proyectos temporales en
 `%TEMP%\opencode` (no versionados) y capturas de la ventana de la app.
 

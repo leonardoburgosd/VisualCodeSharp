@@ -22,7 +22,8 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 - Barra de menús completa en español: Archivo, Editar, Ver, Git, Proyecto, Compilar, Depurar, Prueba, Analizar, Herramientas, Extensiones, Ventana y Ayuda.
 - Barra de herramientas estilo Visual Studio (navegación, guardar, deshacer/rehacer, buscar, compilar, ejecutar/detener, configuración Debug/Release, búsqueda rápida `Ctrl+Q`).
 - Pestañas de documentos, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter.
-- **Explorador de soluciones** construido directamente desde `.sln`, `.slnx` y `.csproj` (soluciones, proyectos, dependencias, propiedades y archivos), con búsqueda y banner de vulnerabilidades NuGet.
+- **Explorador de soluciones** construido directamente desde `.sln`, `.slnx` y `.csproj` (soluciones, proyectos, dependencias, propiedades y archivos), con búsqueda y banner de vulnerabilidades NuGet. En la parte inferior del panel hay pestañas **Explorador de soluciones** y **Chat**, con texto recortado con «…» cuando no cabe.
+- **Chat con IA** en la pestaña del panel derecho: asistente configurable con API compatible con OpenAI (`VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_API_KEY` o la configuración de la app fuera del repositorio). Puede leer/crear archivos y proponer ediciones con vista previa para confirmar, además de compilar y ejecutar pruebas. Las ediciones confirmadas se aplican en un solo paso de deshacer. `Ctrl+Alt+C` enfoca la entrada del chat.
 - Panel inferior con pestañas **Lista de errores** y **Salida** (streaming de compilación, ejecución, NuGet, Git, emuladores y Roslyn).
 - Barra de estado oscura con información del proyecto/archivo y acciones de Git: **Agregar al control de código fuente**, **Seleccionar repositorio**, rama y estado sucio.
 - Atajos de flechas en todos los menús, listas, diálogos y el autocompletado.
@@ -72,6 +73,80 @@ Variables de entorno opcionales:
 
 - `VCS_DOTNET`: ruta al ejecutable `dotnet`.
 - `VCS_SIDECAR`: ruta a `RoslynBridge.dll`.
+- `VCS_AI_API_KEY`, `VCS_AI_BASE_URL`, `VCS_AI_MODEL`: configuración de la IA del chat (alternativa a la pestaña «Configuración» del chat). La clave se guarda en la carpeta de configuración de la app, nunca en el proyecto.
+
+## Instaladores
+
+La carpeta `installers/` contiene los instaladores para Windows y Linux.
+
+### Windows (MSI)
+
+En un equipo de compilación con Rust, el SDK de .NET 10 y WiX Toolset v5
+(`dotnet tool install --global wix`) se genera un instalador completo para
+Windows sin requerir Rust en el equipo destino:
+
+```powershell
+.\installers\windows\installer.ps1
+# Resultado: dist\VisualCodeSharp-<versión>-x64.msi
+```
+
+El MSI instala la app y el sidecar Roslyn en
+`%LOCALAPPDATA%\Programs\VisualCodeSharp`, crea accesos directos en el menú
+Inicio y el escritorio, y se desinstala de forma estándar.
+
+Si el equipo destino no tiene .NET 10, la primera pantalla muestra una alerta
+en español con el botón «Descargar .NET», que abre
+`https://dotnet.microsoft.com/es-es/download/dotnet/10.0`. La app sigue
+permitiendo abrir y editar archivos sin .NET; solo se desactiva lo que depende
+ del sidecar (IntelliSense, diagnósticos, compilación) y se indica en la barra
+de estado.
+
+### Linux (tar.gz)
+
+En un equipo de compilación con Rust y el SDK de .NET 10 se genera un paquete
+tar.gz con la app y el sidecar Roslyn:
+
+```bash
+./installers/linux/package-linux.sh
+# Resultado: dist/visualcodesharp-<versión>-linux-x86_64.tar.gz
+```
+
+Para instalar en el equipo destino:
+
+```bash
+tar -xzf visualcodesharp-<versión>-linux-x86_64.tar.gz
+cd visualcodesharp-<versión>-linux-x86_64
+./install.sh
+```
+
+El script `install.sh` instala por usuario en `~/.local` (binario, sidecar,
+lazador `.desktop` e icono) sin requerir permisos de administrador. Se puede
+cambiar el prefijo con `--prefix` (por ejemplo, `--prefix /usr/local`).
+
+### Linux
+
+La app es portable a Linux (x86_64, X11 o Wayland) con las mismas funciones:
+configuración en `$XDG_CONFIG_HOME/VisualCodeSharp` (o `~/.config/VisualCodeSharp`),
+datos de actualización en `$XDG_DATA_HOME/VisualCodeSharp` (o
+`~/.local/share/VisualCodeSharp`), fuentes del sistema con respaldo y iconos
+Remix Icon (`https://yesicon.app/ri`). Requiere `.NET 10` y, para compilar, Rust, `gcc`, `pkg-config` y
+las bibliotecas de desarrollo de ventana/OpenGL de la distribución (por ejemplo
+en Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`).
+
+```bash
+# Compila sidecar .NET + app Rust (Debug; añade --release para Release)
+./scripts/build.sh --release
+
+# Instala por usuario en ~/.local (bin, lib, lanzador .desktop e icono)
+./installers/linux/install.sh
+
+# Genera dist/visualcodesharp-<versión>-linux-x86_64.tar.gz
+./installers/linux/package-linux.sh
+```
+
+La actualización desde la app usa `scripts/build.sh --release` en Linux y
+`scripts/build.ps1` en Windows; en Linux no es necesario `powershell` ni
+renombrar el ejecutable en ejecución.
 
 ### Primeros pasos en la app
 
@@ -112,6 +187,7 @@ Variables de entorno opcionales:
 | `Ctrl+Alt+L` | Ir al Explorador de soluciones |
 | `Ctrl+Shift+E` / `Ctrl+Shift+U` | Mostrar Lista de errores / Salida |
 | `Ctrl+Q` | Búsqueda rápida |
+| `Ctrl+Alt+C` | Enfocar la entrada del chat (pestaña Chat activa) |
 | `Alt+U` | Buscar en recientes (ventana de inicio) |
 | `Alt+F4` | Salir |
 
@@ -121,8 +197,8 @@ Variables de entorno opcionales:
 crates/
   core/    Documento (ropey), cursor/selección, undo/redo, posiciones UTF-16, operaciones de línea
   csharp/  Cliente JSON-RPC del sidecar, tipos de protocolo, localización de dotnet/sidecar
-  app/     UI egui: app.rs, launch.rs, explorer.rs, editor.rs, highlight.rs,
-           solution.rs, runner.rs, recents.rs, icons.rs, theme.rs, main.rs
+  app/     UI egui: app.rs, launch.rs, explorer.rs, chat.rs, editor.rs, highlight.rs,
+           solution.rs, runner.rs, recents.rs, icons.rs, theme.rs, platform.rs, main.rs
 src-dotnet/
   RoslynBridge/  Sidecar .NET: workspace MSBuild, diagnósticos, autocompletado
 samples/

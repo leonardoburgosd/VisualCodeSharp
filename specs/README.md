@@ -27,6 +27,33 @@
 | 025 | [`025-guias-sangria-editor`](025-guias-sangria-editor/spec.md) | Guías de sangría alineadas en el editor | Verificada | 2026-12-19 |
 | 026 | [`026-pestanas-redondeadas`](026-pestanas-redondeadas/spec.md) | Pestañas redondeadas estilo VS Code | Verificada | 2026-12-19 |
 | 027 | [`027-iconos-csharp-fontawesome`](027-iconos-csharp-fontawesome/spec.md) | Iconos de C# minimalistas con Font Awesome | Verificada | 2026-12-19 |
+| 028 | [`028-cabecera-inicio-ajustes`](028-cabecera-inicio-ajustes/spec.md) | Ajustes de la cabecera de inicio y botones de ventana | Verificada | 2026-12-19 |
+| 029 | [`029-compatibilidad-linux`](029-compatibilidad-linux/spec.md) | Compatibilidad e instalación en Linux | Implementada | 2026-12-19 |
+| 030 | [`030-cargar-todos-proyectos-sln`](030-cargar-todos-proyectos-sln/spec.md) | Cargar todos los proyectos de un archivo .sln | Verificada | 2026-12-19 |
+| 031 | [`031-menu-espaciado-hover`](031-menu-espaciado-hover/spec.md) | Espaciado y fondo al pasar el ratón en el menú | Verificada | 2026-12-19 |
+| 032 | [`032-explorador-texto-completo`](032-explorador-texto-completo/spec.md) | Nombres completos en el Explorador de soluciones | Verificada | 2026-12-19 |
+| 033 | [`033-explorador-titulo-puntos-suspensivos`](033-explorador-titulo-puntos-suspensivos/spec.md) | Título del Explorador con puntos suspensivos | Verificada | 2026-12-19 |
+| 034 | [`034-modal-colores-nuevos`](034-modal-colores-nuevos/spec.md) | Colores nuevos en los modales de inicio | Verificada | 2026-12-19 |
+| 035 | [`035-crear-proyecto-desde-ide`](035-crear-proyecto-desde-ide/spec.md) | Crear proyecto desde el IDE sin cerrar el actual | Verificada | 2026-12-19 |
+| 036 | [`036-pantalla-vacia-solo-icono`](036-pantalla-vacia-solo-icono/spec.md) | Pantalla vacía del IDE con solo el icono | Verificada | 2026-12-19 |
+| 037 | [`037-iconos-remix-yesicon`](037-iconos-remix-yesicon/spec.md) | Iconos de Remix Icon desde yesicon.app | Verificada | 2026-12-19 |
+| 038 | [`038-icono-vacio-mas-grande`](038-icono-vacio-mas-grande/spec.md) | Icono central más grande y oscuro | Verificada | 2026-12-19 |
+| 039 | [`039-caret-parpadeo-puntero-texto`](039-caret-parpadeo-puntero-texto/spec.md) | Puntero de texto, cursor parpadeante y alto del caret | Verificada | 2026-12-19 |
+| 040 | [`040-caret-junto-al-texto`](040-caret-junto-al-texto/spec.md) | Caret pegado al texto | Verificada | 2026-12-19 |
+| 041 | [`041-quitar-utf8-lenguaje-migas`](041-quitar-utf8-lenguaje-migas/spec.md) | Quitar «UTF-8 · C#» de la barra de ruta | Verificada | 2026-12-19 |
+| 042 | [`042-busqueda-explorador-puntos-suspensivos`](042-busqueda-explorador-puntos-suspensivos/spec.md) | Puntos suspensivos en la búsqueda del Explorador | Verificada | 2026-12-19 |
+| 043 | [`043-ocultar-sin-vulnerabilidades`](043-ocultar-sin-vulnerabilidades/spec.md) | Ocultar aviso sin vulnerabilidades NuGet | Verificada | 2026-12-19 |
+| 044 | [`044-iconos-explorador-mas-pequenos`](044-iconos-explorador-mas-pequenos/spec.md) | Iconos más pequeños en el Explorador | Verificada | 2026-12-19 |
+| 045 | [`045-ventana-inicial-centrada`](045-ventana-inicial-centrada/spec.md) | Primera pantalla centrada al abrir | Verificada | 2026-12-19 |
+| 046 | [`046-icono-archivo-csharp-tabler`](046-icono-archivo-csharp-tabler/spec.md) | Icono de archivo C# de Tabler en verde | Verificada | 2026-12-19 |
+| 047 | [`047-icono-archivo-json-material`](047-icono-archivo-json-material/spec.md) | Icono de archivo JSON de Material Icon Theme | Verificada | 2026-12-19 |
+| 048 | [`048-quitar-nombre-solucion-barra-superior`](048-quitar-nombre-solucion-barra-superior/spec.md) | Quitar el nombre de la solución de la barra superior | Verificada | 2026-12-19 |
+| 049 | [`049-espaciado-vertical-menu`](049-espaciado-vertical-menu/spec.md) | Más espacio arriba y abajo del texto del menú | Verificada | 2026-12-19 |
+| 050 | [`050-icono-sln-vscode-icons`](050-icono-sln-vscode-icons/spec.md) | Icono de solución `.sln` de vscode-icons | Verificada | 2026-12-19 |
+| 051 | [`051-instalador-windows-msi`](051-instalador-windows-msi/spec.md) | Instalador MSI para Windows y aviso de .NET ausente | Verificada | 2026-12-19 |
+| 052 | [`052-pestanas-panel-explorador-chat`](052-pestanas-panel-explorador-chat/spec.md) | Pestañas en el panel Explorador: Explorador y Chat con IA | Verificada | 2026-12-19 |
+| 053 | [`053-icono-administrador-tareas`](053-icono-administrador-tareas/spec.md) | Logo de la app en el Administrador de tareas | Verificada | 2026-12-19 |
+| 054 | [`054-paleta-sintaxis-visual-studio-2026`](054-paleta-sintaxis-visual-studio-2026/spec.md) | Paleta de sintaxis estilo Visual Studio 2026 | Verificada | 2026-12-19 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

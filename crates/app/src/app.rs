@@ -13,15 +13,17 @@ use serde_json::{json, Value};
 use vcs_core::Document;
 use vcs_csharp::{
     completion_items, definition_result, format_result, workspace_info, CompletionItem,
-    DefinitionLocation, Diagnostic, Event as SidecarEvent, Sidecar,
+    DefinitionLocation, Diagnostic, DotnetStatus, Event as SidecarEvent, Sidecar,
 };
 
+use crate::chat::{self, ChatMessage, ChatRole, ChatState, ChatUiAction};
 use crate::editor::{self, CompletionAction};
-use crate::explorer::{self, ExplorerState};
+use crate::explorer::{self, ExplorerState, PanelTab};
 use crate::highlight::{HighlightState, Highlighter, COL_TEXT};
 use crate::icons::{self, Icon};
 use crate::launch::{
-    self, CloneRepoRequest, CreateProjectRequest, LaunchAction, LaunchState, UpdateNotice,
+    self, CloneRepoRequest, CreateProjectRequest, DotnetNotice, LaunchAction, LaunchState,
+    UpdateNotice,
 };
 use crate::recents::{self, Recents};
 use crate::runner::{
@@ -152,6 +154,9 @@ struct ProjectCreateChain {
     solution_file: Option<PathBuf>,
     stage: u8,
     job: Option<u64>,
+    /// Si es `true`, al terminar se abre una segunda instancia con el proyecto
+    /// nuevo y no se toca el proyecto que el usuario tiene abierto.
+    open_in_new_instance: bool,
 }
 
 struct CloneChain {
@@ -251,8 +256,11 @@ pub struct App {
     recents: Recents,
     /// VCS wordmark texture shown in the launch window header.
     launch_logo: Option<egui::TextureHandle>,
+    app_icon: Option<egui::TextureHandle>,
     started: Instant,
     initial_path: Option<PathBuf>,
+    /// La ventana ya se centró en la pantalla en este arranque.
+    center_done: bool,
 
     sidecar: Option<Sidecar>,
     sidecar_status: String,
@@ -276,6 +284,7 @@ pub struct App {
     bottom_visible: bool,
     output_filter: Option<LogSource>,
     explorer: ExplorerState,
+    chat: ChatState,
     scroll_to_cursor: bool,
     dialog: Dialog,
     dialog_focus: bool,
@@ -333,6 +342,9 @@ pub struct App {
     update_install_progress: f32,
     update_stage_started: Instant,
     update_error: Option<String>,
+    // Comprobación de .NET para Roslyn/depuración/pruebas.
+    dotnet_status: DotnetStatus,
+    dotnet_check_job: Option<std::thread::JoinHandle<DotnetStatus>>,
 }
 
 impl App {
@@ -353,14 +365,18 @@ impl App {
             })
         };
         let launch_logo = load_texture("vcs_launch_logo", crate::LAUNCH_LOGO_PNG);
+        let app_icon = load_texture("vcs_app_icon", crate::APP_ICON_PNG);
         let mut app = Self {
             view: View::Launch,
             last_view: View::Launch,
             launch: LaunchState::default(),
             recents,
             launch_logo,
+            app_icon,
             started: Instant::now(),
-            initial_path,
+                        initial_path,
+            center_done: false,
+
             sidecar: None,
             sidecar_status: "Roslyn: sin iniciar".into(),
             pending: HashMap::new(),
@@ -386,6 +402,7 @@ impl App {
             bottom_visible: true,
             output_filter: None,
             explorer: ExplorerState::default(),
+            chat: ChatState::default(),
             scroll_to_cursor: false,
             dialog: Dialog::None,
             dialog_focus: false,
@@ -435,8 +452,11 @@ impl App {
             update_install_progress: 0.0,
             update_stage_started: Instant::now(),
             update_error: None,
+            dotnet_status: DotnetStatus::Checking,
+            dotnet_check_job: None,
         };
         app.start_update_check(&cc.egui_ctx, false);
+        app.start_dotnet_check(&cc.egui_ctx);
         app
     }
 
@@ -458,7 +478,85 @@ impl App {
         )));
     }
 
+    /// Centra la primera pantalla del programa en la pantalla al arrancar,
+    /// una sola vez. Espera a que el tamaño solicitado se aplique (por ejemplo
+    /// al abrir un archivo directamente en el IDE) antes de mover la ventana.
+    fn center_initial_window(&mut self, ctx: &egui::Context) {
+        if self.center_done {
+            return;
+        }
+        if ctx.input(|input| input.viewport().maximized.unwrap_or(false)) {
+            self.center_done = true;
+            return;
+        }
+        let target = match self.view {
+            View::Launch | View::Update => LAUNCH_WINDOW_SIZE,
+            View::Ide => IDE_WINDOW_SIZE,
+        };
+        let inner = ctx.input(|input| input.viewport().inner_rect.map(|r| r.size()));
+        let size_ready = inner
+            .map(|s| (s.x - target[0]).abs() <= 2.0 && (s.y - target[1]).abs() <= 2.0)
+            .unwrap_or(false);
+        let elapsed = self.started.elapsed();
+        if size_ready || elapsed > std::time::Duration::from_millis(700) {
+            if let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) {
+                ctx.send_viewport_cmd(cmd);
+                self.center_done = true;
+            } else if elapsed > std::time::Duration::from_secs(2) {
+                self.center_done = true;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            }
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
     // ------------------------------------------------------------------ actualizaciones (main)
+
+    fn start_dotnet_check(&mut self, ctx: &egui::Context) {
+        if self.dotnet_check_job.is_some() {
+            return;
+        }
+        self.dotnet_status = DotnetStatus::Checking;
+        let repaint = ctx.clone();
+        self.dotnet_check_job = Some(std::thread::spawn(move || {
+            let status = vcs_csharp::detect_dotnet();
+            repaint.request_repaint();
+            status
+        }));
+    }
+
+    fn poll_dotnet_check(&mut self) {
+        let done = self
+            .dotnet_check_job
+            .as_ref()
+            .map(|job| job.is_finished())
+            .unwrap_or(false);
+        if !done {
+            return;
+        }
+        if let Some(job) = self.dotnet_check_job.take() {
+            if let Ok(status) = job.join() {
+                match &status {
+                    DotnetStatus::Available { path, version } => {
+                        self.sidecar_status = format!("Roslyn: .NET {version} disponible");
+                        self.log(
+                            LogSource::Roslyn,
+                            theme::TEXT_DIM,
+                            format!("Se encontró .NET {version} en {path}."),
+                        );
+                    }
+                    DotnetStatus::Missing { reason } => {
+                        self.sidecar_status = "Roslyn: falta .NET 10".into();
+                        self.log(LogSource::Roslyn, WARNING, reason.clone());
+                    }
+                    DotnetStatus::Checking => {}
+                }
+                self.dotnet_status = status;
+            }
+        }
+    }
 
     fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
         let _ = ctx;
@@ -885,7 +983,7 @@ impl App {
     }
 
     fn start_update_build(&mut self, source: &Path) {
-        let script = source.join("scripts").join("build.ps1");
+        let script = crate::platform::update_build_script(source);
         if !script.is_file() {
             let message = format!(
                 "No se encontró el script de compilación en la descarga: {}",
@@ -898,25 +996,22 @@ impl App {
         self.update_download_progress = 1.0;
         self.update_install_progress = 0.0;
         self.update_stage_started = Instant::now();
+        let script_label = if cfg!(windows) {
+            "scripts\\build.ps1 -Configuration Release"
+        } else {
+            "scripts/build.sh --release"
+        };
         self.log(
             LogSource::App,
             theme::TEXT_DIM,
-            "Compilando la nueva versión (scripts\\build.ps1 -Configuration Release)…",
+            format!("Compilando la nueva versión ({script_label})…"),
         );
         self.show_output();
-        let args = vec![
-            "-NoProfile".to_string(),
-            "-ExecutionPolicy".to_string(),
-            "Bypass".to_string(),
-            "-File".to_string(),
-            script.to_string_lossy().to_string(),
-            "-Configuration".to_string(),
-            "Release".to_string(),
-        ];
+        let (program, args) = crate::platform::update_build_command(source);
         match self.runner.spawn(
             JobKind::UpdateBuild,
             "Compilación de la actualización",
-            Path::new("powershell"),
+            &program,
             &args,
             Some(source),
             None,
@@ -1303,6 +1398,293 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------------ chat con IA
+
+    fn build_chat_context(&self) -> (String, String) {
+        let mut context = String::new();
+        if let Some(ws) = &self.workspace {
+            context.push_str(&format!("Raíz del proyecto: {}\n", ws.root.display()));
+            if let Some(sol) = &ws.solution {
+                context.push_str(&format!("Solución: {}\n", sol.name));
+                let projects: Vec<String> = sol
+                    .projects
+                    .iter()
+                    .map(|p| format!("{} ({})", p.name, p.path.display()))
+                    .collect();
+                if !projects.is_empty() {
+                    context.push_str(&format!("Proyectos: {}\n", projects.join(", ")));
+                }
+            }
+        }
+        if !self.docs.is_empty() {
+            let names: Vec<String> = self
+                .docs
+                .iter()
+                .map(|d| d.path.display().to_string())
+                .collect();
+            context.push_str(&format!("Archivos abiertos: {}\n", names.join(", ")));
+        }
+        if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
+            let doc = &self.docs[idx];
+            let text = doc.text();
+            let mut shown: String = text.chars().take(14000).collect();
+            if text.chars().count() > 14000 {
+                shown.push_str("\n… (recortado)");
+            }
+            context.push_str(&format!(
+                "Archivo activo: {}\n```\n{}\n```\n",
+                doc.path.display(),
+                shown
+            ));
+        }
+        let mut diagnostics = String::new();
+        let recent: Vec<String> = self
+            .build_diags
+            .iter()
+            .rev()
+            .take(40)
+            .map(|d| {
+                format!(
+                    "{}: {} ({})",
+                    d.severity.label(),
+                    d.message,
+                    d.path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "sin archivo".into())
+                )
+            })
+            .collect();
+        if !recent.is_empty() {
+            diagnostics.push_str("Errores de compilación recientes:\n");
+            for line in recent.iter().rev() {
+                diagnostics.push_str(&format!("- {line}\n"));
+            }
+        }
+        for list in self.diagnostics.values() {
+            for d in list.iter().take(20) {
+                diagnostics.push_str(&format!(
+                    "- Roslyn [{}] {} (línea {}, columna {})\n",
+                    if d.is_error() { "error" } else { "aviso" },
+                    d.message,
+                    d.line + 1,
+                    d.col + 1
+                ));
+            }
+        }
+        (context, diagnostics)
+    }
+
+    fn send_chat(&mut self, ctx: &egui::Context) {
+        if self.chat.busy {
+            return;
+        }
+        let prompt = self.chat.input.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        if !self.chat.config.is_configured() {
+            self.chat.show_config = true;
+            self.chat.messages.push(ChatMessage {
+                role: ChatRole::Assistant,
+                text: "Configura la URL, el modelo y la clave de API de la IA para poder usar el chat."
+                    .into(),
+            });
+            return;
+        }
+        let Some(root) = self.workspace_root() else {
+            self.chat.messages.push(ChatMessage {
+                role: ChatRole::Assistant,
+                text: "Abre una solución o una carpeta para que la IA pueda trabajar con tus archivos."
+                    .into(),
+            });
+            return;
+        };
+        let (context, diagnostics) = self.build_chat_context();
+        self.chat.messages.push(ChatMessage {
+            role: ChatRole::User,
+            text: prompt,
+        });
+        self.chat.input.clear();
+        self.chat.busy = true;
+        self.chat.status = "La IA está pensando…".into();
+        let history = self.chat.messages.clone();
+        let job = chat::spawn_job(
+            ctx,
+            self.chat.config.clone(),
+            chat::ChatRequest {
+                root,
+                context,
+                diagnostics,
+                history,
+            },
+        );
+        self.chat.job = Some(job);
+    }
+
+    fn stop_chat(&mut self) {
+        if let Some(job) = self.chat.job.take() {
+            job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.chat.busy = false;
+        self.chat.status = "Solicitud cancelada".into();
+    }
+
+    fn poll_chat_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(job) = &self.chat.job {
+            while let Ok(event) = job.rx.try_recv() {
+                events.push(event);
+            }
+        }
+        if events.is_empty() {
+            if self.chat.busy {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+            return;
+        }
+        let mut done = false;
+        let mut created: Vec<PathBuf> = Vec::new();
+        let mut tool_actions: Vec<chat::ChatToolAction> = Vec::new();
+        for event in events {
+            match event {
+                chat::ChatEvent::Assistant(text) => {
+                    self.chat.messages.push(ChatMessage {
+                        role: ChatRole::Assistant,
+                        text,
+                    });
+                }
+                chat::ChatEvent::Proposal(proposal) => {
+                    self.chat.proposals.push(proposal);
+                }
+                chat::ChatEvent::FileCreated(path) => {
+                    created.push(path);
+                }
+                chat::ChatEvent::ToolNote(note) => {
+                    self.chat.status = note;
+                }
+                chat::ChatEvent::Action(action) => tool_actions.push(action),
+                chat::ChatEvent::Error(err) => {
+                    self.chat.status.clear();
+                    self.chat.messages.push(ChatMessage {
+                        role: ChatRole::Assistant,
+                        text: format!("No se pudo completar la solicitud: {err}"),
+                    });
+                }
+                chat::ChatEvent::Done => done = true,
+            }
+        }
+        if !created.is_empty() {
+            self.refresh_workspace(ctx);
+            for path in created {
+                self.log(
+                    LogSource::App,
+                    SUCCESS,
+                    format!("Chat: archivo creado {}", path.display()),
+                );
+                self.open_file(path, ctx);
+            }
+        }
+        for action in tool_actions {
+            match action {
+                chat::ChatToolAction::Build => self.start_build(JobKind::Build, None, false),
+                chat::ChatToolAction::Test => self.start_build(JobKind::Test, None, false),
+            }
+        }
+        if done {
+            self.chat.job = None;
+            self.chat.busy = false;
+            self.chat.status.clear();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        ctx.request_repaint();
+    }
+
+    fn apply_chat_proposal(&mut self, id: u64, ctx: &egui::Context) {
+        let Some(pos) = self.chat.proposals.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let proposal = self.chat.proposals[pos].clone();
+        let key = solution::path_key(&proposal.path);
+        let apply_error = |app: &mut Self, message: String| {
+            app.chat.messages.push(ChatMessage {
+                role: ChatRole::Assistant,
+                text: message,
+            });
+        };
+        if let Some(idx) = self.docs.iter().position(|d| solution::path_key(&d.path) == key) {
+            let text = self.docs[idx].text();
+            let Some(byte_pos) = text.find(&proposal.old_text) else {
+                apply_error(
+                    self,
+                    format!(
+                        "No se pudo aplicar el cambio en {}: el texto original ya no está en el archivo.",
+                        proposal.display_path
+                    ),
+                );
+                return;
+            };
+            let start = text[..byte_pos].chars().count();
+            let end = start + proposal.old_text.chars().count();
+            // Un único paso de deshacer para toda la edición propuesta.
+            self.docs[idx].replace_range(start, end, &proposal.new_text);
+            if let Err(err) = self.docs[idx].save() {
+                apply_error(
+                    self,
+                    format!("No se pudo guardar {}: {err}", proposal.display_path),
+                );
+                return;
+            }
+            self.highlight_key = None;
+            self.send_document(proposal.path.clone());
+        } else {
+            let content = match std::fs::read_to_string(&proposal.path) {
+                Ok(content) => content,
+                Err(err) => {
+                    apply_error(
+                        self,
+                        format!("No se pudo leer {}: {err}", proposal.display_path),
+                    );
+                    return;
+                }
+            };
+            let Some(byte_pos) = content.find(&proposal.old_text) else {
+                apply_error(
+                    self,
+                    format!(
+                        "No se pudo aplicar el cambio en {}: el texto original ya no está en el archivo.",
+                        proposal.display_path
+                    ),
+                );
+                return;
+            };
+            let mut updated = String::with_capacity(content.len() + proposal.new_text.len());
+            updated.push_str(&content[..byte_pos]);
+            updated.push_str(&proposal.new_text);
+            updated.push_str(&content[byte_pos + proposal.old_text.len()..]);
+            if let Err(err) = std::fs::write(&proposal.path, updated) {
+                apply_error(
+                    self,
+                    format!("No se pudo escribir {}: {err}", proposal.display_path),
+                );
+                return;
+            }
+        }
+        self.chat.proposals.remove(pos);
+        self.chat.messages.push(ChatMessage {
+            role: ChatRole::Assistant,
+            text: format!("Cambio aplicado en {}.", proposal.display_path),
+        });
+        self.log(
+            LogSource::App,
+            SUCCESS,
+            format!("Chat: cambio aplicado en {}", proposal.display_path),
+        );
+        self.refresh_workspace(ctx);
+        self.open_file(proposal.path, ctx);
+    }
+
     // ------------------------------------------------------------------ logging / status
 
     fn log(&mut self, source: LogSource, color: Color32, message: impl Into<String>) {
@@ -1461,7 +1843,7 @@ impl App {
                     self.open_from_path(folder, ctx);
                 }
             }
-            LaunchAction::CreateProject(request) => self.start_project_create(request),
+            LaunchAction::CreateProject(request) => self.start_project_create(request, false),
             LaunchAction::CloneRepo(request) => self.start_clone(request),
             LaunchAction::ContinueWithoutCode => {
                 self.view = View::Ide;
@@ -1482,6 +1864,12 @@ impl App {
                     self.update_state.skipped_sha = Some(check.sha);
                     self.update_state.save();
                 }
+            }
+            LaunchAction::DownloadDotnet => {
+                open_external_url("https://dotnet.microsoft.com/es-es/download/dotnet/10.0");
+            }
+            LaunchAction::RecheckDotnet => {
+                self.start_dotnet_check(ctx);
             }
         }
     }
@@ -1686,6 +2074,19 @@ impl App {
 
     fn ensure_sidecar(&mut self, ctx: &egui::Context) {
         if self.sidecar.is_some() {
+            return;
+        }
+        if let DotnetStatus::Missing { reason } = &self.dotnet_status {
+            let reason = reason.clone();
+            self.sidecar_status = "Roslyn: falta .NET 10".into();
+            self.set_status("Falta .NET 10: Roslyn, depuración y pruebas no disponibles.");
+            self.log(LogSource::Roslyn, WARNING, reason);
+            self.show_output();
+            return;
+        }
+        if matches!(self.dotnet_status, DotnetStatus::Checking) {
+            self.sidecar_status = "Roslyn: comprobando .NET…".into();
+            self.set_status("Comprobando .NET 10…");
             return;
         }
         let Some(dll) = vcs_csharp::locate_sidecar() else {
@@ -2403,7 +2804,8 @@ impl App {
     fn process_action(&mut self, action: UiAction, ctx: &egui::Context) {
         match action {
             UiAction::NewProject => {
-                self.view = View::Launch;
+                // Desde el IDE el modal se muestra encima de la pantalla actual
+                // sin cerrar el proyecto ni cambiar a la ventana de inicio.
                 self.launch.open_create_dialog();
             }
             UiAction::OpenFolder => {
@@ -3159,7 +3561,7 @@ impl App {
 
     // ------------------------------------------------------------------ project creation / clone chains
 
-    fn start_project_create(&mut self, request: CreateProjectRequest) {
+    fn start_project_create(&mut self, request: CreateProjectRequest, open_in_new_instance: bool) {
         let base = request.location.clone();
         let solution_dir = if request.same_directory {
             base.join(&request.name)
@@ -3180,8 +3582,10 @@ impl App {
             args.push("--framework".to_string());
             args.push(request.framework.clone());
         }
-        self.view = View::Ide;
-        self.show_output();
+        if !open_in_new_instance {
+            self.view = View::Ide;
+            self.show_output();
+        }
         self.log(
             LogSource::App,
             theme::TEXT,
@@ -3208,6 +3612,7 @@ impl App {
             stage: 0,
             job: None,
             request,
+            open_in_new_instance,
         };
         match self.spawn_dotnet(JobKind::ProjectCreate, "Crear proyecto", args, cwd, None) {
             Some(id) => {
@@ -3324,6 +3729,38 @@ impl App {
                     SUCCESS,
                     format!("Proyecto '{name}' creado correctamente"),
                 );
+                if chain.open_in_new_instance {
+                    // Abre el programa por segunda vez con el proyecto nuevo y
+                    // deja intacto el proyecto y el código actuales.
+                    match std::env::current_exe() {
+                        Ok(exe) => {
+                            match std::process::Command::new(exe).arg(&target).spawn() {
+                                Ok(_) => {
+                                    self.set_status(format!(
+                                        "Proyecto {name} abierto en una nueva ventana"
+                                    ));
+                                }
+                                Err(err) => {
+                                    self.log(
+                                        LogSource::App,
+                                        ERROR,
+                                        format!("No se pudo abrir la nueva ventana: {err}"),
+                                    );
+                                    self.set_status("No se pudo abrir el proyecto nuevo");
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            self.log(
+                                LogSource::App,
+                                ERROR,
+                                format!("No se pudo localizar el ejecutable: {err}"),
+                            );
+                            self.set_status("No se pudo abrir el proyecto nuevo");
+                        }
+                    }
+                    return;
+                }
                 self.open_workspace(target, ctx, None);
                 self.set_status(format!("Proyecto {name} creado"));
             }
@@ -4110,6 +4547,7 @@ impl App {
         let mut chord_d = false;
         let mut other_key = false;
         let mut focus_search = false;
+        let mut focus_chat = false;
         ctx.input_mut(|input| {
             let mut check = |modifiers: egui::Modifiers, key: egui::Key, action: UiAction| {
                 if input.consume_shortcut(&egui::KeyboardShortcut::new(modifiers, key)) {
@@ -4145,6 +4583,9 @@ impl App {
             if input.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::Q)) {
                 focus_search = true;
             }
+            if input.consume_shortcut(&egui::KeyboardShortcut::new(cmd_alt, egui::Key::C)) {
+                focus_chat = true;
+            }
             if input.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::K)) {
                 chord_k = true;
             }
@@ -4170,12 +4611,15 @@ impl App {
         if focus_search {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_toolbar_search")));
         }
+        if focus_chat && self.explorer.active_tab == PanelTab::Chat {
+            self.chat.focus_input = true;
+        }
     }
 
     fn show_menu_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
         let maximized = is_maximized(ctx);
         egui::TopBottomPanel::top("vcs_menu")
-            .exact_height(TITLE_BAR_HEIGHT)
+            .exact_height(MENU_BAR_HEIGHT)
             .frame(
                 egui::Frame::NONE.fill(theme::MENU_BG).inner_margin(egui::Margin {
                     left: 6,
@@ -4202,10 +4646,34 @@ impl App {
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 bar_ui.set_clip_rect(bar_rect);
-                bar_ui.spacing_mut().interact_size.y = TITLE_BAR_HEIGHT;
+                // Opciones de menú estilo VS Code: píldora redondeada de 28 px
+                // centrada en la barra, con margen entre opciones, texto tenue
+                // en reposo y fondo gris suave al pasar el ratón. El relleno
+                // superior e inferior del texto es el doble que antes (3 → 6 px).
+                bar_ui.spacing_mut().interact_size.y = 28.0;
+                bar_ui.spacing_mut().button_padding = Vec2::new(8.0, 6.0);
+                {
+                    let visuals = bar_ui.visuals_mut();
+                    visuals.override_text_color = None;
+                    visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+                    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                    visuals.widgets.inactive.fg_stroke =
+                        Stroke::new(1.0_f32, theme::MENU_TEXT);
+                    visuals.widgets.hovered.weak_bg_fill = theme::MENU_ITEM_HOVER;
+                    visuals.widgets.hovered.bg_fill = theme::MENU_ITEM_HOVER;
+                    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                    visuals.widgets.hovered.fg_stroke =
+                        Stroke::new(1.0_f32, theme::TEXT_BRIGHT);
+                    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(5);
+                    visuals.widgets.open.weak_bg_fill = theme::MENU_ITEM_HOVER;
+                    visuals.widgets.open.bg_stroke = Stroke::NONE;
+                    visuals.widgets.open.fg_stroke =
+                        Stroke::new(1.0_f32, theme::TEXT_BRIGHT);
+                    visuals.widgets.open.corner_radius = egui::CornerRadius::same(5);
+                }
 
                 let mut menus_right = bar_rect.left();
-                let mut solution_rect: Option<Rect> = None;
                 egui::menu::bar(&mut bar_ui, |ui| {
                     // Logotipo «VCS» (icon.png) en la barra de menús del IDE:
                     // 40 % más pequeño que antes (11 px de alto en lugar de 18)
@@ -4387,34 +4855,12 @@ impl App {
                         menu_action(ui, "Acerca de Visual Studio 2026", "", UiAction::ShowAbout, actions);
                     });
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(ws) = &self.workspace {
-                            let name = ws
-                                .solution
-                                .as_ref()
-                                .map(|sol| format!("Solución '{}'", sol.name))
-                                .unwrap_or_else(|| ws.root.display().to_string());
-                            ui.add_space(8.0);
-                            let label = ui.add(
-                                egui::Label::new(
-                                    RichText::new(name)
-                                        .size(11.0)
-                                        .color(theme::TEXT_FAINT),
-                                )
-                                .sense(Sense::click())
-                                .selectable(false),
-                            );
-                            solution_rect = Some(label.rect);
-                        }
-                    });
+                    // El nombre de la solución/proyecto ya no se muestra en la
+                    // barra superior.
                 });
 
                 let main_left = (menus_right + 1.0).min(bar_rect.right());
-                let main_right = solution_rect
-                    .map(|rect| rect.left() - 1.0)
-                    .unwrap_or(bar_rect.right())
-                    .max(main_left)
-                    .min(bar_rect.right());
+                let main_right = bar_rect.right().max(main_left);
                 if main_right > main_left {
                     let rect = Rect::from_min_max(
                         Pos2::new(main_left, bar_rect.min.y),
@@ -4422,18 +4868,6 @@ impl App {
                     );
                     let drag = title_drag_zone(&mut bar_ui, rect, "vcs_title_bar_drag");
                     handle_title_drag(ctx, &drag);
-                }
-                if let Some(rect) = solution_rect {
-                    let gap_left = (rect.right() + 1.0).min(bar_rect.right());
-                    if bar_rect.right() > gap_left {
-                        let rect = Rect::from_min_max(
-                            Pos2::new(gap_left, bar_rect.min.y),
-                            Pos2::new(bar_rect.right(), bar_rect.max.y),
-                        );
-                        let drag =
-                            title_drag_zone(&mut bar_ui, rect, "vcs_title_bar_drag_gap");
-                        handle_title_drag(ctx, &drag);
-                    }
                 }
                 if let Some(control) = window_controls_ui(ui, controls_rect, maximized) {
                     send_window_control(ctx, control, actions);
@@ -4544,6 +4978,7 @@ impl eframe::App for App {
             self.open_from_path(path, ctx);
         }
         self.apply_view_window_size(ctx);
+        self.center_initial_window(ctx);
 
         // 1. Sidecar events.
         let mut sidecar_events = Vec::new();
@@ -4562,6 +4997,12 @@ impl eframe::App for App {
             self.handle_runner_event(event, ctx);
         }
 
+        // 2b. Eventos del chat de IA.
+        self.poll_chat_events(ctx);
+
+        // 2c. Comprobación de .NET en segundo plano.
+        self.poll_dotnet_check();
+
         let mut actions: Vec<UiAction> = Vec::new();
 
         if self.view == View::Update {
@@ -4573,12 +5014,19 @@ impl eframe::App for App {
                 message: check.message.clone(),
                 busy: self.updating,
             });
+            let dotnet_notice = match &self.dotnet_status {
+                DotnetStatus::Missing { reason } => Some(DotnetNotice {
+                    reason: reason.clone(),
+                }),
+                _ => None,
+            };
             if let Some(action) = launch::show(
                 ctx,
                 &mut self.launch,
                 &mut self.recents,
                 self.launch_logo.as_ref(),
                 update_notice.as_ref(),
+                dotnet_notice.as_ref(),
             ) {
                 self.handle_launch_action(action, ctx);
             }
@@ -4595,6 +5043,7 @@ impl eframe::App for App {
             }
 
             let mut explorer_out: Option<explorer::ExplorerOutput> = None;
+            let mut chat_actions: Vec<ChatUiAction> = Vec::new();
             if self.workspace.is_some() {
                 let active_path = self
                     .active
@@ -4610,26 +5059,58 @@ impl eframe::App for App {
                             .inner_margin(egui::Margin::symmetric(6, 6)),
                     )
                     .show(ctx, |ui| {
-                        if let Some(ws) = &self.workspace {
-                            let output = explorer::show(
-                                ui,
-                                &mut self.explorer,
-                                &ws.tree,
-                                &ws.vulnerable,
-                                ws.audit_done,
-                                ws.has_packages,
-                                ws.solution.is_some(),
-                                ws.solution.as_ref().map(|sol| sol.name.as_str()),
-                                active_path.as_deref(),
-                                if ws.git_is_repo {
-                                    ws.git_branch.as_deref()
-                                } else {
-                                    None
-                                },
-                            );
-                            explorer_out = Some(output);
-                        }
+                        // Barra de pestañas fija en la parte inferior del panel.
+                        egui::TopBottomPanel::bottom("vcs_panel_tabs")
+                            .exact_height(26.0)
+                            .show_separator_line(false)
+                            .frame(egui::Frame::NONE.fill(theme::TAB_INACTIVE_BG))
+                            .show_inside(ui, |ui| {
+                                explorer::show_tabs(ui, &mut self.explorer);
+                            });
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE.fill(theme::PANEL_BG))
+                            .show_inside(ui, |ui| {
+                                let tab = self.explorer.active_tab;
+                                match tab {
+                                    PanelTab::Explorer => {
+                                        if let Some(ws) = &self.workspace {
+                                            let output = explorer::show_explorer(
+                                                ui,
+                                                &mut self.explorer,
+                                                &ws.tree,
+                                                &ws.vulnerable,
+                                                ws.audit_done,
+                                                ws.has_packages,
+                                                ws.solution.is_some(),
+                                                ws.solution.as_ref().map(|sol| sol.name.as_str()),
+                                                active_path.as_deref(),
+                                                if ws.git_is_repo {
+                                                    ws.git_branch.as_deref()
+                                                } else {
+                                                    None
+                                                },
+                                            );
+                                            explorer_out = Some(output);
+                                        }
+                                    }
+                                    PanelTab::Chat => {
+                                        chat_actions = chat::show_chat(ui, &mut self.chat);
+                                    }
+                                }
+                            });
                     });
+            }
+            if !chat_actions.is_empty() {
+                for action in chat_actions {
+                    match action {
+                        ChatUiAction::Send => self.send_chat(ctx),
+                        ChatUiAction::Stop => self.stop_chat(),
+                        ChatUiAction::Apply(id) => self.apply_chat_proposal(id, ctx),
+                        ChatUiAction::Dismiss(id) => {
+                            self.chat.proposals.retain(|p| p.id != id);
+                        }
+                    }
+                }
             }
 
             if let Some(out) = explorer_out {
@@ -4680,6 +5161,14 @@ impl eframe::App for App {
 
             self.show_dialogs(ctx, &mut actions);
             self.show_confirm_modal(ctx);
+            // Modal «Crear un proyecto» sobre el IDE, sin cerrar el proyecto actual.
+            if self.launch.create_open {
+                if let Some(action) = launch::show_create_dialog(ctx, &mut self.launch) {
+                    if let LaunchAction::CreateProject(request) = action {
+                        self.start_project_create(request, true);
+                    }
+                }
+            }
 
             if self.dialog == Dialog::None && self.pending_confirm.is_none() {
                 self.show_completion_popup(ctx, popup_anchor, editor_row_height);
@@ -5500,7 +5989,6 @@ impl App {
                         .and_then(|ws| path.strip_prefix(&ws.root).ok().map(|p| p.to_path_buf()))
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| path.display().to_string());
-                    let language = language_label(&name);
                     egui::Frame::NONE
                         .fill(theme::EDITOR_BG)
                         .inner_margin(egui::Margin::symmetric(12, 4))
@@ -5529,23 +6017,6 @@ impl App {
                                             .color(if last { theme::TEXT } else { theme::TEXT_DIM }),
                                     );
                                 }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(language)
-                                            .size(10.5)
-                                            .color(theme::TEXT_FAINT),
-                                    );
-                                    ui.label(
-                                        RichText::new("·")
-                                            .size(10.5)
-                                            .color(theme::TEXT_FAINT),
-                                    );
-                                    ui.label(
-                                        RichText::new("UTF-8")
-                                            .size(10.5)
-                                            .color(theme::TEXT_FAINT),
-                                    );
-                                });
                             });
                         });
                 }
@@ -5631,7 +6102,30 @@ impl App {
         }
     }
 
-    fn show_empty_state(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
+    fn show_empty_state(&mut self, ui: &mut egui::Ui, _actions: &mut Vec<UiAction>) {
+        // Sin archivos abiertos solo se muestra el icono de la app (icon.png)
+        // centrado en el espacio disponible.
+        let avail = ui.max_rect();
+        // Cuatro veces el tamaño anterior (96 → 384 px), ajustado al espacio
+        // disponible, y en un tono más oscuro que el fondo (#151515 sobre #1D1D1D).
+        let side = 384.0f32
+            .min((avail.width() - 32.0).max(32.0))
+            .min((avail.height() - 32.0).max(32.0));
+        let rect = Rect::from_center_size(avail.center(), Vec2::splat(side));
+        if let Some(texture) = self.app_icon.as_ref() {
+            ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::from_rgb(0x15, 0x15, 0x15),
+            );
+        } else {
+            icons::paint(ui.painter(), rect.shrink(side * 0.15), Icon::VSLogo, theme::ACCENT);
+        }
+    }
+
+    #[allow(dead_code)]
+    fn show_empty_state_legacy(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
         let workspace_summary = self.workspace.as_ref().map(|ws| {
             let name = ws
                 .solution
@@ -7749,6 +8243,8 @@ fn secondary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -> eg
 
 const TITLE_BAR_HEIGHT: f32 = 26.0;
 const TITLE_BUTTON_WIDTH: f32 = 45.0;
+/// Alto de la barra de menús del IDE: más espacio arriba y abajo del texto.
+const MENU_BAR_HEIGHT: f32 = 34.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowControl {
@@ -7762,9 +8258,10 @@ fn window_button(
     icon: Icon,
     tooltip: &str,
     danger: bool,
+    height: f32,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(TITLE_BUTTON_WIDTH, TITLE_BAR_HEIGHT),
+        Vec2::new(TITLE_BUTTON_WIDTH, height),
         Sense::click(),
     );
     if response.hovered() {
@@ -7780,7 +8277,8 @@ fn window_button(
     } else {
         theme::TEXT_BRIGHT
     };
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(12.0));
+    // Iconos de minimizar/maximizar/cerrar un 40 % más pequeños (12 → 7,2 px).
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(7.2));
     icons::paint(ui.painter(), icon_rect, icon, color);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -7802,7 +8300,8 @@ fn window_controls_ui(
     controls.set_clip_rect(rect.intersect(ui.clip_rect()));
 
     let mut clicked = None;
-    if window_button(&mut controls, Icon::WindowClose, "Cerrar", true).clicked() {
+    let height = rect.height().max(TITLE_BAR_HEIGHT);
+    if window_button(&mut controls, Icon::WindowClose, "Cerrar", true, height).clicked() {
         clicked = Some(WindowControl::Close);
     }
     let (icon, tooltip) = if maximized {
@@ -7810,10 +8309,10 @@ fn window_controls_ui(
     } else {
         (Icon::Maximize, "Maximizar")
     };
-    if window_button(&mut controls, icon, tooltip, false).clicked() {
+    if window_button(&mut controls, icon, tooltip, false, height).clicked() {
         clicked = Some(WindowControl::ToggleMaximize);
     }
-    if window_button(&mut controls, Icon::Minimize, "Minimizar", false).clicked() {
+    if window_button(&mut controls, Icon::Minimize, "Minimizar", false, height).clicked() {
         clicked = Some(WindowControl::Minimize);
     }
     clicked
@@ -7856,6 +8355,8 @@ fn tracked_menu_button<R>(
     menus_right: &mut f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    // Separación horizontal entre opciones del menú (estilo VS Code).
+    ui.add_space(4.0);
     let response = ui.menu_button(title, add_contents);
     *menus_right = menus_right.max(response.response.rect.right());
     response
@@ -7965,12 +8466,9 @@ fn show_launch_title_bar(ctx: &egui::Context) {
     let maximized = is_maximized(ctx);
     egui::TopBottomPanel::top("vcs_launch_titlebar")
         .exact_height(TITLE_BAR_HEIGHT)
-        // La línea separadora toma el color del fondo (#222222) en la ventana de inicio.
-        .frame(
-            egui::Frame::NONE
-                .fill(theme::LAUNCH_BG)
-                .stroke(Stroke::new(1.0_f32, theme::LAUNCH_BG)),
-        )
+        // Sin borde ni línea separadora: la barra de título se funde con el
+        // fondo #222222 de la ventana de inicio.
+        .frame(egui::Frame::NONE.fill(theme::LAUNCH_BG))
         .show_separator_line(false)
         .show(ctx, |ui| {
             let row_rect = ui.max_rect();
@@ -8069,6 +8567,7 @@ fn fit_text(ui: &egui::Ui, text: &str, font: &FontId, max_width: f32) -> String 
     result
 }
 
+#[allow(dead_code)]
 fn language_label(name: &str) -> &'static str {
     let ext = Path::new(name)
         .extension()
@@ -8535,6 +9034,15 @@ fn batch_invocation(bat: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
             return (PathBuf::from("cmd.exe"), full);
         }
     }
+    #[cfg(not(windows))]
+    {
+        // En Linux los scripts .sh pueden no tener el bit de ejecución.
+        if solution::extension(bat) == "sh" {
+            let mut full = vec![bat.to_string_lossy().to_string()];
+            full.extend(args.iter().cloned());
+            return (PathBuf::from("sh"), full);
+        }
+    }
     (bat.to_path_buf(), args.to_vec())
 }
 
@@ -8620,44 +9128,18 @@ fn process_line_color(kind: JobKind, line: &str, stderr: bool) -> Color32 {
 
 fn reveal_in_file_explorer(path: &Path) {
     let path = solution::normalize(path);
-    #[cfg(windows)]
-    {
-        let mut command = std::process::Command::new("explorer.exe");
-        if path.is_file() {
-            command.arg(format!("/select,{}", path.display()));
-        } else {
-            command.arg(&path);
-        }
-        let _ = command.spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        let target = if path.is_dir() {
-            path
-        } else {
-            path.parent().map(Path::to_path_buf).unwrap_or(path)
-        };
-        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
-    }
+    let is_file = path.is_file();
+    let (program, args) = crate::platform::reveal_command(&path, is_file);
+    let _ = std::process::Command::new(program).args(args).spawn();
 }
 
 fn open_external_url(url: &str) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
+    let (program, args) = crate::platform::open_url_command(url);
+    let _ = std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn severity_label(severity: &str) -> &'static str {

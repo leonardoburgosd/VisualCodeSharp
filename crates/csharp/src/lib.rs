@@ -267,6 +267,145 @@ fn parse_message(line: &str) -> Option<Event> {
 
 // ------------------------------------------------------------------ discovery helpers
 
+/// Versión mayor del entorno de ejecución .NET que necesita RoslynBridge.
+pub const SIDECAR_RUNTIME_MAJOR: u32 = 10;
+
+/// Resultado de comprobar si el equipo tiene .NET para el sidecar Roslyn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DotnetStatus {
+    Checking,
+    Available { path: String, version: String },
+    Missing { reason: String },
+}
+
+impl DotnetStatus {
+    pub fn is_missing(&self) -> bool {
+        matches!(self, DotnetStatus::Missing { .. })
+    }
+}
+
+/// Candidatos de `dotnet` en orden de preferencia. Incluye `VCS_DOTNET`, la
+/// instalación por usuario y las rutas habituales de Windows o Unix.
+fn dotnet_candidates(
+    is_windows: bool,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(PathBuf, Option<PathBuf>)> {
+    let mut out: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !out.iter().any(|(p, _)| p == &path) {
+            let root = path.parent().map(Path::to_path_buf);
+            out.push((path, root));
+        }
+    };
+    if let Some(explicit) = get("VCS_DOTNET").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(explicit);
+        if path.exists() {
+            push(path);
+        }
+    }
+    let home = get("USERPROFILE").or_else(|| get("HOME"));
+    if let Some(home) = home.filter(|v| !v.is_empty()) {
+        let exe = if is_windows { "dotnet.exe" } else { "dotnet" };
+        let candidate = PathBuf::from(home).join(".dotnet").join(exe);
+        if candidate.exists() {
+            push(candidate);
+        }
+    }
+    if is_windows {
+        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(base) = get(var).filter(|v| !v.is_empty()) {
+                let candidate = PathBuf::from(base).join("dotnet").join("dotnet.exe");
+                if candidate.exists() {
+                    push(candidate);
+                }
+            }
+        }
+    } else {
+        for candidate in [
+            "/usr/share/dotnet/dotnet",
+            "/usr/lib/dotnet/dotnet",
+            "/usr/local/share/dotnet/dotnet",
+            "/usr/bin/dotnet",
+            "/snap/bin/dotnet",
+        ] {
+            let path = PathBuf::from(candidate);
+            if path.exists() {
+                push(path);
+            }
+        }
+    }
+    // Último recurso: el `dotnet` que esté en PATH.
+    push(PathBuf::from("dotnet"));
+    out
+}
+
+/// Busca en la salida de `dotnet --list-runtimes` un runtime
+/// `Microsoft.NETCore.App` de la versión mayor que necesita el sidecar.
+pub fn runtime_version_for_sidecar(output: &str) -> Option<String> {
+    let prefix = format!("{SIDECAR_RUNTIME_MAJOR}.");
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("Microsoft.NETCore.App") {
+            if let Some(version) = parts.next() {
+                if version.starts_with(&prefix) {
+                    return Some(version.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn probe_dotnet(path: &Path) -> std::io::Result<String> {
+    let mut cmd = Command::new(path);
+    cmd.arg("--list-runtimes")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "dotnet --list-runtimes falló",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Comprueba si hay .NET 10 disponible para iniciar el sidecar Roslyn.
+/// Es bloqueante: el llamador debe ejecutarlo en un hilo de fondo.
+pub fn detect_dotnet() -> DotnetStatus {
+    let get = |key: &str| std::env::var(key).ok();
+    let mut host_found = false;
+    for (path, _) in dotnet_candidates(cfg!(windows), &get) {
+        let Ok(output) = probe_dotnet(&path) else {
+            continue;
+        };
+        host_found = true;
+        if let Some(version) = runtime_version_for_sidecar(&output) {
+            return DotnetStatus::Available {
+                path: path.to_string_lossy().to_string(),
+                version,
+            };
+        }
+    }
+    let reason = if host_found {
+        format!(
+            "Se encontró .NET, pero falta el entorno de ejecución .NET {SIDECAR_RUNTIME_MAJOR}. Sin él no funcionan Roslyn, la depuración ni las pruebas."
+        )
+    } else {
+        format!(
+            "No se encontró .NET {SIDECAR_RUNTIME_MAJOR} en este equipo. Sin él no funcionan Roslyn, la depuración ni las pruebas."
+        )
+    };
+    DotnetStatus::Missing { reason }
+}
+
 /// Locates the .NET host: `VCS_DOTNET`, the per-user install (`~/.dotnet`), or PATH.
 pub fn find_dotnet() -> (PathBuf, Option<PathBuf>) {
     if let Ok(explicit) = std::env::var("VCS_DOTNET") {
@@ -290,6 +429,23 @@ pub fn find_dotnet() -> (PathBuf, Option<PathBuf>) {
         }
     }
 
+    #[cfg(not(windows))]
+    {
+        for candidate in [
+            "/usr/share/dotnet/dotnet",
+            "/usr/lib/dotnet/dotnet",
+            "/usr/local/share/dotnet/dotnet",
+            "/usr/bin/dotnet",
+            "/snap/bin/dotnet",
+        ] {
+            let path = PathBuf::from(candidate);
+            if path.exists() {
+                let root = path.parent().map(Path::to_path_buf);
+                return (path, root);
+            }
+        }
+    }
+
     (PathBuf::from("dotnet"), None)
 }
 
@@ -304,8 +460,21 @@ pub fn locate_sidecar() -> Option<PathBuf> {
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for rel in ["sidecar/RoslynBridge.dll", "RoslynBridge.dll"] {
-                let candidate = dir.join(rel);
+            let mut candidates: Vec<PathBuf> = vec![
+                dir.join("sidecar/RoslynBridge.dll"),
+                dir.join("RoslynBridge.dll"),
+            ];
+            // Instalación Linux: bin/visualcodesharp + lib/visualcodesharp/sidecar.
+            if let Some(prefix) = dir.parent() {
+                candidates.push(
+                    prefix
+                        .join("lib")
+                        .join("visualcodesharp")
+                        .join("sidecar")
+                        .join("RoslynBridge.dll"),
+                );
+            }
+            for candidate in candidates {
                 if candidate.exists() {
                     return Some(candidate);
                 }
@@ -387,6 +556,35 @@ mod tests {
         assert!(parsed.symbol.is_none());
         assert!(!parsed.metadata);
         assert_eq!(parsed.reason.as_deref(), Some("noSymbol"));
+    }
+
+    #[test]
+    fn runtime_version_detects_net10_only() {
+        let with_net10 = "Microsoft.NETCore.App 8.0.11 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 10.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.AspNetCore.App 10.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\n";
+        assert_eq!(runtime_version_for_sidecar(with_net10).as_deref(), Some("10.0.0"));
+
+        let only_net8 = "Microsoft.NETCore.App 8.0.11 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\n";
+        assert!(runtime_version_for_sidecar(only_net8).is_none());
+
+        let only_desktop = "Microsoft.WindowsDesktop.App 10.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\n";
+        assert!(runtime_version_for_sidecar(only_desktop).is_none());
+    }
+
+    #[test]
+    fn windows_candidates_include_program_files() {
+        let get = |key: &str| match key {
+            "ProgramFiles" => Some("C:\\Program Files".to_string()),
+            "ProgramFiles(x86)" => Some("C:\\Program Files (x86)".to_string()),
+            _ => None,
+        };
+        let candidates = dotnet_candidates(true, &get);
+        assert!(candidates
+            .iter()
+            .any(|(p, _)| p == &PathBuf::from("C:\\Program Files\\dotnet\\dotnet.exe")));
+        assert!(candidates
+            .iter()
+            .any(|(p, _)| p == &PathBuf::from("C:\\Program Files (x86)\\dotnet\\dotnet.exe")));
+        assert_eq!(candidates.last().unwrap().0, PathBuf::from("dotnet"));
     }
 
     #[test]
