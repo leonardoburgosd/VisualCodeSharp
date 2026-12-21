@@ -269,7 +269,7 @@ pub struct App {
     last_view: View,
     launch: LaunchState,
     recents: Recents,
-    /// VCS wordmark texture shown in the launch window header.
+    /// App icon texture shown in the launch window header.
     launch_logo: Option<egui::TextureHandle>,
     app_icon: Option<egui::TextureHandle>,
     started: Instant,
@@ -5540,7 +5540,7 @@ impl App {
 
                 let mut menus_right = bar_rect.left();
                 egui::menu::bar(&mut bar_ui, |ui| {
-                    // Logotipo «VCS» (icon.png) en la barra de menús del IDE:
+                    // Icono de la app (icon.png) en la barra de menús del IDE:
                     // 40 % más pequeño que antes (11 px de alto en lugar de 18)
                     // con margen a ambos lados para que no quede pegado a «Archivo»
                     // ni al borde de la ventana.
@@ -5930,6 +5930,8 @@ impl eframe::App for App {
 
             if self.bottom_visible {
                 self.show_bottom_panel(ctx);
+            } else if self.workspace.is_some() {
+                self.show_bottom_tabs(ctx);
             }
 
             let mut explorer_out: Option<explorer::ExplorerOutput> = None;
@@ -6237,6 +6239,28 @@ impl App {
         let mut git_init = false;
         let mut git_select = false;
         let has_workspace = self.workspace.is_some();
+        let app_icon = self.app_icon.clone();
+        let audit_running = self
+            .workspace
+            .as_ref()
+            .map(|ws| ws.audit_running)
+            .unwrap_or(false);
+        // Mientras hay comprobaciones o trabajos en segundo plano se muestra su
+        // texto; al terminar todo la barra dice simplemente «Listo».
+        let busy = self.workspace_loading
+            || !self.pending.is_empty()
+            || !jobs.is_empty()
+            || audit_running
+            || self.dotnet_check_job.is_some()
+            || self.sidecar_start_pending;
+        let status_text = if busy {
+            self.status.clone()
+        } else {
+            "Listo".to_string()
+        };
+        let git_info = self.workspace.as_ref().map(|ws| {
+            (ws.git_is_repo, ws.git_branch.clone(), ws.git_dirty)
+        });
         egui::TopBottomPanel::bottom("vcs_status")
             .exact_height(26.0)
             .frame(
@@ -6247,8 +6271,18 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    if let Some(texture) = &app_icon {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                        ui.painter().image(
+                            texture.id(),
+                            rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.add_space(5.0);
+                    }
                     ui.label(
-                        RichText::new(&self.status)
+                        RichText::new(&status_text)
                             .size(11.5)
                             .color(theme::TEXT),
                     );
@@ -6263,32 +6297,10 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new("C#").size(11.0).color(theme::TEXT));
-                        status_sep(ui);
-                        if let Some(doc) = self.active.and_then(|i| self.docs.get(i)) {
-                            let (line, col) = doc.char_to_line_col(doc.cursor);
-                            ui.label(
-                                RichText::new(format!("Ln {}, Col {}", line + 1, col + 1))
-                                    .size(11.0)
-                                    .color(theme::TEXT),
-                            );
-                            status_sep(ui);
-                        }
-                        ui.label(
-                            RichText::new(&self.config)
-                                .size(11.0)
-                                .color(theme::TEXT_DIM),
-                        );
-                        status_sep(ui);
-
-                        // Source control area.
-                        let git_info = self.workspace.as_ref().map(|ws| {
-                            (ws.git_is_repo, ws.git_branch.clone(), ws.git_dirty)
-                        });
-                        match git_info {
+                        match &git_info {
                             Some((true, branch, dirty)) => {
-                                let branch = branch.unwrap_or_else(|| "HEAD".into());
-                                let text = if dirty {
+                                let branch = branch.clone().unwrap_or_else(|| "HEAD".into());
+                                let text = if *dirty {
                                     format!("{branch} *")
                                 } else {
                                     branch
@@ -6312,41 +6324,23 @@ impl App {
                                 }
                             }
                             _ => {
-                                let select = ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new("Seleccionar repositorio")
-                                                .size(11.0)
-                                                .color(theme::TEXT_DIM),
-                                        )
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Abrir el panel de Git o seleccionar un repositorio");
-                                if select.clicked() {
+                                if status_link(
+                                    ui,
+                                    Icon::Git,
+                                    "Seleccionar repositorio",
+                                    Icon::ChevronDown,
+                                    "Abrir el panel de Git o seleccionar un repositorio",
+                                ) {
                                     git_select = true;
                                 }
-                                ui.label(
-                                    RichText::new("|")
-                                        .size(11.0)
-                                        .color(theme::TEXT_FAINT),
-                                );
-                                let add = ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new("Agregar al control de código fuente")
-                                                .size(11.0)
-                                                .color(theme::TEXT),
-                                        )
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Inicializar un repositorio Git en esta carpeta");
-                                if add.clicked() {
+                                if status_link(
+                                    ui,
+                                    Icon::ArrowUp,
+                                    "Agregar al control de código fuente",
+                                    Icon::ChevronUp,
+                                    "Inicializar un repositorio Git en esta carpeta",
+                                ) {
                                     git_init = true;
-                                }
-                                if icons::small_button(ui, Icon::Git, "Control de código fuente", true).clicked() {
-                                    git_select = true;
                                 }
                             }
                         }
@@ -6376,18 +6370,38 @@ impl App {
         }
     }
 
+    /// Pestañas «Lista de errores» y «Salida» cuando el panel está plegado,
+    /// directamente sobre la barra de estado. Un clic abre el panel en esa vista.
+    fn show_bottom_tabs(&mut self, ctx: &egui::Context) {
+        let mut set_tab: Option<BottomTab> = None;
+        egui::TopBottomPanel::bottom("vcs_bottom_tabs")
+            .exact_height(24.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(10, 2))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if bottom_tab_label(ui, "Lista de errores", false).clicked() {
+                        set_tab = Some(BottomTab::Errors);
+                    }
+                    if bottom_tab_label(ui, "Salida", false).clicked() {
+                        set_tab = Some(BottomTab::Output);
+                    }
+                });
+            });
+        if let Some(tab) = set_tab {
+            self.bottom_tab = tab;
+            self.bottom_visible = true;
+        }
+    }
+
     fn show_bottom_panel(&mut self, ctx: &egui::Context) {
         let rows = self.collect_error_rows();
-        let error_count = rows
-            .iter()
-            .filter(|r| r.severity == ErrSeverity::Error)
-            .count();
-        let warning_count = rows
-            .iter()
-            .filter(|r| r.severity == ErrSeverity::Warning)
-            .count();
         let mut clicked_error: Option<ErrorRow> = None;
-        let mut close_panel = false;
+        let mut hide_panel = false;
         let mut clear_logs = false;
         let mut set_tab: Option<BottomTab> = None;
 
@@ -6404,39 +6418,23 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let errors_selected = self.bottom_tab == BottomTab::Errors;
-                    let errors_label = ui.selectable_label(
-                        errors_selected,
-                        RichText::new("Lista de errores")
-                            .size(12.0)
-                            .color(if errors_selected { theme::TEXT_BRIGHT } else { theme::TEXT_DIM }),
-                    );
-                    if errors_label.clicked() {
-                        set_tab = Some(BottomTab::Errors);
+                    if bottom_tab_label(ui, "Lista de errores", errors_selected).clicked() {
+                        if errors_selected {
+                            hide_panel = true;
+                        } else {
+                            set_tab = Some(BottomTab::Errors);
+                        }
                     }
-                    icons::row_icon(ui, Icon::Error, 12.0);
-                    ui.label(RichText::new(error_count.to_string()).size(11.0).color(ERROR));
-                    icons::row_icon(ui, Icon::Warning, 12.0);
-                    ui.label(
-                        RichText::new(warning_count.to_string())
-                            .size(11.0)
-                            .color(WARNING),
-                    );
-
                     let output_selected = self.bottom_tab == BottomTab::Output;
-                    let output_label = ui.selectable_label(
-                        output_selected,
-                        RichText::new("Salida")
-                            .size(12.0)
-                            .color(if output_selected { theme::TEXT_BRIGHT } else { theme::TEXT_DIM }),
-                    );
-                    if output_label.clicked() {
-                        set_tab = Some(BottomTab::Output);
+                    if bottom_tab_label(ui, "Salida", output_selected).clicked() {
+                        if output_selected {
+                            hide_panel = true;
+                        } else {
+                            set_tab = Some(BottomTab::Output);
+                        }
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icons::small_button(ui, Icon::Close, "Cerrar panel", true).clicked() {
-                            close_panel = true;
-                        }
                         if self.bottom_tab == BottomTab::Output {
                             if ui
                                 .add(egui::Button::new(RichText::new("Limpiar").size(11.0)).frame(false))
@@ -6613,7 +6611,7 @@ impl App {
                 }
             });
 
-        if close_panel {
+        if hide_panel {
             self.bottom_visible = false;
         }
         if clear_logs {
@@ -7132,6 +7130,9 @@ impl App {
                     anchor,
                 );
             }
+        }
+        if out.definition_request {
+            self.go_to_definition();
         }
         if let Some(action) = out.completion_action {
             match action {
@@ -9451,6 +9452,88 @@ fn toolbar_sep(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, theme::BORDER);
     ui.add_space(4.0);
+}
+
+/// Pestaña del panel inferior (subrayado en la activa).
+fn bottom_tab_label(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let color = if selected {
+        theme::TEXT_BRIGHT
+    } else {
+        theme::TEXT_DIM
+    };
+    let resp = ui
+        .add(
+            egui::Button::new(RichText::new(label).size(12.0).color(color)).frame(false),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if selected {
+        let rect = resp.rect;
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.min.x, rect.max.y - 1.0),
+                Pos2::new(rect.max.x, rect.max.y),
+            ),
+            0.0,
+            theme::ACCENT,
+        );
+    }
+    resp
+}
+
+/// Enlace de la barra de estado con icono a la izquierda y flecha a la derecha.
+fn status_link(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    trailing: Icon,
+    tooltip: &str,
+) -> bool {
+    let font = FontId::proportional(11.0);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font.clone(), theme::TEXT)
+            .size()
+            .x
+    });
+    let icon_w = 13.0;
+    let gap = 4.0;
+    let trailing_w = 10.0;
+    let height = 18.0;
+    let width = icon_w + gap + text_w + gap + trailing_w;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let color = if response.hovered() {
+        theme::TEXT_BRIGHT
+    } else {
+        theme::TEXT_DIM
+    };
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.min.x + icon_w / 2.0, rect.center().y),
+            Vec2::splat(icon_w),
+        ),
+        icon,
+        color,
+    );
+    ui.painter().text(
+        Pos2::new(rect.min.x + icon_w + gap, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        color,
+    );
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.max.x - trailing_w / 2.0, rect.center().y),
+            Vec2::splat(trailing_w),
+        ),
+        trailing,
+        color,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
 }
 
 fn status_sep(ui: &mut egui::Ui) {

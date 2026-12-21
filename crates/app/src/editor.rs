@@ -63,6 +63,8 @@ pub struct EditorOutput {
     pub cursor_line_bottom: Option<Pos2>,
     /// Rectángulo del editor en pantalla.
     pub editor_rect: Option<Rect>,
+    /// Ctrl+clic sobre un símbolo: abrir su definición.
+    pub definition_request: bool,
 }
 
 /// Texto visible de una lente de referencias.
@@ -253,7 +255,9 @@ pub fn show(
             let text_y = rect.min.y + PAD_Y;
 
             // ---------------------------------------------------------- pointer
-            let shift = ui.input(|i| i.modifiers.shift);
+            let modifiers = ui.input(|i| i.modifiers);
+            let shift = modifiers.shift;
+            let ctrl = modifiers.command || modifiers.ctrl;
             let lens_at = |pos: Pos2| -> Option<(usize, usize)> {
                 if pos.x < text_x - 2.0 {
                     return None;
@@ -270,8 +274,25 @@ pub fn show(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
             }
+            // Ctrl sobre una palabra (clase, método, etc.): puntero de mano y
+            // clic para ir a su definición.
+            let ctrl_word = if ctrl {
+                response.hover_pos().and_then(|pos| {
+                    if pos.x < text_x - 2.0 || lens_at(pos).is_some() {
+                        return None;
+                    }
+                    let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
+                    word_at(doc, idx)
+                })
+            } else {
+                None
+            };
+            if ctrl_word.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             let mut lens_clicked: Option<usize> = None;
             let mut lens_anchor: Option<Pos2> = None;
+            let mut definition_request = false;
             if response.double_clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
                     if lens_at(pos).is_none() {
@@ -310,9 +331,20 @@ pub fn show(
                             ));
                         }
                     } else {
-                        response.request_focus();
                         let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
-                        doc.set_cursor(idx, shift);
+                        if ctrl {
+                            if let Some((start, _)) = word_at(doc, idx) {
+                                response.request_focus();
+                                doc.set_cursor(start, false);
+                                definition_request = true;
+                            } else {
+                                response.request_focus();
+                                doc.set_cursor(idx, shift);
+                            }
+                        } else {
+                            response.request_focus();
+                            doc.set_cursor(idx, shift);
+                        }
                     }
                 }
             }
@@ -954,6 +986,7 @@ pub fn show(
             out.lens_clicked = lens_clicked;
             out.lens_hovered = hovered_lens.map(|(_, count)| count > 0).unwrap_or(false);
             out.lens_anchor = lens_anchor;
+            out.definition_request = definition_request;
             out.cursor_line_bottom = Some(Pos2::new(
                 text_x,
                 text_y + row_map.y_of_line(cursor_line, row_h) + row_h,
@@ -1025,29 +1058,35 @@ fn push_section(
     );
 }
 
-fn select_word_at(doc: &mut Document, idx: usize) {
+/// Rango `(inicio, fin)` de la palabra que contiene `idx`, o `None` si la
+/// posición no está sobre un carácter de palabra.
+fn word_at(doc: &Document, idx: usize) -> Option<(usize, usize)> {
     let len = doc.len_chars();
     let mut idx = idx.min(len);
     if idx == len {
         if idx == 0 {
-            return;
+            return None;
         }
         idx -= 1;
     }
-    let (start, end) = {
-        let rope = doc.rope();
-        if !vcs_core::is_word_char(rope.char(idx)) {
-            return;
-        }
-        let mut start = idx;
-        while start > 0 && vcs_core::is_word_char(rope.char(start - 1)) {
-            start -= 1;
-        }
-        let mut end = idx + 1;
-        while end < len && vcs_core::is_word_char(rope.char(end)) {
-            end += 1;
-        }
-        (start, end)
+    let rope = doc.rope();
+    if !vcs_core::is_word_char(rope.char(idx)) {
+        return None;
+    }
+    let mut start = idx;
+    while start > 0 && vcs_core::is_word_char(rope.char(start - 1)) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < len && vcs_core::is_word_char(rope.char(end)) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn select_word_at(doc: &mut Document, idx: usize) {
+    let Some((start, end)) = word_at(doc, idx) else {
+        return;
     };
     doc.set_cursor(end, false);
     doc.anchor = Some(start);
@@ -1056,6 +1095,17 @@ fn select_word_at(doc: &mut Document, idx: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_at_finds_identifier_bounds() {
+        let doc = Document::from_text("a.cs", "var x = Filters.Add<Validation>();");
+        assert_eq!(word_at(&doc, 8), Some((8, 15)));
+        assert_eq!(word_at(&doc, 17), Some((16, 19)));
+        assert_eq!(word_at(&doc, 20), Some((20, 30)));
+        assert_eq!(word_at(&doc, 7), None);
+        assert_eq!(word_at(&doc, 15), None);
+        assert_eq!(word_at(&doc, doc.len_chars()), None);
+    }
 
     #[test]
     fn lens_text_pluralizes_spansih() {

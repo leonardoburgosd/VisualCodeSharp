@@ -63,6 +63,10 @@
 | 061 | [`061-referencias-codigo-codelens`](061-referencias-codigo-codelens/spec.md) | Referencias del código con CodeLens y panel de referencias | Verificada | 2026-12-20 |
 | 062 | [`062-buscar-flotante-editor`](062-buscar-flotante-editor/spec.md) | Buscador flotante del editor estilo VS Code | Verificada | 2026-12-21 |
 | 063 | [`063-instalador-linux-icono`](063-instalador-linux-icono/spec.md) | Instalador ejecutable de Linux (.run) e icono propio en la barra de tareas | Verificada | 2026-12-21 |
+| 064 | [`064-cambio-icono`](064-cambio-icono/spec.md) | Nuevo icono de la aplicación en todas sus variantes | Verificada | 2026-12-21 |
+| 065 | [`065-ajuste-ancho-buscador`](065-ajuste-ancho-buscador/spec.md) | Ajuste del ancho del cuadro del buscador flotante | Verificada | 2026-12-21 |
+| 066 | [`066-ctrl-clic-definicion`](066-ctrl-clic-definicion/spec.md) | Ctrl+clic con puntero de mano para ir a la definición | Verificada | 2026-12-21 |
+| 067 | [`067-diseno-barra-inferior`](067-diseno-barra-inferior/spec.md) | Nuevo diseño de la barra inferior y pestañas plegables | Verificada | 2026-12-21 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

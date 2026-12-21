@@ -26,7 +26,7 @@ use app::App;
 
 /// Application icon (256x256 PNG with transparency), embedded at compile time.
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
-/// Launch window header logo (VCS wordmark, light tint for the dark theme).
+/// Launch window header logo (app icon, cropped to the white rounded square).
 const LAUNCH_LOGO_PNG: &[u8] = include_bytes!("../assets/launch_logo.png");
 
 fn main() -> eframe::Result {

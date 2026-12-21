@@ -708,7 +708,27 @@ pub fn show_widget(
                         state.replace_visible = !state.replace_visible;
                     }
                     let search_id = Id::new("vcs_find_search");
-                    let field_w = (inner_w - 20.0 - 20.0 * 4.0 - 78.0).max(90.0);
+                    let summary = count_summary(state);
+                    // Solo se reserva el ancho del recuento cuando se dibuja, para
+                    // que el campo llene la fila y el margen derecho sea igual al izquierdo.
+                    let summary_w = summary
+                        .as_ref()
+                        .map(|(text, _)| {
+                            ui.fonts(|fonts| {
+                                fonts
+                                    .layout_no_wrap(
+                                        text.clone(),
+                                        FontId::proportional(10.5),
+                                        theme::TEXT_DIM,
+                                    )
+                                    .size()
+                                    .x
+                            })
+                        })
+                        .unwrap_or(0.0);
+                    let gaps = if summary.is_some() { 5.0 } else { 4.0 };
+                    let field_w =
+                        (inner_w - 20.0 * 4.0 - gaps * 2.0 - summary_w).max(90.0);
                     let search_edit = field(ui, &mut state.query, search_id, "Buscar...", field_w);
                     if search_edit.changed() {
                         outcome.changed = true;
@@ -721,7 +741,7 @@ pub fn show_widget(
                     {
                         state.focus_request = None;
                     }
-                    if let Some((summary, warning)) = count_summary(state) {
+                    if let Some((summary, warning)) = summary {
                         ui.label(
                             RichText::new(summary)
                                 .size(10.5)
@@ -773,7 +793,22 @@ pub fn show_widget(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         let replace_id = Id::new("vcs_find_replace");
-                        let field_w = (inner_w - 60.0 - 34.0).max(80.0);
+                        let button_text = |label: &str| {
+                            ui.fonts(|fonts| {
+                                fonts
+                                    .layout_no_wrap(
+                                        label.to_string(),
+                                        FontId::proportional(10.5),
+                                        theme::TEXT,
+                                    )
+                                    .size()
+                                    .x
+                            })
+                        };
+                        // Ancho del texto más el relleno horizontal del botón (8 px por lado).
+                        let buttons_w = (button_text("Reemplazar") + 16.0)
+                            + (button_text("Todo") + 16.0);
+                        let field_w = (inner_w - buttons_w - 2.0 * 3.0).max(80.0);
                         let replace_edit = field(
                             ui,
                             &mut state.replacement,
@@ -882,9 +917,10 @@ pub fn show_widget(
                         FindScope::Document => "Documento actual",
                         FindScope::Solution => scope_label.unwrap_or("Documento actual"),
                     };
+                    let scope_w = ui.available_width().max(90.0);
                     egui::ComboBox::from_id_salt("vcs_find_scope")
                         .selected_text(RichText::new(scope_text).size(10.5))
-                        .width((inner_w - 160.0).clamp(90.0, 150.0))
+                        .width(scope_w)
                         .show_ui(ui, |ui| {
                             if ui
                                 .selectable_label(

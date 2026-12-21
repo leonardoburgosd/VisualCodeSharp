@@ -405,7 +405,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn top_bar(ui: &mut egui::Ui, launch_logo: Option<&egui::TextureHandle>) {
     ui.horizontal(|ui| {
-        // The VCS wordmark is wide: keep its aspect ratio at 28 px high.
+        // Keep the icon aspect ratio at 28 px high.
         let height = 28.0;
         let width = launch_logo
             .map(|texture| {
