@@ -67,6 +67,7 @@
 | 065 | [`065-ajuste-ancho-buscador`](065-ajuste-ancho-buscador/spec.md) | Ajuste del ancho del cuadro del buscador flotante | Verificada | 2026-12-21 |
 | 066 | [`066-ctrl-clic-definicion`](066-ctrl-clic-definicion/spec.md) | Ctrl+clic con puntero de mano para ir a la definición | Verificada | 2026-12-21 |
 | 067 | [`067-diseno-barra-inferior`](067-diseno-barra-inferior/spec.md) | Nuevo diseño de la barra inferior y pestañas plegables | Verificada | 2026-12-21 |
+| 068 | [`068-icono-oscuro-estado-vacio`](068-icono-oscuro-estado-vacio/spec.md) | Icono oscuro del estado vacío del editor | Verificada | 2026-12-21 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

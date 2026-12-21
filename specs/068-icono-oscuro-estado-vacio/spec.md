@@ -1,0 +1,54 @@
+# Especificación 068 — Icono oscuro del estado vacío del editor
+
+- **Estado:** Verificada
+- **Fecha:** 2026-12-21
+- **Ámbito:** `crates/app/assets/empty_logo.png`, `crates/app/src/app.rs`, `crates/app/src/main.rs`, `README.md`
+- **Relación con otras especificaciones:** complementa la 064 (icono nuevo) solo en el estado vacío del editor; no cambia el icono de la ventana, la barra de tareas, el instalador ni la cabecera de la ventana de inicio.
+
+## 1. Contexto y problema
+
+Cuando el IDE no tiene archivos abiertos, el estado vacío dibuja `icon.png` con un
+tinte casi negro (`#151515` sobre `#1D1D1D`). El cuadro y las cintas quedan casi
+invisibles. El usuario quiere que ese icono se vea como un cuadro negro
+redondeado con las cintas grises claras, según la imagen aportada.
+
+## 2. Objetivos y no objetivos
+
+### Objetivos
+
+- Mostrar en el estado vacío del editor la variante oscura del icono: cuadro negro
+  redondeado con cintas gris claro y esquinas transparentes.
+- Mantener el icono claro (`icon.png`, `launch_logo.png`, `icon.ico`) en el resto
+  de la aplicación.
+
+### Fuera de alcance
+
+- Cambiar la paleta de colores de la interfaz.
+- Cambiar el icono de la ventana, la barra de tareas, el instalador o la
+  cabecera de la ventana de inicio.
+
+## 3. Requisitos funcionales
+
+### FR-001 — Variante oscura del icono
+
+- `crates/app/assets/empty_logo.png` es un PNG RGBA de 256×256 con el recorte del
+  cuadro negro `(181,181)–(843,843)` de la imagen aportada, escalado sin deformar
+  y con las esquinas transparentes.
+
+### FR-002 — Estado vacío del editor
+
+- `crates/app/src/main.rs` incrusta `empty_logo.png` en `EMPTY_LOGO_PNG`.
+- El estado vacío del editor dibuja `empty_logo` sin tinte (`Color32::WHITE`) a
+  384 px como máximo, ajustado al espacio disponible.
+
+### FR-003 — Documentación
+
+- `README.md` describe el icono oscuro del estado vacío y la versión `0.11.0`.
+- El índice `specs/README.md` incluye esta especificación.
+
+## 4. Criterios de aceptación
+
+- **AC-001:** `crates/app/assets/empty_logo.png` es 256×256 RGBA, con cuadro negro, cintas grises y esquinas transparentes.
+- **AC-002:** El estado vacío del editor muestra `empty_logo` sin tinte.
+- **AC-003:** `cargo check --workspace --all-targets` y `cargo test -p visualcodesharp` pasan.
+- **AC-004:** Los artefactos `0.11.0` de Windows y Linux se generan y se anotan en `tasks.md`.

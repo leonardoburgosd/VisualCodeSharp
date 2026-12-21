@@ -272,6 +272,8 @@ pub struct App {
     /// App icon texture shown in the launch window header.
     launch_logo: Option<egui::TextureHandle>,
     app_icon: Option<egui::TextureHandle>,
+    /// Icono del estado vacío del editor (cuadro negro con cintas grises).
+    empty_logo: Option<egui::TextureHandle>,
     started: Instant,
     initial_path: Option<PathBuf>,
     /// La ventana ya se centró en la pantalla en este arranque.
@@ -393,6 +395,7 @@ impl App {
         };
         let launch_logo = load_texture("vcs_launch_logo", crate::LAUNCH_LOGO_PNG);
         let app_icon = load_texture("vcs_app_icon", crate::APP_ICON_PNG);
+        let empty_logo = load_texture("vcs_empty_logo", crate::EMPTY_LOGO_PNG);
         let mut app = Self {
             view: View::Launch,
             last_view: View::Launch,
@@ -400,6 +403,7 @@ impl App {
             recents,
             launch_logo,
             app_icon,
+            empty_logo,
             started: Instant::now(),
                         initial_path,
             center_done: false,
@@ -7171,21 +7175,21 @@ impl App {
     }
 
     fn show_empty_state(&mut self, ui: &mut egui::Ui, _actions: &mut Vec<UiAction>) {
-        // Sin archivos abiertos solo se muestra el icono de la app (icon.png)
-        // centrado en el espacio disponible.
+        // Sin archivos abiertos se muestra el icono oscuro de la app (cuadro
+        // negro con cintas grises) centrado en el espacio disponible.
         let avail = ui.max_rect();
         // Cuatro veces el tamaño anterior (96 → 384 px), ajustado al espacio
-        // disponible, y en un tono más oscuro que el fondo (#151515 sobre #1D1D1D).
+        // disponible.
         let side = 384.0f32
             .min((avail.width() - 32.0).max(32.0))
             .min((avail.height() - 32.0).max(32.0));
         let rect = Rect::from_center_size(avail.center(), Vec2::splat(side));
-        if let Some(texture) = self.app_icon.as_ref() {
+        if let Some(texture) = self.empty_logo.as_ref() {
             ui.painter().image(
                 texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::from_rgb(0x15, 0x15, 0x15),
+                Color32::WHITE,
             );
         } else {
             icons::paint(ui.painter(), rect.shrink(side * 0.15), Icon::VSLogo, theme::ACCENT);

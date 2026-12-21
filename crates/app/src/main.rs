@@ -28,6 +28,8 @@ use app::App;
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 /// Launch window header logo (app icon, cropped to the white rounded square).
 const LAUNCH_LOGO_PNG: &[u8] = include_bytes!("../assets/launch_logo.png");
+/// Icono del estado vacío del editor: cuadro negro con cintas grises (tema oscuro).
+const EMPTY_LOGO_PNG: &[u8] = include_bytes!("../assets/empty_logo.png");
 
 fn main() -> eframe::Result {
     // En Linux, crea el lanzador y el icono del usuario para que la ventana se

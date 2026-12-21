@@ -17,7 +17,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 
 ### Ventana principal
 - Paleta de colores derivada del antiguo logotipo, con el morado oscuro `#443479` como color principal (fondos, selección, paneles, editor y resaltado de sintaxis).
-- Icono propio de la aplicación (`crates/app/assets/icon.png`): cuadro blanco redondeado con cintas de colores, recortado a ese cuadro y con las esquinas transparentes, en la ventana, la barra de tareas, el Administrador de tareas y el instalador.
+- Icono propio de la aplicación (`crates/app/assets/icon.png`): cuadro blanco redondeado con cintas de colores, recortado a ese cuadro y con las esquinas transparentes, en la ventana, la barra de tareas, el Administrador de tareas y el instalador. El estado vacío del editor usa su variante oscura (`crates/app/assets/empty_logo.png`): cuadro negro redondeado con cintas gris claro.
 - Barra de título personalizada sin barra nativa: controles **Minimizar**, **Maximizar/Restaurar** y **Cerrar** integrados al extremo derecho de la fila de menús (26 px, iconos Segoe Fluent, ayuda emergente en español y hover rojo en Cerrar), arrastre de la ventana desde el hueco libre, doble clic para maximizar/restaurar y redimensionado desde los bordes y esquinas con mínimo 1024×640.
 - Barra de menús completa en español: Archivo, Editar, Ver, Git, Proyecto, Compilar, Depurar, Prueba, Analizar, Herramientas, Extensiones, Ventana y Ayuda.
 - Barra de herramientas estilo Visual Studio (navegación, guardar, deshacer/rehacer, buscar, compilar, ejecutar/detener, configuración Debug/Release, búsqueda rápida `Ctrl+Q`).
