@@ -58,4 +58,4 @@
 | Linux | `installers/linux/visualcodesharp-0.3.0-linux-x86_64.tar.gz` | 18 923 051 bytes |
 | Linux | `updates/linux-x86_64/visualcodesharp-0.3.0-linux-x86_64.tar.gz` y `manifest.json` (SHA-256 `d9a2fb0ae962b38b0342de87f30faa978c33f78c7e1ffdc13f6770da30d4a9bf`) | 19 742 822 bytes |
 
-Los manifiestos llevan el commit `4be44ab2eca3b51f95c10735332196e0325dfc21` (el `HEAD` anterior a este cambio).
+Los manifiestos llevan el commit `6568b5b84fa2d3b017a212f82dfef5b156c73ebf` (el commit con la implementación de la spec 062).
