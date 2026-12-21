@@ -958,7 +958,16 @@ pub fn show(
                 text_x,
                 text_y + row_map.y_of_line(cursor_line, row_h) + row_h,
             ));
-            out.editor_rect = Some(rect);
+            // Rectángulo visible del editor en coordenadas de pantalla: el de
+            // `rect` es el del contenido y se desplaza al hacer scroll. El
+            // buscador flotante (062) se ancla a esta zona fija.
+            let visible =
+                Rect::from_min_max(viewport.min + rect.min.to_vec2(), viewport.max + rect.min.to_vec2());
+            out.editor_rect = Some(if visible.width() > 0.0 && visible.height() > 0.0 {
+                visible
+            } else {
+                rect
+            });
         });
 
     out

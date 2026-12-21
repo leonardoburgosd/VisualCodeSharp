@@ -39,6 +39,30 @@
 - [x] **T020** Actualizar `README.md`, la tabla de atajos, `specs/README.md` y el estado de la especificación.
 - [x] **T021** Generar instaladores y paquetes precompilados de actualización con la versión de `Cargo.toml` y anotar la verificación.
 
+- [x] **T022** Corregir el anclaje del widget: el editor expone la zona visible en pantalla (no el rectángulo del contenido que se desplaza) para que el buscador no se mueva al hacer scroll (versión 0.6.0).
+- [x] **T023** Regenerar instaladores y paquetes de actualización con la versión 0.6.0.
+
+## Corrección 0.6.0 — widget fijo al hacer scroll
+
+El buscador se movía hacia arriba al hacer scroll porque `editor.rs` devolvía en `editor_rect` el rectángulo del contenido del `ScrollArea`, que se desplaza con el scroll. Ahora se devuelve el rectángulo visible del editor en coordenadas de pantalla (`viewport` del `ScrollArea` sumado al origen del contenido). El panel de resultados de la solución y la lista de resultados también usan esa posición fija.
+
+| Comprobación | Resultado |
+|---|---|
+| `cargo check --workspace --all-targets` | Correcto (solo el aviso conocido de `rc.exe` y avisos de `dead_code` en Linux) |
+| `cargo test -p visualcodesharp` | Correcto: 44 pruebas |
+| Artefactos de entrega | Ver tabla siguiente |
+
+### Artefactos 0.6.0
+
+| Plataforma | Artefacto | Tamaño |
+|---|---|---|
+| Windows | `installers/windows/VisualCodeSharp-0.6.0-x64.msi` | 13 094 912 bytes |
+| Windows | `updates/windows-x86_64/visualcodesharp-0.6.0-windows-x86_64.zip` y `manifest.json` (SHA-256 `32aec518cdeff496ae4aa930cf61e1eda2f92f37c5d09a8b6cf206cb32236bbf`) | 15 286 242 bytes |
+| Linux | `installers/linux/visualcodesharp-0.6.0-linux-x86_64.tar.gz` y `VisualCodeSharp-0.6.0-linux-x86_64.run` | 18 920 577 y 18 922 565 bytes |
+| Linux | `updates/linux-x86_64/visualcodesharp-0.6.0-linux-x86_64.tar.gz` y `manifest.json` (SHA-256 `306e13f3572a669184dbc4e3ac13bb61f41da7cd2b890fe73f642c725d76c939`) | 19 742 521 bytes |
+
+Los manifiestos llevan el commit `89a12d0c2d99c44fd433873dce7ce9e53edd68df` (el `HEAD` anterior al cambio de versión). El `.run` de Linux se probó con `bash ... --prefix <temp>`: instala binario, sidecar, icono y lanzador. La app con el arreglo no se ejecutó en pantalla: el scroll del widget queda pendiente de comprobar por el usuario.
+
 ## Verificación final
 
 | Comprobación | Resultado |

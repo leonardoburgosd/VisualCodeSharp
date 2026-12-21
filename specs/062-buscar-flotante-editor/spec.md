@@ -47,6 +47,7 @@ El usuario quiere un buscador flotante en la esquina superior derecha del editor
 ### FR-001 — Widget flotante anclado al editor
 
 - `Ctrl+F` y **Editar → Buscar...** abren el widget de búsqueda en la esquina superior derecha del área del editor, con un margen de 8 px respecto del borde superior y del derecho del editor.
+- El widget queda fijo en la esquina superior derecha de la zona visible del editor: al hacer scroll del código (horizontal o vertical) no se mueve en ningún sentido (corrección 0.6.0).
 - El widget es un panel flotante por encima del texto (`egui::Area` con orden superior), no modal: no oscurece el fondo ni bloquea el editor.
 - El widget tiene como máximo 340 px de ancho y este contenido, de arriba abajo:
   1. Fila de búsqueda: botón de alternar reemplazo (chevron hacia abajo si está plegado, hacia arriba si está desplegado), campo **Buscar...**, botón de opciones (lupa o ajustes si no caben), flecha arriba (anterior), flecha abajo (siguiente) y botón `×` (cerrar). En la fila se muestra el recuento de coincidencias a la derecha del campo: «N de M» o «Sin resultados».
@@ -154,7 +155,7 @@ El usuario quiere un buscador flotante en la esquina superior derecha del editor
 
 ## 7. Criterios de aceptación de la iteración
 
-- **AC-001:** `Ctrl+F` abre el widget flotante en la esquina superior derecha del editor con el campo **Buscar...** enfocado; el editor no se oscurece y no se puede arrastrar ni mover.
+- **AC-001:** `Ctrl+F` abre el widget flotante en la esquina superior derecha del editor con el campo **Buscar...** enfocado; el editor no se oscurece y no se puede arrastrar ni mover. Al hacer scroll del código el widget permanece en el mismo lugar de la pantalla.
 - **AC-002:** Al escribir una consulta se ven todas las coincidencias resaltadas, la actual con resaltado fuerte y el recuento «N de M»; `Enter`, `Shift+Enter`, `F3` y `Shift+F3` navegan con salto circular.
 - **AC-003:** `Ctrl+H` abre el widget con la fila de reemplazo desplegada y el foco en **Reemplazar...**; **Reemplazar**, **Reemplazar todo** y `AB` funcionan como en la especificación 002, y **Reemplazar todo** es un único paso de deshacer.
 - **AC-004:** `Aa`, `ab`, `.*` y el selector de ámbito cambian los resultados; **Toda la solución** muestra los resultados agrupados por archivo y al hacer clic abre el archivo en la coincidencia.
