@@ -20,3 +20,6 @@ rfd = "0.15"
 tree-sitter = "0.25"
 tree-sitter-c-sharp = "0.23"
 streaming-iterator = "0.1"
+# Ya está en Cargo.lock (dependencia transitiva); se usa para la opción `.*`
+# del buscador flotante (spec 062).
+regex = "1"

@@ -186,6 +186,8 @@ pub fn show(
     highlight: &HighlightState,
     diagnostics: &[Diagnostic],
     lenses: &[CodeLens],
+    matches: &[(usize, usize)],
+    current_match: Option<(usize, usize)>,
     popup_active: bool,
     scroll_to_cursor: bool,
 ) -> EditorOutput {
@@ -645,6 +647,45 @@ pub fn show(
                     0.0,
                     theme::EDITOR_CURRENT_LINE,
                 );
+            }
+
+            // Resaltado de las coincidencias del buscador flotante.
+            if !matches.is_empty() {
+                for &(start, end) in matches {
+                    if end <= start {
+                        continue;
+                    }
+                    let (start_line, _) = doc.char_to_line_col(start);
+                    let (end_line, _) = doc.char_to_line_col(end);
+                    let fill = if Some((start, end)) == current_match {
+                        theme::FIND_CURRENT_BG
+                    } else {
+                        theme::FIND_MATCH_BG
+                    };
+                    for line in start_line..=end_line {
+                        let visual_row = row_map.line_row(line);
+                        if visual_row < first_row || visual_row >= last_row {
+                            continue;
+                        }
+                        let (line_start, line_end) = doc.line_char_range(line);
+                        let s = start.max(line_start);
+                        let e = end.min(line_end);
+                        if e <= s {
+                            continue;
+                        }
+                        let x0 = text_x + (s - line_start) as f32 * char_w;
+                        let x1 = text_x + (e - line_start) as f32 * char_w;
+                        let y = text_y + row_map.y_of_line(line, row_h);
+                        painter.rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(x0, y),
+                                Pos2::new(x1.max(x0 + 1.0), y + row_h),
+                            ),
+                            0.0,
+                            fill,
+                        );
+                    }
+                }
             }
 
             // Selection background.

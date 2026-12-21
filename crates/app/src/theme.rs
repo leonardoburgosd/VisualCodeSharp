@@ -165,6 +165,12 @@ pub const TEXT_LINK: Color32 = Color32::from_rgb(0x4F, 0xA8, 0xFF);
 /// Resaltado de la aparición del símbolo dentro del panel de referencias.
 pub const REFERENCE_MATCH_BG: Color32 = Color32::from_rgb(0x26, 0x4F, 0x8A);
 
+/// Fondo tenue de las coincidencias del buscador flotante.
+pub const FIND_MATCH_BG: Color32 = Color32::from_rgba_premultiplied(0x5A, 0x4A, 0x18, 0x99);
+
+/// Fondo de la coincidencia actual del buscador flotante.
+pub const FIND_CURRENT_BG: Color32 = Color32::from_rgb(0x8A, 0x6A, 0x1E);
+
 
 pub const FONT_UI: &str = "segoe-ui";
 

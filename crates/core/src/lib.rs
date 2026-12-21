@@ -717,6 +717,19 @@ impl Document {
         found.map(|idx| (idx, idx + needle.len()))
     }
 
+    /// Todas las coincidencias no solapadas de `query` en el documento, como
+    /// rangos de índices de `char` ordenados de izquierda a derecha.
+    pub fn find_all(&self, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+        let needle_raw: Vec<char> = query.chars().collect();
+        if needle_raw.is_empty() {
+            return Vec::new();
+        }
+        let original: Vec<char> = self.rope.chars().collect();
+        let hay = fold_chars(&original, case_sensitive);
+        let needle = fold_chars(&needle_raw, case_sensitive);
+        find_all_non_overlapping(&hay, &needle)
+    }
+
     /// Whether the current selection has exactly the same text as `query`.
     pub fn selection_matches(&self, query: &str, case_sensitive: bool) -> bool {
         let Some((start, end)) = self.selection() else {
@@ -1080,6 +1093,15 @@ mod tests {
         assert!(!doc.selection_matches("", false));
         doc.set_cursor(5, false);
         assert!(!doc.selection_matches("foo", false));
+    }
+
+    #[test]
+    fn find_all_returns_non_overlapping_matches() {
+        let doc = Document::from_text(PathBuf::from("x.cs"), "foo bar FOO\nfoofoo");
+        assert_eq!(doc.find_all("foo", false), vec![(0, 3), (8, 11), (12, 15), (15, 18)]);
+        assert_eq!(doc.find_all("FOO", true), vec![(8, 11)]);
+        assert!(doc.find_all("", false).is_empty());
+        assert!(doc.find_all("zzz", false).is_empty());
     }
 
     #[test]

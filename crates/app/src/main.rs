@@ -4,6 +4,7 @@ mod app;
 mod chat;
 mod editor;
 mod explorer;
+mod find;
 mod highlight;
 mod icons;
 mod json_icon;

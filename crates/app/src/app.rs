@@ -20,6 +20,7 @@ use vcs_csharp::{
 use crate::chat::{self, ChatMessage, ChatRole, ChatState, ChatUiAction};
 use crate::editor::{self, CompletionAction};
 use crate::explorer::{self, ExplorerState, PanelTab};
+use crate::find::{self, FindAction, FindFocus, FindOptions, FindScope, FindWidget};
 use crate::highlight::{HighlightState, Highlighter, COL_TEXT};
 use crate::icons::{self, Icon};
 use crate::launch::{
@@ -123,7 +124,6 @@ enum Dialog {
     NuGet,
     Emulator,
     Git,
-    Find,
     GoToLine,
 }
 
@@ -191,6 +191,7 @@ enum UiAction {
     Find,
     Replace,
     FindNext,
+    FindPrevious,
     GoToLine,
     GoToDefinition,
     FindReferences,
@@ -332,12 +333,10 @@ pub struct App {
     git_commit_message: String,
     git_status_buffer: String,
     quick_search: String,
-    // Find / Replace / GoTo
-    find_query: String,
-    find_replace: String,
-    find_case_sensitive: bool,
-    find_message: String,
-    find_focus_replace: bool,
+    // Buscador flotante / Ir a línea
+    find: FindWidget,
+    find_rx: Option<std::sync::mpsc::Receiver<find::SolutionSearchOutcome>>,
+    find_search_key: Option<(String, FindOptions)>,
     goto_query: String,
     chord_prefix: Option<Instant>,
 
@@ -455,11 +454,9 @@ impl App {
             git_commit_message: String::new(),
             git_status_buffer: String::new(),
             quick_search: String::new(),
-            find_query: String::new(),
-            find_replace: String::new(),
-            find_case_sensitive: false,
-            find_message: String::new(),
-            find_focus_replace: false,
+            find: FindWidget::default(),
+            find_rx: None,
+            find_search_key: None,
             goto_query: String::new(),
             chord_prefix: None,
             runner: Runner::new(cc.egui_ctx.clone()),
@@ -2725,10 +2722,100 @@ impl App {
         self.invalidate_completion();
     }
 
-    fn open_find_dialog(&mut self, focus_replace: bool) {
-        self.find_focus_replace = focus_replace;
-        self.find_message.clear();
-        self.open_dialog(Dialog::Find);
+    fn open_find_widget(&mut self, focus_replace: bool, ctx: &egui::Context) {
+        self.find.open_with(focus_replace);
+        self.chord_prefix = None;
+        self.invalidate_completion();
+        self.find_rx = None;
+        self.find_search_key = None;
+        self.refresh_find(ctx, true);
+        self.ensure_solution_search(ctx);
+        ctx.request_repaint();
+    }
+
+    fn close_find_widget(&mut self, ctx: &egui::Context) {
+        self.find.close();
+        self.find_rx = None;
+        self.find_search_key = None;
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+    }
+
+    fn refresh_find(&mut self, ctx: &egui::Context, select: bool) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            self.find.matches.clear();
+            self.find.current = None;
+            return;
+        };
+        let key = solution::path_key(&self.docs[idx].path);
+        let rev = self.docs[idx].revision;
+        let sig = (
+            key,
+            rev,
+            self.find.query.clone(),
+            self.find.options,
+            self.find.scope,
+        );
+        if self.find.last_sig.as_ref() == Some(&sig) {
+            return;
+        }
+        self.find.last_sig = Some(sig);
+        self.find.error = None;
+        if self.find.query.is_empty() {
+            self.find.matches.clear();
+            self.find.current = None;
+            return;
+        }
+        let text = self.docs[idx].text();
+        match find::find_matches(&text, &self.find.query, &self.find.options) {
+            Ok(matches) => {
+                self.find.matches = matches;
+                if self.find.scope == FindScope::Solution {
+                    // En la solución solo se resaltan las del documento activo.
+                    self.find.current = None;
+                } else if !select
+                    && self
+                        .find
+                        .current
+                        .map(|i| i < self.find.matches.len())
+                        .unwrap_or(false)
+                {
+                    // Se mantiene el índice actual si sigue vigente.
+                } else {
+                    let anchor = self.docs[idx]
+                        .selection()
+                        .map(|(start, _)| start)
+                        .unwrap_or(self.docs[idx].cursor);
+                    match find::pick_match_from(&self.find.matches, anchor, true) {
+                        Some(i) => self.select_find_match(idx, i),
+                        None => self.find.current = None,
+                    }
+                }
+            }
+            Err(message) => {
+                self.find.matches.clear();
+                self.find.current = None;
+                self.find.error = Some(message);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn select_find_match(&mut self, idx: usize, match_index: usize) {
+        let Some(&(start, end)) = self.find.matches.get(match_index) else {
+            return;
+        };
+        let doc = &mut self.docs[idx];
+        let len = doc.len_chars();
+        let start = start.min(len);
+        let end = end.min(len).max(start);
+        doc.set_cursor(start, false);
+        if end > start {
+            doc.set_cursor(end, true);
+        }
+        self.scroll_to_cursor = true;
+        self.find.current = Some(match_index);
+        let (line, col) = doc.char_to_line_col(start);
+        self.set_status(format!("Coincidencia en L{}, C{}", line + 1, col + 1));
     }
 
     fn open_emulator_dialog(&mut self) {
@@ -2737,30 +2824,33 @@ impl App {
         self.spawn_avd_list();
     }
 
-    fn find_next(&mut self) {
-        let query = self.find_query.clone();
-        if query.is_empty() {
-            self.open_find_dialog(false);
+    fn find_navigate(&mut self, ctx: &egui::Context, forward: bool) {
+        if self.find.query.is_empty() {
+            self.open_find_widget(false, ctx);
+            return;
+        }
+        self.refresh_find(ctx, false);
+        if let Some(err) = &self.find.error {
+            self.set_status(err.clone());
+            return;
+        }
+        if self.find.scope == FindScope::Solution {
             return;
         }
         let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
             self.set_status("No hay ningún documento activo");
             return;
         };
-        let cursor = self.docs[idx].cursor;
-        let selection = self.docs[idx].selection();
-        let from = selection.map(|(_, end)| end).unwrap_or(cursor);
-        let found = self.docs[idx].find(&query, from, self.find_case_sensitive);
-        if let Some((start, end)) = found {
-            self.docs[idx].set_cursor(start, false);
-            self.docs[idx].set_cursor(end, true);
-            self.scroll_to_cursor = true;
-            let (line, col) = self.docs[idx].char_to_line_col(start);
-            self.set_status(format!("Coincidencia en L{}, C{}", line + 1, col + 1));
-            self.completion = None;
-            self.completion_seq += 1;
-        } else {
-            self.set_status(format!("No se encontró «{query}»"));
+        match find::next_index(self.find.current, self.find.matches.len(), forward) {
+            Some(next) => {
+                self.select_find_match(idx, next);
+                self.completion = None;
+                self.completion_seq += 1;
+            }
+            None => {
+                let query = self.find.query.clone();
+                self.set_status(format!("No se encontró «{query}»"));
+            }
         }
     }
 
@@ -2776,91 +2866,301 @@ impl App {
     }
 
     fn replace_next(&mut self, ctx: &egui::Context) {
-        let query = self.find_query.clone();
+        if self.find.scope != FindScope::Document {
+            self.set_status("El reemplazo solo está disponible en el documento actual");
+            return;
+        }
+        let query = self.find.query.clone();
         if query.is_empty() {
-            self.find_message = "Escribe el texto que quieres buscar".into();
-            self.set_status(self.find_message.clone());
+            self.find.error = Some("Escribe el texto que quieres buscar".into());
+            self.set_status("Escribe el texto que quieres buscar");
             return;
         }
         let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
-            self.find_message = "No hay ningún documento activo".into();
-            self.set_status(self.find_message.clone());
+            self.set_status("No hay ningún documento activo");
             return;
         };
-        let replacement = self.find_replace.clone();
-        let case_sensitive = self.find_case_sensitive;
-
-        if self.docs[idx].selection_matches(&query, case_sensitive) {
-            let Some((start, end)) = self.docs[idx].selection() else {
+        self.refresh_find(ctx, false);
+        if let Some(err) = &self.find.error {
+            self.set_status(err.clone());
+            return;
+        }
+        let text = self.docs[idx].text();
+        let replacement = self.find.replacement.clone();
+        let options = self.find.options;
+        let matches = match find::find_matches(&text, &query, &options) {
+            Ok(m) => m,
+            Err(msg) => {
+                self.find.error = Some(msg.clone());
+                self.set_status(msg);
                 return;
-            };
-            self.docs[idx].replace_range(start, end, &replacement);
-            let after = start + replacement.chars().count();
-            self.after_document_edit(ctx);
-            if let Some((next_start, next_end)) = self.docs[idx].find(&query, after, case_sensitive)
-            {
-                self.docs[idx].set_cursor(next_start, false);
-                self.docs[idx].set_cursor(next_end, true);
-                let (line, col) = self.docs[idx].char_to_line_col(next_start);
-                self.find_message = format!(
-                    "Reemplazado. Siguiente coincidencia en L{}, C{}",
-                    line + 1,
-                    col + 1
+            }
+        };
+        if matches.is_empty() {
+            self.set_status(format!("No se encontró «{query}»"));
+            return;
+        }
+        self.find.matches = matches;
+        let selected = self.docs[idx]
+            .selection()
+            .filter(|range| self.find.matches.contains(range));
+        let Some(range) = selected else {
+            let anchor = self.docs[idx].cursor;
+            if let Some(i) = find::pick_match_from(&self.find.matches, anchor, true) {
+                self.select_find_match(idx, i);
+                self.set_status(
+                    "Coincidencia seleccionada. Pulsa Reemplazar para sustituirla.",
                 );
-                self.set_status(format!("Coincidencia en L{}, C{}", line + 1, col + 1));
             } else {
-                self.find_message = "Reemplazado. No hay más coincidencias".into();
-                self.set_status("Reemplazo realizado");
+                self.set_status(format!("No se encontró «{query}»"));
             }
             return;
-        }
-
-        let from = {
-            let doc = &self.docs[idx];
-            doc.selection().map(|(_, end)| end).unwrap_or(doc.cursor)
         };
-        if let Some((start, end)) = self.docs[idx].find(&query, from, case_sensitive) {
-            self.docs[idx].set_cursor(start, false);
-            self.docs[idx].set_cursor(end, true);
-            self.scroll_to_cursor = true;
-            self.invalidate_completion();
-            let (line, col) = self.docs[idx].char_to_line_col(start);
-            self.find_message = format!(
-                "Coincidencia en L{}, C{}. Pulsa Reemplazar para sustituirla.",
-                line + 1,
-                col + 1
-            );
-            self.set_status(format!("Coincidencia en L{}, C{}", line + 1, col + 1));
-        } else {
-            self.find_message = format!("No se encontró «{query}»");
-            self.set_status(self.find_message.clone());
+        let (new_text, count) =
+            match find::replace_in_text(&text, &query, &replacement, &options, Some(range)) {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.find.error = Some(msg.clone());
+                    self.set_status(msg);
+                    return;
+                }
+            };
+        if count == 0 {
+            return;
         }
+        let delta = new_text.chars().count() as isize - text.chars().count() as isize;
+        let after = ((range.1 as isize) + delta).max(0) as usize;
+        let len = self.docs[idx].len_chars();
+        self.docs[idx].replace_range(0, len, &new_text);
+        let len = self.docs[idx].len_chars();
+        self.docs[idx].set_cursor(after.min(len), false);
+        self.after_document_edit(ctx);
+        self.invalidate_completion();
+        self.find.last_sig = None;
+        self.refresh_find(ctx, true);
+        self.set_status("Reemplazo realizado");
     }
 
     fn replace_all(&mut self, ctx: &egui::Context) {
-        let query = self.find_query.clone();
+        if self.find.scope != FindScope::Document {
+            self.set_status("El reemplazo solo está disponible en el documento actual");
+            return;
+        }
+        let query = self.find.query.clone();
         if query.is_empty() {
-            self.find_message = "Escribe el texto que quieres buscar".into();
-            self.set_status(self.find_message.clone());
+            self.find.error = Some("Escribe el texto que quieres buscar".into());
+            self.set_status("Escribe el texto que quieres buscar");
             return;
         }
         let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
-            self.find_message = "No hay ningún documento activo".into();
-            self.set_status(self.find_message.clone());
+            self.set_status("No hay ningún documento activo");
             return;
         };
-        let replacement = self.find_replace.clone();
-        let count = self
-            .docs[idx]
-            .replace_all(&query, &replacement, self.find_case_sensitive);
+        let text = self.docs[idx].text();
+        let replacement = self.find.replacement.clone();
+        let options = self.find.options;
+        let (new_text, count) =
+            match find::replace_in_text(&text, &query, &replacement, &options, None) {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.find.error = Some(msg.clone());
+                    self.set_status(msg);
+                    return;
+                }
+            };
         if count == 0 {
-            self.find_message = format!("No se encontró «{query}»");
-            self.set_status(self.find_message.clone());
+            self.find.notice = Some(format!("No se encontró «{query}»"));
+            self.set_status(format!("No se encontró «{query}»"));
             return;
         }
+        let len = self.docs[idx].len_chars();
+        self.docs[idx].replace_range(0, len, &new_text);
+        let len = self.docs[idx].len_chars();
+        self.docs[idx].set_cursor(len, false);
         self.after_document_edit(ctx);
-        self.find_message = format!("{count} reemplazo(s) realizados");
-        self.set_status(self.find_message.clone());
+        self.invalidate_completion();
+        let message = format!("{count} reemplazo(s) realizados");
+        self.find.error = None;
+        self.find.notice = Some(message.clone());
+        self.find.last_sig = None;
+        self.refresh_find(ctx, true);
+        self.set_status(message);
+    }
+
+    fn ensure_solution_search(&mut self, ctx: &egui::Context) {
+        if self.find.scope != FindScope::Solution {
+            self.find.searching = false;
+            return;
+        }
+        if self.find.query.is_empty() || self.find.error.is_some() {
+            self.find.searching = false;
+            self.find.results.clear();
+            self.find.results_total = 0;
+            self.find.results_truncated = false;
+            return;
+        }
+        let Some(root) = self.workspace_root() else {
+            return;
+        };
+        let key = (self.find.query.clone(), self.find.options);
+        if self.find_search_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.find_search_key = Some(key);
+        self.find.generation = self.find.generation.wrapping_add(1);
+        let generation = self.find.generation;
+        let query = self.find.query.clone();
+        let options = self.find.options;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.find_rx = Some(rx);
+        self.find.searching = true;
+        self.find.results.clear();
+        self.find.results_total = 0;
+        self.find.results_truncated = false;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = find::search_solution(&root, &query, &options, generation);
+            let _ = tx.send(outcome);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_find_results(&mut self) {
+        let mut received = None;
+        if let Some(rx) = &self.find_rx {
+            while let Ok(outcome) = rx.try_recv() {
+                received = Some(outcome);
+            }
+        }
+        if let Some(outcome) = received {
+            if outcome.generation == self.find.generation {
+                self.find.results = outcome.files;
+                self.find.results_total = outcome.total;
+                self.find.results_truncated = outcome.truncated;
+                self.find.searching = false;
+            }
+            self.find_rx = None;
+        }
+    }
+
+    fn open_find_result(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        line: usize,
+        col: usize,
+        end_col: usize,
+    ) {
+        self.open_file(path.to_path_buf(), ctx);
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        let start = self.docs[idx].line_col_to_char(line, col);
+        let end = self.docs[idx].line_col_to_char(line, end_col).max(start);
+        self.docs[idx].set_cursor(start, false);
+        if end > start {
+            self.docs[idx].set_cursor(end, true);
+        }
+        self.scroll_to_cursor = true;
+        self.highlight_key = None;
+        self.invalidate_completion();
+        let (l, c) = self.docs[idx].char_to_line_col(start);
+        self.set_status(format!("Coincidencia en L{}, C{}", l + 1, c + 1));
+        self.find.focus = FindFocus::Editor;
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
+        ctx.request_repaint();
+    }
+
+    fn capture_find_keys(&mut self, ctx: &egui::Context) {
+        let editor_id = egui::Id::new("vcs_code_editor");
+        let focus_id = ctx.memory(|m| m.focused());
+        let in_editor = focus_id == Some(editor_id);
+        self.find.focus = if focus_id == Some(egui::Id::new("vcs_find_search")) {
+            FindFocus::Search
+        } else if focus_id == Some(egui::Id::new("vcs_find_replace")) {
+            FindFocus::Replace
+        } else if in_editor {
+            FindFocus::Editor
+        } else {
+            self.find.focus
+        };
+        if !in_editor {
+            return;
+        }
+        let mut typed = String::new();
+        let mut backspace = 0usize;
+        let mut delete = 0usize;
+        let mut next = false;
+        let mut previous = false;
+        let mut close = false;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| match event {
+                egui::Event::Text(text) => {
+                    let printable: String =
+                        text.chars().filter(|c| !c.is_control()).collect();
+                    typed.push_str(&printable);
+                    false
+                }
+                egui::Event::Paste(text) => {
+                    typed.push_str(&text.replace(['\n', '\r'], " "));
+                    false
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.command && !modifiers.ctrl && !modifiers.alt => match key {
+                    egui::Key::Escape => {
+                        close = true;
+                        false
+                    }
+                    egui::Key::Enter => {
+                        if modifiers.shift {
+                            previous = true;
+                        } else {
+                            next = true;
+                        }
+                        false
+                    }
+                    egui::Key::Backspace => {
+                        backspace += 1;
+                        false
+                    }
+                    egui::Key::Delete => {
+                        delete += 1;
+                        false
+                    }
+                    _ => true,
+                },
+                _ => true,
+            });
+        });
+        if !typed.is_empty() || backspace > 0 || delete > 0 {
+            if !typed.is_empty() {
+                self.find.query.push_str(&typed);
+            }
+            for _ in 0..backspace {
+                self.find.query.pop();
+            }
+            for _ in 0..delete {
+                self.find.query.pop();
+            }
+            self.find.error = None;
+            self.find.notice = None;
+            self.find.last_sig = None;
+            self.refresh_find(ctx, true);
+            self.ensure_solution_search(ctx);
+        }
+        if next {
+            self.find_navigate(ctx, true);
+        }
+        if previous {
+            self.find_navigate(ctx, false);
+        }
+        if close {
+            self.close_find_widget(ctx);
+        }
     }
 
     fn go_to_definition(&mut self) {
@@ -3299,9 +3599,10 @@ impl App {
             UiAction::Copy => self.edit_copy(ctx),
             UiAction::Paste => self.edit_paste(ctx),
             UiAction::SelectAll => self.edit_select_all(ctx),
-            UiAction::Find => self.open_find_dialog(false),
-            UiAction::Replace => self.open_find_dialog(true),
-            UiAction::FindNext => self.find_next(),
+            UiAction::Find => self.open_find_widget(false, ctx),
+            UiAction::Replace => self.open_find_widget(true, ctx),
+            UiAction::FindNext => self.find_navigate(ctx, true),
+            UiAction::FindPrevious => self.find_navigate(ctx, false),
             UiAction::GoToDefinition => self.go_to_definition(),
             UiAction::FindReferences => self.find_references(),
             UiAction::FormatDocument => self.format_document(),
@@ -5128,6 +5429,7 @@ impl App {
             check(cmd, egui::Key::F, UiAction::Find);
             check(cmd, egui::Key::H, UiAction::Replace);
             check(egui::Modifiers::NONE, egui::Key::F3, UiAction::FindNext);
+            check(shift, egui::Key::F3, UiAction::FindPrevious);
             check(egui::Modifiers::NONE, egui::Key::F12, UiAction::GoToDefinition);
             check(shift, egui::Key::F12, UiAction::FindReferences);
             check(cmd, egui::Key::G, UiAction::GoToLine);
@@ -5305,6 +5607,7 @@ impl App {
                         menu_action(ui, "Buscar...", "Ctrl+F", UiAction::Find, actions);
                         menu_action(ui, "Reemplazar...", "Ctrl+H", UiAction::Replace, actions);
                         menu_action(ui, "Buscar siguiente", "F3", UiAction::FindNext, actions);
+                        menu_action(ui, "Buscar anterior", "Shift+F3", UiAction::FindPrevious, actions);
                         ui.separator();
                         menu_action(ui, "Ir a definición", "F12", UiAction::GoToDefinition, actions);
                         menu_action(ui, "Buscar todas las referencias", "Shift+F12", UiAction::FindReferences, actions);
@@ -5527,8 +5830,9 @@ impl App {
                             && ui.input(|i| i.key_pressed(egui::Key::Enter))
                             && !self.quick_search.trim().is_empty()
                         {
-                            self.find_query = self.quick_search.clone();
-                            self.find_next();
+                            self.find.query = self.quick_search.clone();
+                            self.find.last_sig = None;
+                            self.find_navigate(ctx, true);
                         }
                     });
                 });
@@ -5607,6 +5911,18 @@ impl eframe::App for App {
         } else {
             if self.dialog == Dialog::None && self.pending_confirm.is_none() {
                 self.handle_shortcuts(ctx, &mut actions);
+            }
+            if self.find.open {
+                if self.docs.is_empty() {
+                    self.find.close();
+                    self.find_rx = None;
+                    self.find_search_key = None;
+                } else if self.dialog == Dialog::None && self.pending_confirm.is_none() {
+                    self.poll_find_results();
+                    self.capture_find_keys(ctx);
+                    self.refresh_find(ctx, false);
+                    self.ensure_solution_search(ctx);
+                }
             }
             self.show_menu_bar(ctx, &mut actions);
             self.show_toolbar(ctx, &mut actions);
@@ -5737,6 +6053,50 @@ impl eframe::App for App {
             }
 
             self.show_references_panel(ctx);
+
+            if self.find.open
+                && self.dialog == Dialog::None
+                && self.pending_confirm.is_none()
+                && !self.launch.create_open
+            {
+                let scope_label = self.workspace.as_ref().map(|ws| {
+                    if ws.solution.is_some() {
+                        "Toda la solución"
+                    } else {
+                        "Toda la carpeta"
+                    }
+                });
+                let outcome = find::show_widget(
+                    ctx,
+                    self.editor_rect,
+                    &mut self.find,
+                    scope_label,
+                );
+                if outcome.changed {
+                    self.find_search_key = None;
+                    self.find_rx = None;
+                    if self.find.scope == FindScope::Document {
+                        self.find.searching = false;
+                    }
+                    self.find.last_sig = None;
+                    self.refresh_find(ctx, true);
+                    self.ensure_solution_search(ctx);
+                }
+                match outcome.action {
+                    Some(FindAction::Close) => self.close_find_widget(ctx),
+                    Some(FindAction::Next) => self.find_navigate(ctx, true),
+                    Some(FindAction::Previous) => self.find_navigate(ctx, false),
+                    Some(FindAction::Replace) => self.replace_next(ctx),
+                    Some(FindAction::ReplaceAll) => self.replace_all(ctx),
+                    Some(FindAction::OpenResult {
+                        path,
+                        line,
+                        col,
+                        end_col,
+                    }) => self.open_find_result(ctx, &path, line, col, end_col),
+                    None => {}
+                }
+            }
 
             self.show_dialogs(ctx, &mut actions);
             self.show_confirm_modal(ctx);
@@ -6707,12 +7067,23 @@ impl App {
                     };
                     let lenses = self.lenses.get(&key).cloned().unwrap_or_default();
                     let scroll = self.scroll_to_cursor;
+                    let (match_ranges, current_range) = if self.find.open {
+                        let current = self
+                            .find
+                            .current
+                            .and_then(|i| self.find.matches.get(i).copied());
+                        (self.find.matches.clone(), current)
+                    } else {
+                        (Vec::new(), None)
+                    };
                     let out = editor::show(
                         ui,
                         &mut self.docs[idx],
                         &self.highlight,
                         &diags,
                         &lenses,
+                        &match_ranges,
+                        current_range,
                         popup_active,
                         scroll,
                     );
@@ -7266,7 +7637,6 @@ impl App {
             Dialog::NuGet => self.show_nuget_dialog(ctx, actions),
             Dialog::Emulator => self.show_emulator_dialog(ctx, actions),
             Dialog::Git => self.show_git_dialog(ctx, actions),
-            Dialog::Find => self.show_find_dialog(ctx),
             Dialog::GoToLine => self.show_goto_dialog(ctx),
         }
     }
@@ -8600,145 +8970,6 @@ impl App {
         }
         if close {
             self.dialog = Dialog::None;
-        }
-    }
-
-    fn show_find_dialog(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.dialog = Dialog::None;
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
-            return;
-        }
-        let doc_info = self.active.and_then(|idx| self.docs.get(idx)).map(|doc| {
-            let name = doc
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            (name, doc.line_count())
-        });
-        let focus_replace = self.dialog_focus && self.find_focus_replace;
-        let focus_search = self.dialog_focus && !self.find_focus_replace;
-        if self.dialog_focus {
-            self.dialog_focus = false;
-        }
-        let mut search = false;
-        let mut replace = false;
-        let mut replace_all = false;
-        let mut close = false;
-        let response = egui::Modal::new(egui::Id::new("vcs_find_dialog"))
-            .frame(dialog_frame())
-            .show(ctx, |ui| {
-                ui.set_width(500.0);
-                dialog_header(ui, Icon::Search, "Buscar y reemplazar", &mut close);
-                let search_edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.find_query)
-                        .id(egui::Id::new("vcs_find_input"))
-                        .desired_width(f32::INFINITY)
-                        .hint_text(
-                            RichText::new("Buscar")
-                                .size(12.0)
-                                .color(theme::TEXT_FAINT),
-                        )
-                        .text_color(theme::TEXT)
-                        .background_color(theme::IDE_BG)
-                        .margin(egui::Margin::symmetric(8, 6)),
-                );
-                if focus_search {
-                    search_edit.request_focus();
-                }
-                if search_edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    search = true;
-                }
-                ui.add_space(6.0);
-                let replace_edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.find_replace)
-                        .id(egui::Id::new("vcs_replace_input"))
-                        .desired_width(f32::INFINITY)
-                        .hint_text(
-                            RichText::new("Reemplazar con")
-                                .size(12.0)
-                                .color(theme::TEXT_FAINT),
-                        )
-                        .text_color(theme::TEXT)
-                        .background_color(theme::IDE_BG)
-                        .margin(egui::Margin::symmetric(8, 6)),
-                );
-                if focus_replace {
-                    replace_edit.request_focus();
-                }
-                ui.add_space(6.0);
-                ui.checkbox(
-                    &mut self.find_case_sensitive,
-                    RichText::new("Coincidir mayúsculas y minúsculas")
-                        .size(11.5)
-                        .color(theme::TEXT_DIM),
-                );
-                ui.add_space(6.0);
-                match doc_info {
-                    Some((name, lines)) => {
-                        ui.label(
-                            RichText::new(format!("Documento activo: {name} · {lines} línea(s)"))
-                                .size(10.5)
-                                .color(theme::TEXT_DIM),
-                        );
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new("No hay ningún documento activo")
-                                .size(10.5)
-                                .color(theme::WARNING),
-                        );
-                    }
-                }
-                ui.add_space(4.0);
-                let message = if self.find_message.is_empty() {
-                    "Enter en Buscar localiza la siguiente coincidencia.".to_string()
-                } else {
-                    self.find_message.clone()
-                };
-                ui.label(
-                    RichText::new(message)
-                        .size(10.5)
-                        .color(theme::TEXT_FAINT),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, "Buscar siguiente").clicked() {
-                            search = true;
-                        }
-                        if secondary_button(ui, "Reemplazar").clicked() {
-                            replace = true;
-                        }
-                        if secondary_button(ui, "Reemplazar todo").clicked() {
-                            replace_all = true;
-                        }
-                        if secondary_button(ui, "Cerrar").clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            });
-        if response.backdrop_response.clicked() {
-            close = true;
-        }
-        if search {
-            if self.find_query.trim().is_empty() {
-                self.find_message = "Escribe el texto que quieres buscar".into();
-                self.set_status(self.find_message.clone());
-            } else {
-                self.dialog = Dialog::None;
-                self.find_next();
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
-            }
-        } else if replace {
-            self.replace_next(ctx);
-        } else if replace_all {
-            self.replace_all(ctx);
-        } else if close {
-            self.dialog = Dialog::None;
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
         }
     }
 

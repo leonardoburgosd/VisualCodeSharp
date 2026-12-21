@@ -3392,6 +3392,7 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
+ "regex",
  "rfd",
  "roxmltree",
  "serde",
