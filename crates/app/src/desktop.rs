@@ -5,6 +5,8 @@
 //! icono de la app en la barra de tareas y aparezca en el menú de aplicaciones,
 //! aunque se ejecute el binario descomprimido sin instalar.
 
+#![cfg_attr(windows, allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 /// Identificador de la app. Debe coincidir con el nombre del archivo `.desktop`

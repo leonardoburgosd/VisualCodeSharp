@@ -18,16 +18,22 @@ $Stage = Join-Path $Root "build\update\windows"
 $SidecarOut = Join-Path $Stage "sidecar"
 
 function Find-DotNet {
+    $candidates = @()
     $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    $candidates = @(
+    if ($cmd) { $candidates += $cmd.Source }
+    $candidates += @(
+        (Join-Path $env:USERPROFILE ".dotnet\dotnet.exe"),
         (Join-Path $env:ProgramFiles "dotnet\dotnet.exe"),
-        (Join-Path ${env:ProgramFiles(x86)} "dotnet\dotnet.exe"),
-        (Join-Path $env:USERPROFILE ".dotnet\dotnet.exe")
+        (Join-Path ${env:ProgramFiles(x86)} "dotnet\dotnet.exe")
     )
+    $fallback = $null
     foreach ($c in $candidates) {
-        if ($c -and (Test-Path $c)) { return $c }
+        if (-not $c -or -not (Test-Path $c)) { continue }
+        if (-not $fallback) { $fallback = $c }
+        $ver = (& $c --version 2>$null)
+        if ($LASTEXITCODE -eq 0 -and "$ver" -match '^10\.') { return $c }
     }
+    if ($fallback) { return $fallback }
     throw "No se encontró .NET SDK. Instálalo desde https://dotnet.microsoft.com/download"
 }
 

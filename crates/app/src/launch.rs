@@ -156,6 +156,7 @@ pub struct DotnetNotice {
 /// ventana de inicio.
 pub struct UpdateNotice {
     pub busy: bool,
+    pub size: Option<String>,
 }
 
 pub struct CreateProjectState {
@@ -696,9 +697,13 @@ fn update_bar(ui: &mut egui::Ui, notice: &UpdateNotice) -> Option<LaunchAction> 
                     Vec2::new(text_w, 26.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        let title = match &notice.size {
+                            Some(size) => format!("Nueva actualización · {size}"),
+                            None => "Nueva actualización".to_string(),
+                        };
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Nueva actualización")
+                                RichText::new(title)
                                     .font(theme::semibold(13.0))
                                     .color(theme::LAUNCH_TEXT),
                             )

@@ -31,8 +31,16 @@ tiene este formato:
 
 La app lee el manifiesto de su plataforma en
 `https://raw.githubusercontent.com/leonardoburgosd/VisualCodeSharp/main/updates/<plataforma>/manifest.json`
+(con `Cache-Control: no-cache` y un parámetro de versión para evitar la caché)
 y solo ofrece la actualización si `version` es mayor que su versión instalada.
-Antes de instalar comprueba el tamaño y el SHA-256 del paquete.
+La comprobación se repite al abrir la app, al recuperar el foco de la ventana y
+cada 10 minutos mientras sigue abierta. Para pruebas locales o espejos se puede
+definir `VCS_UPDATES_BASE_URL` con otra URL base (por ejemplo
+`http://127.0.0.1:8765`). La interfaz muestra el tamaño del
+paquete (`size`) en la barra inferior, en la confirmación y en la pantalla de
+actualización; durante la descarga directa con `curl` el porcentaje se calcula
+con los bytes reales escritos en disco (`X,X MB de Y,Y MB`), sin animaciones que
+simulen avance. Antes de instalar comprueba el tamaño y el SHA-256 del paquete.
 
 ## Publicar una versión nueva
 

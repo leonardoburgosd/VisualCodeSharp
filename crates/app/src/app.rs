@@ -43,6 +43,10 @@ use crate::updater::{self, UpdateManifest, UpdateState};
 pub const IDE_WINDOW_SIZE: [f32; 2] = [1500.0, 940.0];
 /// Launch screen default: 30% smaller than the IDE window (70% of 1500×940).
 pub const LAUNCH_WINDOW_SIZE: [f32; 2] = [1050.0, 658.0];
+/// Cada cuánto se comprueba automáticamente si hay una versión nueva en GitHub.
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(600);
+/// Separación mínima entre comprobaciones automáticas al recuperar el foco.
+const UPDATE_CHECK_MIN_GAP: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -361,6 +365,8 @@ pub struct App {
     update_check_buffer: String,
     update_check_manual: bool,
     update_check_stage: u8,
+    update_check_next: Instant,
+    window_focused: bool,
     update_fetch_job: Option<u64>,
     update_fetch_buffer: String,
     update_fetch_stage: u8,
@@ -369,7 +375,6 @@ pub struct App {
     updating: bool,
     update_download_progress: f32,
     update_install_progress: f32,
-    update_stage_started: Instant,
     update_error: Option<String>,
     // Comprobación de .NET para Roslyn/depuración/pruebas.
     dotnet_status: DotnetStatus,
@@ -480,6 +485,8 @@ impl App {
             update_check_buffer: String::new(),
             update_check_manual: false,
             update_check_stage: 0,
+            update_check_next: Instant::now() + UPDATE_CHECK_INTERVAL,
+            window_focused: true,
             update_fetch_job: None,
             update_fetch_buffer: String::new(),
             update_fetch_stage: 0,
@@ -488,7 +495,6 @@ impl App {
             updating: false,
             update_download_progress: 0.0,
             update_install_progress: 0.0,
-            update_stage_started: Instant::now(),
             update_error: None,
             dotnet_status: DotnetStatus::Checking,
             dotnet_check_job: None,
@@ -626,11 +632,17 @@ impl App {
         self.sidecar_status = "Roslyn: cargando solución...".into();
     }
 
+    fn update_check_throttled(&self) -> bool {
+        self.update_check_next.saturating_duration_since(Instant::now())
+            > UPDATE_CHECK_INTERVAL.saturating_sub(UPDATE_CHECK_MIN_GAP)
+    }
+
     fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
         let _ = ctx;
         if self.update_check_job.is_some() {
             return;
         }
+        self.update_check_next = Instant::now() + UPDATE_CHECK_INTERVAL;
         let Some(platform) = updater::platform_key() else {
             if manual {
                 self.log(
@@ -668,13 +680,20 @@ impl App {
             return;
         }
         let target = check_dir.join("manifest.json");
+        let url = format!(
+            "{}?v={}",
+            updater::manifest_url(platform),
+            updater::now_unix()
+        );
         let args = vec![
             "-fsSL".to_string(),
+            "-H".to_string(),
+            "Cache-Control: no-cache".to_string(),
             "--max-time".to_string(),
             "15".to_string(),
             "-o".to_string(),
             target.to_string_lossy().to_string(),
-            updater::manifest_url(platform),
+            url,
         ];
         match self.runner.spawn(
             JobKind::UpdateCheck,
@@ -861,26 +880,30 @@ impl App {
         let available = updater::version_is_newer(installed, &manifest.version);
         self.update_state.save();
         if available {
+            let size_text = manifest
+                .size
+                .map(|size| format!(" ({})", updater::format_size(size)))
+                .unwrap_or_default();
             self.log(
                 LogSource::App,
                 INFO,
-                format!("Nueva versión disponible: v{}", manifest.version),
+                format!("Nueva versión disponible: v{}{}", manifest.version, size_text),
             );
             if manual {
                 self.set_status(format!(
-                    "Nueva versión disponible: v{}",
-                    manifest.version
+                    "Nueva versión disponible: v{}{}",
+                    manifest.version, size_text
                 ));
             }
             self.update_available = Some(manifest);
         } else {
             self.update_available = None;
-            self.log(
-                LogSource::App,
-                SUCCESS,
-                format!("Ya tienes la última versión (v{installed})"),
-            );
             if manual {
+                self.log(
+                    LogSource::App,
+                    SUCCESS,
+                    format!("Ya tienes la última versión (v{installed})"),
+                );
                 self.set_status("Ya tienes la última versión");
             }
         }
@@ -908,7 +931,6 @@ impl App {
         self.update_restart_ready = false;
         self.update_download_progress = 0.0;
         self.update_install_progress = 0.0;
-        self.update_stage_started = Instant::now();
         self.start_update_install();
     }
 
@@ -926,7 +948,6 @@ impl App {
         self.update_error = None;
         self.update_download_progress = 0.0;
         self.update_install_progress = 0.0;
-        self.update_stage_started = Instant::now();
         let dir = updater::update_version_dir(&manifest.version);
         if dir.exists() {
             if let Err(err) = std::fs::remove_dir_all(&dir) {
@@ -945,12 +966,16 @@ impl App {
         self.update_fetch_buffer.clear();
         self.update_fetch_stage = 1;
         self.show_output();
+        let size_text = manifest
+            .size
+            .map(|size| format!(" ({})", updater::format_size(size)))
+            .unwrap_or_default();
         self.log(
             LogSource::App,
             theme::TEXT_DIM,
             format!(
-                "Descargando la versión {} de Visual Code Sharp…",
-                manifest.version
+                "Descargando la versión {} de Visual Code Sharp{}…",
+                manifest.version, size_text
             ),
         );
         let target = dir.join(&manifest.package);
@@ -990,7 +1015,6 @@ impl App {
             "Descargando el paquete de la actualización con Git…",
         );
         self.update_fetch_stage = 2;
-        self.update_stage_started = Instant::now();
         let args = vec![
             "clone".to_string(),
             "--depth".to_string(),
@@ -1024,8 +1048,14 @@ impl App {
         let stage = self.update_fetch_stage;
         let _ = std::mem::take(&mut self.update_fetch_buffer);
         if cancelled {
+            if let Some(manifest) = &self.update_available {
+                let dir = updater::update_version_dir(&manifest.version);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             self.updating = false;
             self.update_fetch_stage = 0;
+            self.update_download_progress = 0.0;
+            self.update_install_progress = 0.0;
             self.update_error =
                 Some("Actualización cancelada. Se conserva la versión actual.".to_string());
             self.log(
@@ -1074,9 +1104,7 @@ impl App {
                     return;
                 }
                 self.update_fetch_stage = 3;
-                self.update_download_progress = self.update_download_progress.max(0.7);
-                self.update_stage_started = Instant::now();
-                let repo = dir.join("repo");
+                        let repo = dir.join("repo");
                 let args = vec![
                     "-C".to_string(),
                     repo.to_string_lossy().to_string(),
@@ -1172,7 +1200,6 @@ impl App {
         self.update_fetch_buffer.clear();
         self.update_download_progress = 1.0;
         self.update_install_progress = 0.0;
-        self.update_stage_started = Instant::now();
         let package_dir = dir.join("package");
         if package_dir.exists() {
             let _ = std::fs::remove_dir_all(&package_dir);
@@ -1211,30 +1238,56 @@ impl App {
         }
     }
 
-    /// Progress of the two bars of the update screen: (download, install).
-    fn update_progress(&self) -> (f32, f32) {
-        let mut download = self.update_download_progress.clamp(0.0, 1.0);
-        let mut install = self.update_install_progress.clamp(0.0, 1.0);
-        if self.updating {
-            let elapsed = self.update_stage_started.elapsed().as_secs_f32();
-            let anim = (1.0 - (-elapsed / 6.0).exp()) * 0.9;
-            if (1..=3).contains(&self.update_fetch_stage) {
-                download = download.max(anim).min(0.95);
-            } else if self.update_fetch_stage == 4 {
-                download = 1.0;
-                install = install.max(anim).min(0.95);
-            }
+    /// Bytes descargados y tamaño total del paquete actual, si el manifiesto
+    /// incluye `size`.
+    fn update_download_bytes(&self) -> Option<(u64, u64)> {
+        let manifest = self.update_available.as_ref()?;
+        let total = manifest.size?;
+        let downloaded = updater::downloaded_bytes(&manifest.version, &manifest.package);
+        Some((downloaded.min(total), total))
+    }
+
+    /// Estado de las dos barras de la pantalla de actualización: `None` indica
+    /// avance indeterminado (sin porcentaje ni relleno simulado).
+    fn update_progress(&self) -> (Option<f32>, Option<f32>) {
+        let download = Some(self.update_download_progress.clamp(0.0, 1.0));
+        let install = Some(self.update_install_progress.clamp(0.0, 1.0));
+        if !self.updating {
+            return (download, install);
         }
-        (download, install)
+        match self.update_fetch_stage {
+            1 => {
+                let bytes = self
+                    .update_download_bytes()
+                    .and_then(|(done, total)| updater::download_progress(done, Some(total)));
+                (bytes, Some(0.0))
+            }
+            // Alternativa Git: no hay un tamaño de archivo único.
+            2 | 3 => (None, Some(0.0)),
+            4 => (Some(1.0), None),
+            _ => (download, install),
+        }
     }
 
     /// Dedicated download/install screen shown while an update is running.
     fn show_update_screen(&mut self, ctx: &egui::Context) {
+        if self.updating {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         let (download, install) = self.update_progress();
+        let download_bytes = self.update_download_bytes();
+        let download_phase = self.update_fetch_stage;
         let subtitle = if let Some(err) = &self.update_error {
             err.clone()
         } else if let Some(check) = &self.update_available {
-            format!("Versión {} de Visual Code Sharp", check.version)
+            match check.size {
+                Some(size) => format!(
+                    "Versión {} de Visual Code Sharp · {}",
+                    check.version,
+                    updater::format_size(size)
+                ),
+                None => format!("Versión {} de Visual Code Sharp", check.version),
+            }
         } else {
             "Actualización de Visual Code Sharp".to_string()
         };
@@ -1283,13 +1336,38 @@ impl App {
                             ui.add_space(6.0);
                             progress_bar(ui, download, theme::LAUNCH_ACCENT);
                             ui.add_space(4.0);
-                            let download_text = if download >= 1.0 {
-                                "Descarga completada".to_string()
+                            let download_text = if download == Some(1.0) {
+                                if finished || download_phase == 4 {
+                                    "Descarga completada".to_string()
+                                } else {
+                                    "Descarga completada. Verificando integridad…".to_string()
+                                }
+                            } else if download_phase == 1 {
+                                match download_bytes {
+                                    Some((done, total)) if total > 0 => format!(
+                                        "Descargando… {} de {} ({:.0} %)",
+                                        updater::format_size(done),
+                                        updater::format_size(total),
+                                        download.unwrap_or(0.0) * 100.0
+                                    ),
+                                    _ => {
+                                        let done = self
+                                            .update_available
+                                            .as_ref()
+                                            .map(|manifest| {
+                                                updater::downloaded_bytes(
+                                                    &manifest.version,
+                                                    &manifest.package,
+                                                )
+                                            })
+                                            .unwrap_or(0);
+                                        format!("Descargando… {}", updater::format_size(done))
+                                    }
+                                }
+                            } else if download_phase == 2 || download_phase == 3 {
+                                "Descargando el paquete con Git…".to_string()
                             } else {
-                                format!(
-                                    "Descargando el paquete de la actualización… {:.0} %",
-                                    download * 100.0
-                                )
+                                "Descargando el paquete de la actualización…".to_string()
                             };
                             ui.label(
                                 RichText::new(download_text)
@@ -1307,13 +1385,10 @@ impl App {
                             ui.add_space(4.0);
                             let install_text = if finished {
                                 "Instalación completada".to_string()
-                            } else if install > 0.0 {
-                                format!(
-                                    "Instalando los archivos nuevos… {:.0} %",
-                                    install * 100.0
-                                )
+                            } else if download_phase == 4 {
+                                "Extrayendo e instalando los archivos nuevos…".to_string()
                             } else {
-                                "Esperando a que termine la descarga…".to_string()
+                                "Pendiente de la descarga".to_string()
                             };
                             ui.label(
                                 RichText::new(install_text)
@@ -1445,11 +1520,16 @@ impl App {
             self.update_confirm = false;
             return;
         }
-        let message = self
+        let (message, size) = self
             .update_available
             .as_ref()
-            .map(|manifest| format!("versión {}.", manifest.version))
-            .unwrap_or_default();
+            .map(|manifest| {
+                (
+                    format!("versión {}.", manifest.version),
+                    manifest.size.map(updater::format_size),
+                )
+            })
+            .unwrap_or_else(|| (String::new(), None));
         let mut confirm = false;
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("vcs_update_confirm"))
@@ -1463,9 +1543,12 @@ impl App {
                 );
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(format!(
-                        "Se descargará la {message}"
-                    ))
+                    RichText::new(match &size {
+                        Some(size) => {
+                            format!("Se descargará la {message} (paquete de {size}).")
+                        }
+                        None => format!("Se descargará la {message}"),
+                    })
                     .size(12.5)
                     .color(theme::TEXT),
                 );
@@ -5040,14 +5123,6 @@ impl App {
                 return;
             }
             JobKind::UpdateFetch => {
-                if self.update_fetch_stage == 1 || self.update_fetch_stage == 2 {
-                    if let Some(pct) = parse_progress_percent(&line) {
-                        let value = (pct / 100.0).clamp(0.0, 0.95);
-                        if value > self.update_download_progress {
-                            self.update_download_progress = value;
-                        }
-                    }
-                }
                 self.update_fetch_buffer.push_str(&line);
                 self.update_fetch_buffer.push('\n');
                 return;
@@ -5852,6 +5927,18 @@ impl eframe::App for App {
         self.apply_view_window_size(ctx);
         self.center_initial_window(ctx);
 
+        // Comprobación periódica de actualizaciones y al recuperar el foco.
+        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
+        let regained_focus = focused && !self.window_focused;
+        self.window_focused = focused;
+        if !self.updating && self.update_check_job.is_none() {
+            if Instant::now() >= self.update_check_next {
+                self.start_update_check(ctx, false);
+            } else if regained_focus && !self.update_check_throttled() {
+                self.start_update_check(ctx, false);
+            }
+        }
+
         // 1. Sidecar events.
         let mut sidecar_events = Vec::new();
         if let Some(sidecar) = &self.sidecar {
@@ -5893,8 +5980,9 @@ impl eframe::App for App {
             self.show_update_screen(ctx);
         } else if self.view == View::Launch {
             show_launch_title_bar(ctx);
-            let update_notice = self.update_available.as_ref().map(|_| UpdateNotice {
+            let update_notice = self.update_available.as_ref().map(|manifest| UpdateNotice {
                 busy: self.updating,
+                size: manifest.size.map(updater::format_size),
             });
             let dotnet_notice = match &self.dotnet_status {
                 DotnetStatus::Missing { reason } => Some(DotnetNotice {
@@ -9065,33 +9153,32 @@ impl App {
 
 // ---------------------------------------------------------------------- UI helpers
 
-fn progress_bar(ui: &mut egui::Ui, progress: f32, color: Color32) {
+fn progress_bar(ui: &mut egui::Ui, progress: Option<f32>, color: Color32) {
     let width = ui.available_width().clamp(200.0, 520.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, 6.0, theme::LAUNCH_SEARCH_BOX);
-    let filled = rect.width() * progress.clamp(0.0, 1.0);
-    if filled > 0.5 {
-        let fill = Rect::from_min_size(rect.min, Vec2::new(filled, rect.height()));
-        ui.painter().rect_filled(fill, 6.0, color);
+    match progress {
+        Some(progress) => {
+            let filled = rect.width() * progress.clamp(0.0, 1.0);
+            if filled > 0.5 {
+                let fill = Rect::from_min_size(rect.min, Vec2::new(filled, rect.height()));
+                ui.painter().rect_filled(fill, 6.0, color);
+            }
+        }
+        None => {
+            // Avance indeterminado: un segmento recorre la barra de ida y vuelta.
+            let t = (ui.input(|i| i.time) * 0.6).fract() as f32;
+            let segment = rect.width() * 0.28;
+            let travel = rect.width() - segment;
+            let x = rect.min.x + travel * t;
+            let fill = Rect::from_min_max(
+                egui::pos2(x, rect.min.y),
+                egui::pos2(x + segment, rect.max.y),
+            );
+            ui.painter().rect_filled(fill, 6.0, color);
+        }
     }
-}
-
-fn parse_progress_percent(line: &str) -> Option<f32> {
-    let index = line.rfind('%')?;
-    let before = &line[..index];
-    let digits: String = before
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<f32>().ok().map(|pct| pct.clamp(0.0, 100.0))
 }
 
 fn dialog_frame() -> egui::Frame {
@@ -9538,14 +9625,6 @@ fn status_link(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tooltip)
         .clicked()
-}
-
-fn status_sep(ui: &mut egui::Ui) {
-    ui.label(
-        RichText::new("|")
-            .size(11.0)
-            .color(theme::TEXT_FAINT),
-    );
 }
 
 fn fit_text(ui: &egui::Ui, text: &str, font: &FontId, max_width: f32) -> String {

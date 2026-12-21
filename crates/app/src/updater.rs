@@ -85,12 +85,23 @@ pub fn platform_key() -> Option<&'static str> {
     }
 }
 
+/// Base de las actualizaciones. Se puede sobrescribir con
+/// `VCS_UPDATES_BASE_URL` para pruebas o espejos; por defecto apunta a
+/// `updates/` de la rama `main` del repositorio.
+pub fn updates_base() -> String {
+    std::env::var("VCS_UPDATES_BASE_URL")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| UPDATES_RAW_BASE.to_string())
+}
+
 pub fn manifest_url(platform: &str) -> String {
-    format!("{UPDATES_RAW_BASE}/{platform}/manifest.json")
+    format!("{}/{platform}/manifest.json", updates_base())
 }
 
 pub fn package_url(platform: &str, package: &str) -> String {
-    format!("{UPDATES_RAW_BASE}/{platform}/{package}")
+    format!("{}/{platform}/{package}", updates_base())
 }
 
 /// Valida un SHA-256 hexadecimal de 64 caracteres.
@@ -217,6 +228,47 @@ pub fn updates_root() -> PathBuf {
 
 pub fn update_version_dir(version: &str) -> PathBuf {
     updates_root().join(version)
+}
+
+/// Ruta local donde se descarga el paquete de una versión.
+pub fn package_path(version: &str, package: &str) -> PathBuf {
+    update_version_dir(version).join(package)
+}
+
+/// Bytes del paquete que ya están escritos en disco (0 si aún no existe).
+pub fn downloaded_bytes(version: &str, package: &str) -> u64 {
+    std::fs::metadata(package_path(version, package))
+        .map(|meta| meta.len())
+        .unwrap_or(0)
+}
+
+/// Progreso de descarga en `[0, 1]` a partir de los bytes escritos y el total.
+///
+/// Devuelve `None` si no se conoce el tamaño total o no es válido, para que la
+/// interfaz use un avance indeterminado en lugar de un porcentaje falso.
+pub fn download_progress(downloaded: u64, total: Option<u64>) -> Option<f32> {
+    let total = total?;
+    if total == 0 {
+        return None;
+    }
+    Some((downloaded.min(total) as f32 / total as f32).clamp(0.0, 1.0))
+}
+
+/// Formatea un tamaño en bytes con unidades legibles y coma decimal en español.
+pub fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let value = bytes as f64;
+    if value >= GB {
+        format!("{:.2} GB", value / GB).replace('.', ",")
+    } else if value >= MB {
+        format!("{:.1} MB", value / MB).replace('.', ",")
+    } else if value >= KB {
+        format!("{:.1} KB", value / KB).replace('.', ",")
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 pub fn backup_dir(timestamp: i64) -> PathBuf {
@@ -599,6 +651,25 @@ mod tests {
             "https://raw.githubusercontent.com/leonardoburgosd/VisualCodeSharp/main/updates/linux-x86_64/manifest.json"
         );
         assert!(package_url("windows-x86_64", "paquete.zip").ends_with("/updates/windows-x86_64/paquete.zip"));
+    }
+
+    #[test]
+    fn formats_sizes_with_spanish_decimal_comma() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(1024), "1,0 KB");
+        assert_eq!(format_size(1536), "1,5 KB");
+        assert_eq!(format_size(15 * 1024 * 1024 + 300 * 1024), "15,3 MB");
+        assert_eq!(format_size(2 * 1024 * 1024 * 1024), "2,00 GB");
+    }
+
+    #[test]
+    fn computes_download_progress_from_bytes() {
+        assert_eq!(download_progress(0, Some(100)), Some(0.0));
+        assert_eq!(download_progress(50, Some(100)), Some(0.5));
+        assert_eq!(download_progress(150, Some(100)), Some(1.0));
+        assert_eq!(download_progress(10, None), None);
+        assert_eq!(download_progress(10, Some(0)), None);
     }
 
     #[test]
