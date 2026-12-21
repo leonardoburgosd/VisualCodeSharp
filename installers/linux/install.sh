@@ -73,7 +73,8 @@ Path=${HOME}
 Icon=visualcodesharp
 Terminal=false
 Categories=Development;IDE;TextEditor;
-StartupWMClass=VisualCodeSharp
+StartupWMClass=visualcodesharp
+StartupNotify=true
 EOF
 
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -85,4 +86,4 @@ fi
 
 echo "Instalado: ${bin_dir}/visualcodesharp"
 echo "Lanzador: ${apps_dir}/visualcodesharp.desktop"
-echo "Si ${bin_dir} no está en PATH, añádelo o abre la app desde el menú de aplicaciones."
+echo "Busca «Visual Code Sharp» en el menú de aplicaciones o en el lanzador de tu escritorio."

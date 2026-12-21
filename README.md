@@ -106,17 +106,34 @@ permitiendo abrir y editar archivos sin .NET; solo se desactiva lo que depende
 del sidecar (IntelliSense, diagnósticos, compilación) y se indica en la barra
 de estado.
 
-### Linux (tar.gz)
+### Linux (instalador .run y tar.gz)
 
-En un equipo de compilación con Rust y el SDK de .NET 10 se genera un paquete
-tar.gz con la app y el sidecar Roslyn en `installers/linux/`:
+En un equipo de compilación con Rust y el SDK de .NET 10 se generan en
+`installers/linux/` un instalador ejecutable y un paquete tar.gz con la app y el
+sidecar Roslyn:
 
 ```bash
 ./scripts/package-linux.sh
-# Resultado: installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
+# Resultados:
+#   installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run
+#   installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 ```
 
-Para instalar en el equipo destino:
+En el equipo destino, el instalador `.run` se ejecuta con doble clic (en KDE o
+GNOME elige «Ejecutar») o desde la terminal:
+
+```bash
+chmod +x VisualCodeSharp-<versión>-linux-x86_64.run
+./VisualCodeSharp-<versión>-linux-x86_64.run
+```
+
+Instala la app, el sidecar, el lanzador `visualcodesharp.desktop` en el menú de
+aplicaciones y el icono de la barra de tareas por usuario en `~/.local`, sin
+contraseña. Funciona en cualquier distribución x86_64 (Ubuntu, Fedora, Arch,
+Garuda, etc.). Se puede cambiar el prefijo con `--prefix` (por ejemplo,
+`--prefix /usr/local` con `sudo`).
+
+También se puede instalar desde el tar.gz:
 
 ```bash
 tar -xzf installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
@@ -124,9 +141,10 @@ cd visualcodesharp-<versión>-linux-x86_64
 ./install.sh
 ```
 
-El script `install.sh` instala por usuario en `~/.local` (binario, sidecar,
-lazador `.desktop` e icono) sin requerir permisos de administrador. Se puede
-cambiar el prefijo con `--prefix` (por ejemplo, `--prefix /usr/local`).
+La app usa el identificador de ventana `visualcodesharp`, igual al lanzador, para
+que Wayland/KDE muestre su icono propio. Además, al abrirse crea el lanzador y
+el icono en `~/.local/share` aunque se ejecute el binario descomprimido sin
+instalar (el icono aparece tras reiniciar la app o el panel).
 
 ### Linux
 

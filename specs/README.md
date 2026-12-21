@@ -62,6 +62,7 @@
 | 060 | [`060-actualizacion-paquetes-precompilados`](060-actualizacion-paquetes-precompilados/spec.md) | Actualización con paquetes precompilados por sistema operativo, integridad SHA-256 y versión | Verificada | 2026-12-20 |
 | 061 | [`061-referencias-codigo-codelens`](061-referencias-codigo-codelens/spec.md) | Referencias del código con CodeLens y panel de referencias | Verificada | 2026-12-20 |
 | 062 | [`062-buscar-flotante-editor`](062-buscar-flotante-editor/spec.md) | Buscador flotante del editor estilo VS Code | Verificada | 2026-12-21 |
+| 063 | [`063-instalador-linux-icono`](063-instalador-linux-icono/spec.md) | Instalador ejecutable de Linux (.run) e icono propio en la barra de tareas | Verificada | 2026-12-21 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001
