@@ -59,6 +59,8 @@
 | 057 | [`057-pestana-vista-previa-archivos`](057-pestana-vista-previa-archivos/spec.md) | Apertura de archivos con pestaña de vista previa y pestaña fijada | Verificada | 2026-12-19 |
 | 058 | [`058-aviso-actualizacion-solo-real`](058-aviso-actualizacion-solo-real/spec.md) | Aviso de actualización solo cuando existe una versión nueva y barra inferior «Nueva actualización» | Verificada | 2026-12-20 |
 | 059 | [`059-colores-diferenciados-editor`](059-colores-diferenciados-editor/spec.md) | Colores diferenciados de sintaxis en el editor como Visual Studio 2026 | Verificada | 2026-12-20 |
+| 060 | [`060-actualizacion-paquetes-precompilados`](060-actualizacion-paquetes-precompilados/spec.md) | Actualización con paquetes precompilados por sistema operativo, integridad SHA-256 y versión | Verificada | 2026-12-20 |
+| 061 | [`061-referencias-codigo-codelens`](061-referencias-codigo-codelens/spec.md) | Referencias del código con CodeLens y panel de referencias | Verificada | 2026-12-20 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

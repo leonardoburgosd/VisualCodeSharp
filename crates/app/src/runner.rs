@@ -83,7 +83,7 @@ impl JobKind {
             JobKind::GitPush => "Inserción de Git",
             JobKind::UpdateCheck => "Comprobación de actualizaciones",
             JobKind::UpdateFetch => "Descarga de la actualización",
-            JobKind::UpdateBuild => "Compilación de la actualización",
+            JobKind::UpdateBuild => "Instalación de la actualización",
             JobKind::Other => "Proceso",
         }
     }

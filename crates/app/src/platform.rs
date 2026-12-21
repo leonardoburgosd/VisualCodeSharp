@@ -89,40 +89,25 @@ fn data_dir_impl(is_windows: bool, get: &dyn Fn(&str) -> Option<String>) -> Path
     fallback_dir()
 }
 
-/// Script de compilación de la actualización incluido en la descarga.
-pub fn update_build_script(source: &Path) -> PathBuf {
-    if cfg!(windows) {
-        source.join("scripts").join("build.ps1")
+/// Programa y argumentos para extraer el paquete de actualización.
+/// En Windows se usa el `tar.exe` (bsdtar) de System32 para no depender del
+/// `tar` de Git/MSYS2 que no lee ZIP; en Linux se usa `tar -xzf`.
+pub fn extract_command(archive: &Path, dest: &Path) -> (PathBuf, Vec<String>) {
+    let program = if cfg!(windows) {
+        let system = PathBuf::from(r"C:\Windows\System32\tar.exe");
+        if system.is_file() {
+            system
+        } else {
+            PathBuf::from("tar")
+        }
     } else {
-        source.join("scripts").join("build.sh")
-    }
-}
-
-/// Programa y argumentos para compilar la actualización en Release.
-pub fn update_build_command(source: &Path) -> (PathBuf, Vec<String>) {
-    let script = update_build_script(source);
-    if cfg!(windows) {
-        (
-            PathBuf::from("powershell"),
-            vec![
-                "-NoProfile".to_string(),
-                "-ExecutionPolicy".to_string(),
-                "Bypass".to_string(),
-                "-File".to_string(),
-                script.to_string_lossy().to_string(),
-                "-Configuration".to_string(),
-                "Release".to_string(),
-            ],
-        )
-    } else {
-        (
-            PathBuf::from("bash"),
-            vec![
-                script.to_string_lossy().to_string(),
-                "--release".to_string(),
-            ],
-        )
-    }
+        PathBuf::from("tar")
+    };
+    let mut args = vec![if cfg!(windows) { "-xf" } else { "-xzf" }.to_string()];
+    args.push(archive.to_string_lossy().to_string());
+    args.push("-C".to_string());
+    args.push(dest.to_string_lossy().to_string());
+    (program, args)
 }
 
 /// Comando para abrir una carpeta en el explorador del sistema.

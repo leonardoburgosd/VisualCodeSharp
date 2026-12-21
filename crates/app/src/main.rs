@@ -10,6 +10,7 @@ mod json_icon;
 mod launch;
 mod platform;
 mod recents;
+mod references;
 mod runner;
 mod sln_icon;
 mod solution;

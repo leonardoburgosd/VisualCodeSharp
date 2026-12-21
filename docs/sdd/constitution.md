@@ -61,10 +61,23 @@ contra estos principios.
   consistentes.
 - `README.md` y la ayuda de atajos se actualizan cuando el cambio es visible.
 
-## 7. Documentación viva
+## 7. Artefactos de entrega
+
+- Al terminar de implementar cada especificación se generan los instaladores
+  (`installers/windows/VisualCodeSharp-<versión>-x64.msi` y
+  `installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz`) y los
+  paquetes precompilados de actualización (`updates/<plataforma>/` con su
+  `manifest.json`), usando la versión de `Cargo.toml`.
+- Scripts: `scripts/package-windows.ps1`, `scripts/package-linux.sh`,
+  `scripts/publish-update.ps1` y `scripts/publish-update.sh`.
+- Una especificación no se marca como `Verificada` hasta que estos artefactos
+  existan y su resultado se anote en `tasks.md`.
+
+## 8. Documentación viva
 
 - Las especificaciones implementadas permanecen en `specs/` como registro de
   decisiones y criterios de aceptación.
 - El estado de cada especificación (`Borrador`, `Aprobada`, `Implementada`,
   `Verificada`) refleja la realidad; solo se marca `Verificada` tras ejecutar y
-  anotar la verificación descrita en `tasks.md`.
+  anotar la verificación descrita en `tasks.md`, incluida la generación de los
+  instaladores y los paquetes precompilados.

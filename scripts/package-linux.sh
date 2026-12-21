@@ -48,7 +48,7 @@ VisualCodeSharp ${version} para Linux x86_64
 Requisitos:
 - .NET 10 Runtime (dotnet) en el PATH o en ~/.dotnet/dotnet.
 - Bibliotecas de ventana/OpenGL del escritorio (X11 o Wayland).
-- Para actualizar desde la app: git, curl, tar, dotnet y cargo (Rust).
+- Para actualizar desde la app: curl y tar (no hace falta Rust ni el SDK de .NET).
 
 Instalación por usuario (sin sudo):
   ./install.sh

@@ -4,11 +4,13 @@
 //! (from tree-sitter runs), selection, diagnostics squiggles and the caret.
 //! Editing semantics (undo, selection, navigation) live in `vcs-core`.
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{
     self, Align2, Color32, Event, FontId, Pos2, Rect, Sense, Stroke, TextFormat, Vec2,
 };
 use vcs_core::Document;
-use vcs_csharp::Diagnostic;
+use vcs_csharp::{CodeLens, Diagnostic};
 
 use crate::highlight::{HighlightState, COL_TEXT};
 use crate::theme;
@@ -28,6 +30,9 @@ const TAB_WIDTH: usize = 4;
 const PAD_Y: f32 = 8.0;
 const TEXT_PAD_LEFT: f32 = 6.0;
 const GUTTER_EXTRA: f32 = 26.0;
+/// Alto de una fila de CodeLens respecto a la altura de una fila de código.
+const LENS_SCALE: f32 = 0.8;
+const LENS_FONT_SIZE: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CompletionRequest {
@@ -49,6 +54,126 @@ pub struct EditorOutput {
     /// Screen position of the top-left corner of the caret.
     pub cursor_screen_pos: Option<Pos2>,
     pub row_height: f32,
+    /// Línea de declaración de la lente pulsada (si tiene referencias).
+    pub lens_clicked: Option<usize>,
+    pub lens_hovered: bool,
+    /// Posición inferior de la línea de declaración, para anclar el panel.
+    pub lens_anchor: Option<Pos2>,
+    /// Posición inferior de la línea del cursor, para anclar el panel.
+    pub cursor_line_bottom: Option<Pos2>,
+    /// Rectángulo del editor en pantalla.
+    pub editor_rect: Option<Rect>,
+}
+
+/// Texto visible de una lente de referencias.
+pub fn lens_text(count: usize) -> String {
+    match count {
+        0 => "0 referencias".to_string(),
+        1 => "1 referencia".to_string(),
+        n => format!("{n} referencias"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Lens(usize),
+    Line(usize),
+}
+
+/// Mapeo entre líneas del documento y filas visuales del editor.
+///
+/// Cada línea con CodeLens ocupa dos filas: la lente (80 % de alto) y el código.
+pub struct RowMap {
+    rows: Vec<RowKind>,
+    row_of_line: Vec<usize>,
+    prefix: Vec<f32>,
+    total_factor: f32,
+}
+
+impl RowMap {
+    pub fn build(total_lines: usize, lens_lines: &BTreeMap<usize, usize>) -> Self {
+        let mut rows = Vec::with_capacity(total_lines + lens_lines.len());
+        let mut row_of_line = vec![0usize; total_lines];
+        for line in 0..total_lines {
+            if lens_lines.contains_key(&line) {
+                rows.push(RowKind::Lens(line));
+            }
+            row_of_line[line] = rows.len();
+            rows.push(RowKind::Line(line));
+        }
+        let mut prefix = Vec::with_capacity(rows.len());
+        let mut total_factor = 0.0f32;
+        for row in &rows {
+            prefix.push(total_factor);
+            total_factor += match row {
+                RowKind::Lens(_) => LENS_SCALE,
+                RowKind::Line(_) => 1.0,
+            };
+        }
+        Self {
+            rows,
+            row_of_line,
+            prefix,
+            total_factor,
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn kind(&self, row: usize) -> RowKind {
+        self.rows.get(row).copied().unwrap_or(RowKind::Line(0))
+    }
+
+    pub fn line_row(&self, line: usize) -> usize {
+        self.row_of_line
+            .get(line)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[allow(dead_code)]
+    pub fn lens_row(&self, line: usize) -> Option<usize> {
+        let row = self.line_row(line);
+        if row > 0 && matches!(self.rows.get(row - 1), Some(RowKind::Lens(l)) if *l == line) {
+            Some(row - 1)
+        } else {
+            None
+        }
+    }
+
+    pub fn height_of_row(&self, row: usize, row_h: f32) -> f32 {
+        match self.kind(row) {
+            RowKind::Lens(_) => row_h * LENS_SCALE,
+            RowKind::Line(_) => row_h,
+        }
+    }
+
+    pub fn y_of_row(&self, row: usize, row_h: f32) -> f32 {
+        self.prefix.get(row).copied().unwrap_or(self.total_factor) * row_h
+    }
+
+    pub fn y_of_line(&self, line: usize, row_h: f32) -> f32 {
+        let row = self.line_row(line);
+        self.y_of_row(row, row_h)
+    }
+
+    pub fn total_height(&self, row_h: f32) -> f32 {
+        self.total_factor * row_h
+    }
+
+    pub fn row_at_y(&self, rel_y: f32, row_h: f32) -> Option<usize> {
+        if self.rows.is_empty() || row_h <= 0.0 {
+            return None;
+        }
+        if rel_y <= 0.0 {
+            return Some(0);
+        }
+        let target = rel_y / row_h;
+        let idx = self.prefix.partition_point(|p| *p <= target);
+        Some(idx.saturating_sub(1).min(self.rows.len() - 1))
+    }
 }
 
 /// Render the editor for `doc` inside the remaining space of `ui`.
@@ -60,6 +185,7 @@ pub fn show(
     doc: &mut Document,
     highlight: &HighlightState,
     diagnostics: &[Diagnostic],
+    lenses: &[CodeLens],
     popup_active: bool,
     scroll_to_cursor: bool,
 ) -> EditorOutput {
@@ -82,7 +208,14 @@ pub fn show(
     let gutter_w = GUTTER_EXTRA + gutter_digits as f32 * char_w;
     let max_chars = highlight.max_line_chars.max(1);
     let content_w = gutter_w + TEXT_PAD_LEFT + (max_chars + 8) as f32 * char_w + 80.0;
-    let content_h = total_lines as f32 * row_h + PAD_Y * 2.0;
+    let mut lens_counts: BTreeMap<usize, usize> = BTreeMap::new();
+    for lens in lenses {
+        if lens.declaration_line < total_lines {
+            lens_counts.entry(lens.declaration_line).or_insert(lens.references);
+        }
+    }
+    let row_map = RowMap::build(total_lines, &lens_counts);
+    let content_h = row_map.total_height(row_h) + PAD_Y * 2.0;
 
     let mut out = EditorOutput {
         row_height: row_h,
@@ -119,32 +252,66 @@ pub fn show(
 
             // ---------------------------------------------------------- pointer
             let shift = ui.input(|i| i.modifiers.shift);
+            let lens_at = |pos: Pos2| -> Option<(usize, usize)> {
+                if pos.x < text_x - 2.0 {
+                    return None;
+                }
+                let row = row_map.row_at_y(pos.y - text_y, row_h)?;
+                match row_map.kind(row) {
+                    RowKind::Lens(line) => lens_counts.get(&line).map(|count| (line, *count)),
+                    RowKind::Line(_) => None,
+                }
+            };
+            let hovered_lens = response.hover_pos().and_then(lens_at);
+            if let Some((_, count)) = hovered_lens {
+                if count > 0 {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+            let mut lens_clicked: Option<usize> = None;
+            let mut lens_anchor: Option<Pos2> = None;
             if response.double_clicked() {
-                response.request_focus();
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let idx = hit_test(doc, total_lines, pos, text_x, text_y, row_h, char_w);
-                    select_word_at(doc, idx);
+                    if lens_at(pos).is_none() {
+                        response.request_focus();
+                        let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
+                        select_word_at(doc, idx);
+                    }
                 }
             } else if response.drag_started() {
-                response.request_focus();
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let idx = hit_test(doc, total_lines, pos, text_x, text_y, row_h, char_w);
-                    doc.set_cursor(idx, false);
-                    doc.anchor = Some(idx);
+                    if lens_at(pos).is_none() {
+                        response.request_focus();
+                        let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
+                        doc.set_cursor(idx, false);
+                        doc.anchor = Some(idx);
+                    }
                 }
             } else if response.dragged() {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    if doc.anchor.is_none() {
-                        doc.anchor = Some(doc.cursor);
+                    if lens_at(pos).is_none() {
+                        if doc.anchor.is_none() {
+                            doc.anchor = Some(doc.cursor);
+                        }
+                        let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
+                        doc.cursor = idx;
                     }
-                    let idx = hit_test(doc, total_lines, pos, text_x, text_y, row_h, char_w);
-                    doc.cursor = idx;
                 }
             } else if response.clicked() {
-                response.request_focus();
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let idx = hit_test(doc, total_lines, pos, text_x, text_y, row_h, char_w);
-                    doc.set_cursor(idx, shift);
+                    if let Some((line, count)) = lens_at(pos) {
+                        if count > 0 {
+                            lens_clicked = Some(line);
+                            lens_anchor = Some(Pos2::new(
+                                text_x,
+                                text_y + row_map.y_of_line(line, row_h) + row_h,
+                            ));
+                        }
+                    } else {
+                        response.request_focus();
+                        let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
+                        doc.set_cursor(idx, shift);
+                    }
                 }
             }
 
@@ -445,15 +612,31 @@ pub fn show(
                 GUTTER_BG,
             );
 
-            let first_row = ((viewport.min.y - PAD_Y) / row_h).floor().max(0.0) as usize;
-            let last_row = ((((viewport.max.y - PAD_Y) / row_h).ceil().max(0.0) as usize) + 1)
-                .min(total_lines);
+            let row_count = row_map.row_count();
+            let first_row = row_map
+                .row_at_y(viewport.min.y - PAD_Y, row_h)
+                .unwrap_or(0);
+            let last_row = row_map
+                .row_at_y(viewport.max.y - PAD_Y, row_h)
+                .map(|r| r + 1)
+                .unwrap_or(0)
+                .min(row_count);
+            let visible_lines: Vec<(usize, usize)> = (first_row..last_row)
+                .filter_map(|r| match row_map.kind(r) {
+                    RowKind::Line(line) => Some((r, line)),
+                    RowKind::Lens(_) => None,
+                })
+                .collect();
 
             let (cursor_line, cursor_col) = doc.char_to_line_col(doc.cursor);
+            let cursor_visual_row = row_map.line_row(cursor_line);
 
             // Current line highlight (Visual Studio style).
-            if doc.selection().is_none() && cursor_line >= first_row && cursor_line < last_row {
-                let y = text_y + cursor_line as f32 * row_h;
+            if doc.selection().is_none()
+                && cursor_visual_row >= first_row
+                && cursor_visual_row < last_row
+            {
+                let y = text_y + row_map.y_of_row(cursor_visual_row, row_h);
                 painter.rect_filled(
                     Rect::from_min_max(
                         Pos2::new(rect.min.x, y),
@@ -466,14 +649,14 @@ pub fn show(
 
             // Selection background.
             if let Some((sel_start, sel_end)) = doc.selection() {
-                for row in first_row..last_row {
-                    let (line_start, line_end) = doc.line_char_range(row);
+                for &(_, line) in &visible_lines {
+                    let (line_start, line_end) = doc.line_char_range(line);
                     let start = sel_start.max(line_start);
                     let end = sel_end.min(line_end);
                     if end > start {
                         let x0 = text_x + (start - line_start) as f32 * char_w;
                         let x1 = text_x + (end - line_start) as f32 * char_w;
-                        let y = text_y + row as f32 * row_h;
+                        let y = text_y + row_map.y_of_line(line, row_h);
                         painter.rect_filled(
                             Rect::from_min_max(
                                 Pos2::new(x0, y),
@@ -491,9 +674,9 @@ pub fn show(
             // anteriores a su sangría, nunca encima de su propio texto; las
             // líneas en blanco heredan la sangría del bloque.
             let guide_color = Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x66);
-            let mut raw_leads: Vec<(usize, bool)> = Vec::with_capacity(last_row - first_row);
-            for row in first_row..last_row {
-                let text = doc.line_text(row);
+            let mut raw_leads: Vec<(usize, bool)> = Vec::with_capacity(visible_lines.len());
+            for &(_, line) in &visible_lines {
+                let text = doc.line_text(line);
                 let leading = text
                     .chars()
                     .take_while(|c| *c == ' ' || *c == '\t')
@@ -520,9 +703,9 @@ pub fn show(
             }
 
             // Text + line numbers.
-            for (offset, row) in (first_row..last_row).enumerate() {
-                let y = text_y + row as f32 * row_h;
-                let line_text = doc.line_text(row);
+            for (offset, &(visual_row, line)) in visible_lines.iter().enumerate() {
+                let y = text_y + row_map.y_of_row(visual_row, row_h);
+                let line_text = doc.line_text(line);
                 let chars: Vec<char> = line_text.chars().collect();
 
                 // Indent guides.
@@ -540,7 +723,7 @@ pub fn show(
                 if !chars.is_empty() {
                     let mut job = egui::text::LayoutJob::default();
                     job.wrap.max_width = f32::INFINITY;
-                    let runs = highlight.lines.get(row);
+                    let runs = highlight.lines.get(line);
                     if let Some(runs) = runs {
                         let mut col = 0usize;
                         for run in runs {
@@ -569,9 +752,9 @@ pub fn show(
                 }
 
                 // Line number (right aligned inside the gutter).
-                let number = format!("{}", row + 1);
+                let number = format!("{}", line + 1);
                 let number_w = number.chars().count() as f32 * char_w;
-                let number_color = if row == cursor_line {
+                let number_color = if line == cursor_line {
                     GUTTER_TEXT_ACTIVE
                 } else {
                     GUTTER_TEXT
@@ -583,6 +766,41 @@ pub fn show(
                     font_id.clone(),
                     number_color,
                 );
+            }
+
+            // CodeLens: una fila fina encima de cada declaración visible.
+            for r in first_row..last_row {
+                if let RowKind::Lens(line) = row_map.kind(r) {
+                    let Some(&count) = lens_counts.get(&line) else {
+                        continue;
+                    };
+                    let color = if count == 0 {
+                        theme::TEXT_FAINT
+                    } else {
+                        theme::TEXT_LINK
+                    };
+                    let hovered = count > 0
+                        && hovered_lens.map(|(l, _)| l) == Some(line);
+                    let text = lens_text(count);
+                    let galley =
+                        ui.fonts(|f| f.layout_no_wrap(text, FontId::proportional(LENS_FONT_SIZE), color));
+                    let row_y = text_y + row_map.y_of_row(r, row_h);
+                    let lens_h = row_map.height_of_row(r, row_h);
+                    let pos = Pos2::new(
+                        text_x,
+                        row_y + ((lens_h - galley.size().y) * 0.5).max(0.0),
+                    );
+                    if hovered {
+                        painter.line_segment(
+                            [
+                                Pos2::new(pos.x, pos.y + galley.size().y),
+                                Pos2::new(pos.x + galley.size().x, pos.y + galley.size().y),
+                            ],
+                            Stroke::new(1.0_f32, theme::TEXT_LINK),
+                        );
+                    }
+                    painter.galley(pos, galley, color);
+                }
             }
 
             // Diagnostics squiggles.
@@ -598,7 +816,11 @@ pub fn show(
                 let start_row = diag.line;
                 let end_row = diag.end_line.max(start_row);
                 for row in start_row..=end_row {
-                    if row < first_row || row >= last_row || row >= total_lines {
+                    if row >= total_lines {
+                        continue;
+                    }
+                    let visual_row = row_map.line_row(row);
+                    if visual_row < first_row || visual_row >= last_row {
                         continue;
                     }
                     let (line_start, line_end) = doc.line_char_range(row);
@@ -617,7 +839,7 @@ pub fn show(
                     let col_end = col_end.max(col_start + 1).min(line_end.saturating_sub(line_start));
                     let x0 = text_x + col_start as f32 * char_w;
                     let x1 = text_x + col_end as f32 * char_w;
-                    let y = text_y + row as f32 * row_h + row_h - 2.0;
+                    let y = text_y + row_map.y_of_line(row, row_h) + row_h - 2.0;
                     painter.line_segment(
                         [Pos2::new(x0, y), Pos2::new(x1.max(x0 + char_w), y)],
                         Stroke::new(1.6_f32, color),
@@ -629,7 +851,9 @@ pub fn show(
             // relleno extra de la fila), centrado verticalmente, y parpadeo
             // constante de ~530 ms mientras el editor tiene el foco.
             let caret_h = (row_h - 3.0).max(8.0);
-            let caret_top = text_y + cursor_line as f32 * row_h + (row_h - caret_h) * 0.5;
+            let caret_top = text_y
+                + row_map.y_of_line(cursor_line, row_h)
+                + (row_h - caret_h) * 0.5;
             // Posición exacta del caret: ancho real del prefijo de la línea
             // hasta la columna del cursor, sin hueco respecto al texto.
             let caret_prefix: String = doc
@@ -671,7 +895,7 @@ pub fn show(
             // Keep the caret visible while typing with the keyboard.
             if keyboard_moved && response.has_focus() {
                 let caret_content_x = caret_x - rect.min.x;
-                let caret_content_y = PAD_Y + cursor_line as f32 * row_h;
+                let caret_content_y = PAD_Y + row_map.y_of_line(cursor_line, row_h);
                 let outside = caret_content_y < viewport.min.y + 2.0
                     || caret_content_y + row_h > viewport.max.y - 2.0
                     || caret_content_x < viewport.min.x + gutter_w
@@ -686,6 +910,14 @@ pub fn show(
             out.request_completion = request_completion;
             out.completion_action = completion_action;
             out.cursor_screen_pos = Some(cursor_pos);
+            out.lens_clicked = lens_clicked;
+            out.lens_hovered = hovered_lens.map(|(_, count)| count > 0).unwrap_or(false);
+            out.lens_anchor = lens_anchor;
+            out.cursor_line_bottom = Some(Pos2::new(
+                text_x,
+                text_y + row_map.y_of_line(cursor_line, row_h) + row_h,
+            ));
+            out.editor_rect = Some(rect);
         });
 
     out
@@ -693,7 +925,7 @@ pub fn show(
 
 fn hit_test(
     doc: &Document,
-    total_lines: usize,
+    row_map: &RowMap,
     pos: Pos2,
     text_x: f32,
     text_y: f32,
@@ -702,12 +934,15 @@ fn hit_test(
 ) -> usize {
     let rel_x = pos.x - text_x;
     let rel_y = pos.y - text_y;
-    let row = if rel_y < 0.0 {
-        0
-    } else {
-        ((rel_y / row_h).floor() as usize).min(total_lines.saturating_sub(1))
+    let row = match row_map.row_at_y(rel_y.max(0.0), row_h) {
+        Some(r) => r,
+        None => 0,
     };
-    let (start, end) = doc.line_char_range(row);
+    let line = match row_map.kind(row) {
+        RowKind::Lens(line) => line,
+        RowKind::Line(line) => line,
+    };
+    let (start, end) = doc.line_char_range(line);
     let max_col = end.saturating_sub(start);
     let col = if rel_x <= 0.0 {
         0
@@ -766,4 +1001,57 @@ fn select_word_at(doc: &mut Document, idx: usize) {
     };
     doc.set_cursor(end, false);
     doc.anchor = Some(start);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lens_text_pluralizes_spansih() {
+        assert_eq!(lens_text(0), "0 referencias");
+        assert_eq!(lens_text(1), "1 referencia");
+        assert_eq!(lens_text(4), "4 referencias");
+    }
+
+    #[test]
+    fn row_map_inserts_lens_rows_and_maps_lines() {
+        let mut lenses = BTreeMap::new();
+        lenses.insert(0, 2);
+        lenses.insert(2, 1);
+        let map = RowMap::build(4, &lenses);
+        // Filas: lente(0), línea(0), línea(1), lente(2), línea(2), línea(3).
+        assert_eq!(map.row_count(), 6);
+        assert_eq!(map.kind(0), RowKind::Lens(0));
+        assert_eq!(map.kind(1), RowKind::Line(0));
+        assert_eq!(map.kind(2), RowKind::Line(1));
+        assert_eq!(map.kind(3), RowKind::Lens(2));
+        assert_eq!(map.kind(4), RowKind::Line(2));
+        assert_eq!(map.kind(5), RowKind::Line(3));
+        assert_eq!(map.line_row(0), 1);
+        assert_eq!(map.line_row(1), 2);
+        assert_eq!(map.line_row(2), 4);
+        assert_eq!(map.line_row(3), 5);
+        assert_eq!(map.lens_row(0), Some(0));
+        assert_eq!(map.lens_row(1), None);
+        assert_eq!(map.lens_row(2), Some(3));
+    }
+
+    #[test]
+    fn row_map_heights_and_hit_rows() {
+        let mut lenses = BTreeMap::new();
+        lenses.insert(1, 3);
+        let map = RowMap::build(3, &lenses);
+        let row_h = 20.0;
+        // Filas: línea(0) 0..20, lente(1) 20..36, línea(1) 36..56, línea(2) 56..76.
+        assert!((map.total_height(row_h) - 76.0).abs() < 0.01);
+        assert!((map.y_of_line(0, row_h) - 0.0).abs() < 0.01);
+        assert!((map.y_of_line(1, row_h) - 36.0).abs() < 0.01);
+        assert!((map.y_of_line(2, row_h) - 56.0).abs() < 0.01);
+        assert_eq!(map.row_at_y(10.0, row_h), Some(0));
+        assert_eq!(map.row_at_y(25.0, row_h), Some(1));
+        assert_eq!(map.row_at_y(40.0, row_h), Some(2));
+        assert_eq!(map.row_at_y(60.0, row_h), Some(3));
+        assert!((map.height_of_row(1, row_h) - 16.0).abs() < 0.01);
+    }
 }

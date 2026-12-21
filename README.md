@@ -8,7 +8,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 
 ### Ventana de inicio
 - La ventana se abre un 30 % más pequeña por defecto (1050×658 px) y recupera el tamaño del IDE (1500×940 px) al abrir un proyecto o continuar sin código.
-- **Actualizaciones desde GitHub**: al abrir la ventana de inicio (y con **Ayuda → Buscar actualizaciones**) la app detecta cambios en la rama `main` de `leonardoburgosd/VisualCodeSharp`. El commit de la compilación se incrusta en el ejecutable al compilar (o se define con la variable `VCS_BUILD_COMMIT` en el empaquetado), así que solo aparece una **barra inferior de ancho completo** con «Nueva actualización» y un botón **Instalar** cuando el commit remoto es distinto del instalado; si se desconoce la versión, la primera comprobación guarda el commit remoto como referencia y no muestra el aviso. Tras confirmar, cierra los proyectos abiertos y pasa a una pantalla de actualización con dos barras de progreso (descarga e instalación) mientras descarga el código, lo compila en Release e instala los binarios nuevos conservando los recientes. El commit instalado también se guarda en `%APPDATA%\VisualCodeSharp\update.json` y los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup`.
+- **Actualizaciones con paquetes precompilados**: la carpeta `updates/` de la raíz guarda los paquetes ya compilados de Windows (`windows-x86_64`) y Linux (`linux-x86_64`) con un `manifest.json` por plataforma (versión, paquete, tamaño y SHA-256). Al abrir la ventana de inicio (y con **Ayuda → Buscar actualizaciones**) la app lee el manifiesto de su sistema y solo muestra la **barra inferior de ancho completo** con «Nueva actualización» y el botón **Instalar** si la versión del manifiesto es mayor que la instalada (`CARGO_PKG_VERSION`). Al confirmar, cierra los proyectos abiertos y muestra una pantalla con dos barras de progreso (descarga e instalación) con la versión nueva; descarga el paquete con `curl` (o con un clon disperso de Git como alternativa), comprueba su tamaño y SHA-256, lo extrae e instala el ejecutable y el sidecar sin compilar nada en el equipo del usuario. Los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup` y el estado se guarda en `%APPDATA%\VisualCodeSharp\update.json`. Para publicar una versión nueva se ejecuta `scripts\publish-update.ps1` en Windows o `./scripts/publish-update.sh` en Linux (ver `updates/README.md`).
 - Página **Introducción** de «Visual Code Sharp» con el logotipo «VCS» (`icon.png`, `crates/app/assets/launch_logo.png`) en la cabecera, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
 - Barra de título propia (sin barra nativa de Windows) con Minimizar, Maximizar/Restaurar y Cerrar a la derecha, arrastre desde la barra y doble clic para maximizar/restaurar.
 - Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto.
@@ -35,6 +35,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**.
 - **Autocompletado IntelliSense** con Roslyn: se abre al escribir `.` o identificadores, o con `Ctrl+Space`; navegación con flechas, `Enter`/`Tab` para aceptar, `Esc` para cerrar.
 - **Buscar y reemplazar** (`Ctrl+F` / `Ctrl+H`) con opción de mayúsculas/minúsculas, **Reemplazar**, **Reemplazar todo** en un solo paso de deshacer y buscar siguiente (`F3`).
 - **Ir a definición** (`F12`) con Roslyn: salta al archivo y símbolo de la definición (también entre archivos de la solución) y avisa si el símbolo está en metadatos.
+- **Referencias del código (CodeLens)** con Roslyn: encima de cada declaración del documento activo se muestra «N referencias» en azul de enlace; al hacer clic (o con **Shift+F12** / **Editar → Buscar todas las referencias**) se abre un panel anclado a la declaración con las referencias agrupadas por archivo, la línea de código y cada aparición resaltada en azul. Las filas del panel permiten ir a la referencia, los grupos se pliegan con las flechas y «Contraer todo»/«Expandir todo»; el panel se cierra con `Esc`, con el botón de cerrar o al hacer clic fuera. Los recuentos se actualizan 500 ms después de editar.
 - **Dar formato al documento** (`Ctrl+K, Ctrl+D`) con Roslyn, conservando el cursor y en un solo paso de deshacer.
 - Ir a línea (`Ctrl+G`), comentar/descomentar (`Ctrl+/`), duplicar línea (`Ctrl+D`), eliminar línea (`Ctrl+Shift+K`), seleccionar línea (`Ctrl+L`), mover líneas (`Alt+↑`/`Alt+↓`).
 - Pestañas: siguiente/anterior (`Ctrl+Tab` / `Ctrl+Shift+Tab` o `Ctrl+PageDown`/`Ctrl+PageUp`).
@@ -77,7 +78,7 @@ Variables de entorno opcionales:
 
 ## Instaladores
 
-La carpeta `installers/` contiene los instaladores para Windows y Linux.
+La carpeta `installers/` contiene los instaladores para Windows y Linux y la carpeta `updates/` contiene los paquetes de actualización precompilados por sistema operativo (ver `updates/README.md`).
 
 ### Windows (MSI)
 
@@ -148,9 +149,16 @@ en Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`).
 ./scripts/package-linux.sh
 ```
 
-La actualización desde la app usa `scripts/build.sh --release` en Linux y
-`scripts/build.ps1` en Windows; en Linux no es necesario `powershell` ni
-renombrar el ejecutable en ejecución.
+La actualización desde la app descarga el paquete de `updates/linux-x86_64/` y no necesita Rust ni el SDK de .NET en el equipo destino; para publicar una versión nueva se ejecuta `./scripts/publish-update.sh` en un equipo de compilación.
+
+### Actualizaciones
+
+Los paquetes de actualización se guardan en `updates/<plataforma>/` con su
+`manifest.json`. La app descarga el paquete de su sistema, comprueba el SHA-256
+y lo instala sin compilar. Para publicar una versión nueva, sube la versión en
+`Cargo.toml` y ejecuta `scripts\publish-update.ps1` (Windows) y
+`./scripts/publish-update.sh` (Linux); después confirma y sube los cambios a
+`main`. Más detalles en `updates/README.md`.
 
 ### Primeros pasos en la app
 
@@ -178,6 +186,7 @@ renombrar el ejecutable en ejecución.
 | `Ctrl+F` / `Ctrl+H` | Buscar y reemplazar / Reemplazar |
 | `F3` | Buscar siguiente |
 | `F12` | Ir a definición |
+| `Shift+F12` | Buscar todas las referencias |
 | `Ctrl+K, Ctrl+D` | Dar formato al documento |
 | `Ctrl+G` | Ir a línea |
 | `Ctrl+/` | Comentar o quitar comentario |
@@ -201,16 +210,18 @@ renombrar el ejecutable en ejecución.
 crates/
   core/    Documento (ropey), cursor/selección, undo/redo, posiciones UTF-16, operaciones de línea
   csharp/  Cliente JSON-RPC del sidecar, tipos de protocolo, localización de dotnet/sidecar
-  app/     UI egui: app.rs, launch.rs, explorer.rs, chat.rs, editor.rs, highlight.rs,
-           solution.rs, runner.rs, recents.rs, icons.rs, theme.rs, platform.rs, main.rs
+  app/     UI egui: app.rs, launch.rs, explorer.rs, chat.rs, editor.rs, references.rs,
+           highlight.rs, solution.rs, runner.rs, recents.rs, icons.rs, theme.rs,
+           platform.rs, main.rs
 src-dotnet/
   RoslynBridge/  Sidecar .NET: workspace MSBuild, diagnósticos, autocompletado
 samples/
   HelloWorld/    Proyecto C# de ejemplo (net10.0)
-scripts/         build.ps1, run.ps1
+scripts/         build.ps1, run.ps1, publish-update.ps1, publish-update.sh
+updates/         Paquetes precompilados por sistema operativo y manifiestos de actualización
 ```
 
-El protocolo entre Rust y el sidecar es JSON-RPC 2.0 con un mensaje JSON por línea a través de stdio. Métodos actuales: `initialize`, `workspace/open`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`, `textDocument/completion`, `textDocument/definition`, `textDocument/formatting`, `shutdown`; notificaciones del sidecar: `textDocument/publishDiagnostics`, `window/logMessage`.
+El protocolo entre Rust y el sidecar es JSON-RPC 2.0 con un mensaje JSON por línea a través de stdio. Métodos actuales: `initialize`, `workspace/open`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`, `textDocument/completion`, `textDocument/definition`, `textDocument/codeLens`, `textDocument/references`, `textDocument/formatting`, `shutdown`; notificaciones del sidecar: `textDocument/publishDiagnostics`, `window/logMessage`.
 
 ## Limitaciones conocidas
 

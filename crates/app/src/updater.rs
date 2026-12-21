@@ -1,9 +1,8 @@
-//! Actualizaciones desde la rama `main` de GitHub.
+//! Actualizaciones con paquetes precompilados por sistema operativo.
 //!
-//! Guarda el commit instalado en `%APPDATA%\VisualCodeSharp\update.json`,
-//! interpreta la respuesta de la API de GitHub o de `git ls-remote`, descarga
-//! el código en `%LOCALAPPDATA%\VisualCodeSharp\updates\<sha>` e instala los
-//! binarios compilados con una copia de seguridad previa.
+//! La app lee `updates/<plataforma>/manifest.json` del repositorio, compara la
+//! versión con `CARGO_PKG_VERSION`, descarga el paquete, comprueba su SHA-256 y
+//! lo instala sobre la versión actual sin compilar nada en el equipo destino.
 
 #![allow(dead_code)]
 
@@ -14,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const REPO_URL: &str = "https://github.com/leonardoburgosd/VisualCodeSharp.git";
-pub const API_COMMIT_URL: &str =
-    "https://api.github.com/repos/leonardoburgosd/VisualCodeSharp/commits/main";
+pub const UPDATES_RAW_BASE: &str =
+    "https://raw.githubusercontent.com/leonardoburgosd/VisualCodeSharp/main/updates";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdateState {
@@ -25,6 +24,8 @@ pub struct UpdateState {
     pub checked_at: Option<i64>,
     #[serde(default)]
     pub skipped_sha: Option<String>,
+    #[serde(default)]
+    pub installed_version: Option<String>,
 }
 
 impl UpdateState {
@@ -58,101 +59,137 @@ impl UpdateState {
     }
 }
 
+/// Manifiesto de la plataforma actual en `updates/<plataforma>/manifest.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpdateCheck {
-    pub sha: String,
-    pub message: String,
+pub struct UpdateManifest {
+    pub version: String,
+    pub commit: String,
+    pub package: String,
+    pub sha256: String,
+    pub size: Option<u64>,
 }
 
-impl UpdateCheck {
-    pub fn short_sha(&self) -> String {
-        self.sha.chars().take(7).collect()
+pub fn installed_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Plataforma de actualización soportada: `windows-x86_64` o `linux-x86_64`.
+/// Devuelve `None` en sistemas sin paquete (por ejemplo macOS).
+pub fn platform_key() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some("windows-x86_64")
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
+        Some("linux-x86_64")
+    } else {
+        None
     }
 }
 
-/// Extracts the commit SHA and first message line from the GitHub API response.
-pub fn parse_api_commit(text: &str) -> Option<UpdateCheck> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    let sha = value.get("sha")?.as_str()?.trim().to_string();
-    if !is_sha(&sha) {
-        return None;
-    }
-    let message = value
-        .get("commit")
-        .and_then(|commit| commit.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Some(UpdateCheck { sha, message })
+pub fn manifest_url(platform: &str) -> String {
+    format!("{UPDATES_RAW_BASE}/{platform}/manifest.json")
 }
 
-/// Parses `git ls-remote <url> refs/heads/main`.
-pub fn parse_ls_remote(text: &str) -> Option<UpdateCheck> {
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        let sha = parts.next().unwrap_or("");
-        if is_sha(sha) {
-            return Some(UpdateCheck {
-                sha: sha.to_string(),
-                message: String::new(),
-            });
-        }
-    }
-    None
+pub fn package_url(platform: &str, package: &str) -> String {
+    format!("{UPDATES_RAW_BASE}/{platform}/{package}")
 }
 
-pub fn parse_rev_parse(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| is_sha(line))
-        .map(str::to_string)
-}
-
-pub fn is_sha(text: &str) -> bool {
+/// Valida un SHA-256 hexadecimal de 64 caracteres.
+pub fn valid_sha256(text: &str) -> Option<&str> {
+    let text = text.trim();
     let len = text.len();
-    (len == 40 || len == 64) && text.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-/// Devuelve el SHA recortado si es un hexadecimal de 40 o 64 caracteres.
-pub fn valid_sha(text: Option<&str>) -> Option<&str> {
-    let text = text?.trim();
-    let len = text.len();
-    if (len == 40 || len == 64) && text.chars().all(|c| c.is_ascii_hexdigit()) {
+    if len == 64 && text.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(text)
     } else {
         None
     }
 }
 
-/// Commit incrustado en el ejecutable al compilar mediante `build.rs`.
-pub fn embedded_commit() -> Option<&'static str> {
-    valid_sha(option_env!("VCS_BUILD_COMMIT"))
+fn valid_package_name(text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains('/')
+        && !text.contains('\\')
+        && !text.contains("..")
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Versión instalada efectiva: commit incrustado → `update.json` → desconocida.
-pub fn resolve_installed_commit(embedded: Option<&str>, stored: Option<&str>) -> Option<String> {
-    valid_sha(embedded)
-        .or_else(|| valid_sha(stored))
-        .map(str::to_string)
-}
-
-/// Versión instalada efectiva de este ejecutable con el estado guardado.
-pub fn effective_installed(state: &UpdateState) -> Option<String> {
-    resolve_installed_commit(embedded_commit(), state.installed_commit.as_deref())
-}
-
-/// Hay actualización solo si se conoce la versión instalada y difiere de la
-/// remota. Con versión desconocida se devuelve `false` (se establece como
-/// referencia en la primera comprobación).
-pub fn update_available(installed: Option<&str>, remote: &str) -> bool {
-    match valid_sha(installed) {
-        Some(commit) => !commit.eq_ignore_ascii_case(remote.trim()),
-        None => false,
+/// Interpreta y valida el manifiesto JSON de una plataforma.
+pub fn parse_manifest(text: &str) -> Option<UpdateManifest> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let version = value.get("version")?.as_str()?.trim().to_string();
+    parse_version(&version)?;
+    let package = value.get("package")?.as_str()?.trim().to_string();
+    if !valid_package_name(&package) {
+        return None;
     }
+    let sha256 = value
+        .get("sha256")
+        .and_then(Value::as_str)
+        .and_then(valid_sha256)?
+        .to_string();
+    let commit = value
+        .get("commit")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let size = value.get("size").and_then(Value::as_u64);
+    Some(UpdateManifest {
+        version,
+        commit,
+        package,
+        sha256,
+        size,
+    })
+}
+
+/// Interpreta `mayor.menor.parche`.
+pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let text = text.trim().trim_start_matches('v');
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let mut nums = [0u64; 3];
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        nums[index] = part.parse().ok()?;
+    }
+    Some((nums[0], nums[1], nums[2]))
+}
+
+/// `true` si la versión remota es mayor que la instalada.
+pub fn version_is_newer(installed: &str, remote: &str) -> bool {
+    match (parse_version(installed), parse_version(remote)) {
+        (Some(installed), Some(remote)) => remote > installed,
+        _ => false,
+    }
+}
+
+/// Comprueba que el archivo descargado tiene el tamaño y el SHA-256 esperados.
+pub fn verify_package(path: &Path, sha256: &str, size: Option<u64>) -> Result<(), String> {
+    let expected = valid_sha256(sha256)
+        .ok_or_else(|| "El hash SHA-256 del manifiesto no es válido.".to_string())?;
+    if let Some(expected_size) = size {
+        let actual_size = std::fs::metadata(path)
+            .map_err(|err| format!("No se pudo leer el paquete descargado: {err}"))?
+            .len();
+        if actual_size != expected_size {
+            return Err(format!(
+                "El tamaño del paquete no coincide (se esperaban {expected_size} bytes y llegaron {actual_size})."
+            ));
+        }
+    }
+    let actual = sha256_file(path)?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(format!(
+            "La verificación de integridad falló: el SHA-256 del paquete no coincide (se esperaba {expected})."
+        ));
+    }
+    Ok(())
 }
 
 pub fn now_unix() -> i64 {
@@ -174,8 +211,12 @@ fn local_app_data_dir() -> PathBuf {
     crate::platform::data_dir()
 }
 
-pub fn update_source_dir(sha: &str) -> PathBuf {
-    local_app_data_dir().join("updates").join(sha)
+pub fn updates_root() -> PathBuf {
+    local_app_data_dir().join("updates")
+}
+
+pub fn update_version_dir(version: &str) -> PathBuf {
+    updates_root().join(version)
 }
 
 pub fn backup_dir(timestamp: i64) -> PathBuf {
@@ -184,26 +225,12 @@ pub fn backup_dir(timestamp: i64) -> PathBuf {
         .join(timestamp.to_string())
 }
 
-pub fn built_exe_dir(source: &Path) -> PathBuf {
-    source.join("target").join("release")
-}
-
-pub fn built_exe(source: &Path) -> PathBuf {
-    built_exe_dir(source).join(crate::platform::exe_name())
-}
-
-pub fn built_sidecar_dir(source: &Path) -> PathBuf {
-    source
-        .join("src-dotnet")
-        .join("RoslynBridge")
-        .join("bin")
-        .join("Release")
-        .join("net10.0")
-}
-
 fn copy_dir_files(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|err| format!("No se pudo crear {}: {err}", to.display()))?;
-    for entry in std::fs::read_dir(from).map_err(|err| format!("No se pudo leer {}: {err}", from.display()))? {
+    std::fs::create_dir_all(to)
+        .map_err(|err| format!("No se pudo crear {}: {err}", to.display()))?;
+    for entry in std::fs::read_dir(from)
+        .map_err(|err| format!("No se pudo leer {}: {err}", from.display()))?
+    {
         let entry = entry.map_err(|err| err.to_string())?;
         let path = entry.path();
         if path.is_file() {
@@ -215,35 +242,38 @@ fn copy_dir_files(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies the Release binaries built from `source` over the installed app.
-/// Keeps a backup in `%LOCALAPPDATA%\VisualCodeSharp\backup\<fecha>\` and
-/// restores it if any copy fails.
-pub fn install_build(source: &Path) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|err| format!("No se pudo localizar el ejecutable: {err}"))?;
+/// Instala el ejecutable y el `sidecar/` de un paquete ya extraído sobre la
+/// instalación actual. Guarda una copia de seguridad y la restaura si falla.
+pub fn install_package(package_dir: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("No se pudo localizar el ejecutable: {err}"))?;
     let install_dir = exe
         .parent()
         .ok_or_else(|| "No se pudo obtener la carpeta de instalación".to_string())?
         .to_path_buf();
-    let new_exe = built_exe(source);
+    let new_exe = package_dir.join(crate::platform::exe_name());
     if !new_exe.is_file() {
         return Err(format!(
-            "No se encontró el ejecutable compilado: {}",
+            "No se encontró el ejecutable en el paquete: {}",
             new_exe.display()
         ));
     }
-    let new_sidecar = built_sidecar_dir(source);
+    let new_sidecar = package_dir.join("sidecar");
     if !new_sidecar.is_dir() {
         return Err(format!(
-            "No se encontró el sidecar Roslyn compilado: {}",
+            "No se encontró la carpeta sidecar en el paquete: {}",
             new_sidecar.display()
         ));
     }
 
     let backup = backup_dir(now_unix());
-    std::fs::create_dir_all(&backup).map_err(|err| format!("No se pudo crear la copia de seguridad: {err}"))?;
+    std::fs::create_dir_all(&backup)
+        .map_err(|err| format!("No se pudo crear la copia de seguridad: {err}"))?;
     let backup_exe = backup.join(crate::platform::exe_name());
-    std::fs::copy(&exe, &backup_exe).map_err(|err| format!("No se pudo guardar la copia de seguridad: {err}"))?;
-    let current_sidecar = vcs_csharp::locate_sidecar().and_then(|path| path.parent().map(Path::to_path_buf));
+    std::fs::copy(&exe, &backup_exe)
+        .map_err(|err| format!("No se pudo guardar la copia de seguridad: {err}"))?;
+    let current_sidecar =
+        vcs_csharp::locate_sidecar().and_then(|path| path.parent().map(Path::to_path_buf));
     if let Some(dir) = &current_sidecar {
         if dir.is_dir() {
             let _ = copy_dir_files(dir, &backup.join("sidecar"));
@@ -281,7 +311,8 @@ pub fn install_build(source: &Path) -> Result<(), String> {
         let renamed = std::fs::rename(&exe, &old_exe).is_ok();
         if !renamed {
             if let Err(err) = std::fs::copy(&new_exe, &exe) {
-                let _ = restore_backup(&backup_exe, &exe, &backup.join("sidecar"), &sidecar_target);
+                let _ =
+                    restore_backup(&backup_exe, &exe, &backup.join("sidecar"), &sidecar_target);
                 return Err(format!("No se pudo instalar el ejecutable: {err}"));
             }
         } else if let Err(err) = std::fs::copy(&new_exe, &exe) {
@@ -310,70 +341,264 @@ fn restore_backup(
     Ok(())
 }
 
+// ----------------------------------------------------------------------- SHA-256
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+    0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+    0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+    0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+    0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+    0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+    0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+    0xc67178f2,
+];
+
+struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffered: usize,
+    length_bits: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+                0x1f83d9ab, 0x5be0cd19,
+            ],
+            buffer: [0; 64],
+            buffered: 0,
+            length_bits: 0,
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.length_bits = self.length_bits.wrapping_add((data.len() as u64) * 8);
+        if self.buffered > 0 {
+            let need = 64 - self.buffered;
+            let take = need.min(data.len());
+            self.buffer[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
+            self.buffered += take;
+            data = &data[take..];
+            if self.buffered == 64 {
+                let block = self.buffer;
+                self.compress(&block);
+                self.buffered = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffered = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (index, chunk) in block.chunks_exact(4).enumerate() {
+            w[index] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for index in 16..64 {
+            let s0 = w[index - 15].rotate_right(7)
+                ^ w[index - 15].rotate_right(18)
+                ^ (w[index - 15] >> 3);
+            let s1 = w[index - 2].rotate_right(17)
+                ^ w[index - 2].rotate_right(19)
+                ^ (w[index - 2] >> 10);
+            w[index] = w[index - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[index - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for index in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[index])
+                .wrapping_add(w[index]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
+    }
+
+    fn finish(mut self) -> [u8; 32] {
+        let bits = self.length_bits;
+        self.update(&[0x80]);
+        // update() cuenta los bits del relleno; se corrige la longitud final.
+        self.length_bits = bits;
+        while self.buffered != 56 {
+            self.update(&[0]);
+            self.length_bits = bits;
+        }
+        self.update(&bits.to_be_bytes());
+        let mut out = [0u8; 32];
+        for (index, word) in self.state.iter().enumerate() {
+            out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+/// SHA-256 de un bloque de bytes en hexadecimal minúscula.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let digest = hasher.finish();
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+/// SHA-256 de un archivo leído por bloques.
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| format!("No se pudo abrir {}: {err}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|err| format!("No se pudo leer {}: {err}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finish();
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_github_api_commit() {
+    fn sha256_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn sha256_file_matches_hex() {
+        let dir = std::env::temp_dir().join(format!("vcs-sha-test-{}", now_unix()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("datos.bin");
+        std::fs::write(&file, b"hola mundo").expect("write");
+        assert_eq!(sha256_file(&file).expect("hash"), sha256_hex(b"hola mundo"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_manifest() {
         let json = r#"{
-            "sha": "0123456789abcdef0123456789abcdef01234567",
-            "commit": { "message": "Feature: nueva función\n\nDetalle" }
+            "version": "0.2.0",
+            "commit": "bc05b23334a5d7c231b7edaf1b9c1b75c0b66ede",
+            "package": "visualcodesharp-0.2.0-windows-x86_64.zip",
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "size": 123
         }"#;
-        let check = parse_api_commit(json).expect("commit");
-        assert_eq!(check.sha, "0123456789abcdef0123456789abcdef01234567");
-        assert_eq!(check.message, "Feature: nueva función");
+        let manifest = parse_manifest(json).expect("manifest");
+        assert_eq!(manifest.version, "0.2.0");
+        assert_eq!(manifest.package, "visualcodesharp-0.2.0-windows-x86_64.zip");
+        assert_eq!(manifest.size, Some(123));
+        assert!(parse_manifest("{").is_none());
+        assert!(parse_manifest(r#"{"version":"1","package":"a.zip","sha256":"00"}"#).is_none());
+        let bad_path = json.replace(
+            "visualcodesharp-0.2.0-windows-x86_64.zip",
+            "../visualcodesharp.zip",
+        );
+        assert!(parse_manifest(&bad_path).is_none());
+        let bad_hash = json.replace(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "xyz",
+        );
+        assert!(parse_manifest(&bad_hash).is_none());
     }
 
     #[test]
-    fn parses_ls_remote_output() {
-        let text = "abcdef0123456789abcdef0123456789abcdef01\trefs/heads/main\n";
-        let check = parse_ls_remote(text).expect("commit");
-        assert_eq!(check.sha, "abcdef0123456789abcdef0123456789abcdef01");
+    fn compares_versions() {
+        assert_eq!(parse_version("0.2.0"), Some((0, 2, 0)));
+        assert_eq!(parse_version("v1.10.3"), Some((1, 10, 3)));
+        assert_eq!(parse_version("1.2"), None);
+        assert!(version_is_newer("0.1.0", "0.2.0"));
+        assert!(version_is_newer("0.1.0", "0.1.1"));
+        assert!(version_is_newer("0.9.0", "0.10.0"));
+        assert!(!version_is_newer("0.2.0", "0.2.0"));
+        assert!(!version_is_newer("0.2.1", "0.2.0"));
+        assert!(!version_is_newer("0.2.0", "no-valida"));
+        assert!(!version_is_newer("no-valida", "0.2.0"));
     }
 
     #[test]
-    fn detects_update_available() {
-        let sha = "0123456789abcdef0123456789abcdef01234567";
-        assert!(!update_available(Some(sha), sha));
-        assert!(!update_available(Some(&sha.to_uppercase()), sha));
-        assert!(update_available(Some("1111111111111111111111111111111111111111"), sha));
-        assert!(!update_available(None, sha));
+    fn verifies_integrity_size_and_hash() {
+        let dir = std::env::temp_dir().join(format!("vcs-integrity-test-{}", now_unix()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("paquete.zip");
+        std::fs::write(&file, b"abc").expect("write");
+        let hash = sha256_hex(b"abc");
+        assert!(verify_package(&file, &hash, Some(3)).is_ok());
+        assert!(verify_package(&file, &hash, None).is_ok());
+        assert!(verify_package(&file, &hash, Some(4)).is_err());
+        assert!(verify_package(&file, &"0".repeat(64), Some(3)).is_err());
+        assert!(verify_package(&file, "no-valido", None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn resolves_installed_commit_priority() {
-        let embedded = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let stored = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let sha256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    fn platform_and_urls() {
+        let platform = platform_key().expect("plataforma soportada en los sistemas de prueba");
+        assert!(platform == "windows-x86_64" || platform == "linux-x86_64");
         assert_eq!(
-            resolve_installed_commit(Some(embedded), Some(stored)),
-            Some(embedded.to_string())
+            manifest_url("linux-x86_64"),
+            "https://raw.githubusercontent.com/leonardoburgosd/VisualCodeSharp/main/updates/linux-x86_64/manifest.json"
         );
-        assert_eq!(
-            resolve_installed_commit(None, Some(stored)),
-            Some(stored.to_string())
-        );
-        assert_eq!(
-            resolve_installed_commit(Some("no-es-un-sha"), Some(stored)),
-            Some(stored.to_string())
-        );
-        assert_eq!(resolve_installed_commit(None, Some("abc")), None);
-        assert_eq!(resolve_installed_commit(Some(""), None), None);
-        assert_eq!(resolve_installed_commit(None, None), None);
-        assert_eq!(
-            resolve_installed_commit(Some(sha256), None),
-            Some(sha256.to_string())
-        );
-    }
-
-    #[test]
-    fn unknown_installed_does_not_report_update() {
-        let sha = "0123456789abcdef0123456789abcdef01234567";
-        assert!(!update_available(None, sha));
-        assert!(!update_available(Some("no-valido"), sha));
-        let state = UpdateState::default();
-        let _ = effective_installed(&state);
+        assert!(package_url("windows-x86_64", "paquete.zip").ends_with("/updates/windows-x86_64/paquete.zip"));
     }
 
     #[test]
@@ -385,6 +610,7 @@ mod tests {
             installed_commit: Some("abc".into()),
             checked_at: Some(42),
             skipped_sha: Some("def".into()),
+            installed_version: Some("0.2.0".into()),
         };
         state.save_to(&file).expect("save");
         assert_eq!(UpdateState::load_from(&file), state);

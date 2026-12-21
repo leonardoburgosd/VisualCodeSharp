@@ -1,0 +1,62 @@
+# Paquetes de actualización
+
+Esta carpeta contiene los paquetes binarios precompilados que la app descarga
+para actualizarse sin compilar nada en el equipo del usuario.
+
+## Estructura
+
+```
+updates/
+  windows-x86_64/
+    manifest.json
+    visualcodesharp-<versión>-windows-x86_64.zip
+  linux-x86_64/
+    manifest.json
+    visualcodesharp-<versión>-linux-x86_64.tar.gz
+```
+
+Cada paquete contiene el ejecutable de la app en la raíz y la carpeta `sidecar/`
+con `RoslynBridge.dll` y sus dependencias. El manifiesto de cada plataforma
+tiene este formato:
+
+```json
+{
+  "version": "0.2.0",
+  "commit": "<sha del repositorio>",
+  "package": "visualcodesharp-0.2.0-windows-x86_64.zip",
+  "sha256": "<64 caracteres hexadecimales>",
+  "size": 12345678
+}
+```
+
+La app lee el manifiesto de su plataforma en
+`https://raw.githubusercontent.com/leonardoburgosd/VisualCodeSharp/main/updates/<plataforma>/manifest.json`
+y solo ofrece la actualización si `version` es mayor que su versión instalada.
+Antes de instalar comprueba el tamaño y el SHA-256 del paquete.
+
+## Publicar una versión nueva
+
+1. Sube el número de versión en `Cargo.toml` (por ejemplo, `0.2.0` → `0.2.1`).
+2. En Windows, ejecuta:
+
+   ```powershell
+   .\scripts\publish-update.ps1
+   ```
+
+   Genera `updates\windows-x86_64\visualcodesharp-<versión>-windows-x86_64.zip`
+   y su `manifest.json`.
+
+3. En Linux (x86_64), ejecuta:
+
+   ```bash
+   ./scripts/publish-update.sh
+   ```
+
+   Genera `updates/linux-x86_64/visualcodesharp-<versión>-linux-x86_64.tar.gz`
+   y su `manifest.json`.
+
+4. Confirma los cambios de `updates/` en Git y súbelos a `main`.
+
+No es necesario publicar paquetes nuevos si solo cambian archivos que no forman
+parte de los binarios. Los dos sistemas deben tener la misma versión en su
+manifiesto para que ambos reciban la actualización.

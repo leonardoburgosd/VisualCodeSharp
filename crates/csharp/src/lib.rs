@@ -108,6 +108,81 @@ pub struct DefinitionResult {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CodeLens {
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub references: usize,
+    #[serde(default)]
+    pub line: usize,
+    #[serde(default)]
+    pub col: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_col: usize,
+    #[serde(default)]
+    pub declaration_line: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeLensResult {
+    #[serde(default)]
+    pub lenses: Vec<CodeLens>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceItem {
+    #[serde(default)]
+    pub line: usize,
+    #[serde(default)]
+    pub col: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_col: usize,
+    #[serde(default)]
+    pub line_text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceGroup {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub relative_path: String,
+    #[serde(default)]
+    pub references: Vec<ReferenceItem>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferencesResult {
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub declaration: Option<DefinitionLocation>,
+    #[serde(default)]
+    pub groups: Vec<ReferenceGroup>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FormatResult {
     #[serde(default)]
     pub ok: bool,
@@ -507,6 +582,14 @@ pub fn format_result(result: &Value) -> FormatResult {
     serde_json::from_value(result.clone()).unwrap_or_default()
 }
 
+pub fn code_lens_result(result: &Value) -> CodeLensResult {
+    serde_json::from_value(result.clone()).unwrap_or_default()
+}
+
+pub fn references_result(result: &Value) -> ReferencesResult {
+    serde_json::from_value(result.clone()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,6 +668,80 @@ mod tests {
             .iter()
             .any(|(p, _)| p == &PathBuf::from("C:\\Program Files (x86)\\dotnet\\dotnet.exe")));
         assert_eq!(candidates.last().unwrap().0, PathBuf::from("dotnet"));
+    }
+
+    #[test]
+    fn code_lens_result_parses_lenses_and_empty_reason() {
+        let value = json!({
+            "lenses": [
+                {
+                    "symbol": "EmailRequest",
+                    "kind": "class",
+                    "references": 4,
+                    "line": 12,
+                    "col": 18,
+                    "endLine": 12,
+                    "endCol": 30,
+                    "declarationLine": 12
+                }
+            ],
+            "reason": null
+        });
+        let parsed = code_lens_result(&value);
+        assert_eq!(parsed.lenses.len(), 1);
+        let lens = &parsed.lenses[0];
+        assert_eq!(lens.symbol, "EmailRequest");
+        assert_eq!(lens.kind, "class");
+        assert_eq!(lens.references, 4);
+        assert_eq!((lens.line, lens.col, lens.end_line, lens.end_col), (12, 18, 12, 30));
+        assert_eq!(lens.declaration_line, 12);
+        assert!(parsed.reason.is_none());
+
+        let empty = code_lens_result(&json!({ "lenses": [], "reason": "notInWorkspace" }));
+        assert!(empty.lenses.is_empty());
+        assert_eq!(empty.reason.as_deref(), Some("notInWorkspace"));
+    }
+
+    #[test]
+    fn references_result_parses_same_line_groups_and_reason() {
+        let value = json!({
+            "symbol": "EmailRequest",
+            "kind": "class",
+            "total": 4,
+            "declaration": { "path": "C:/src/EmailRequest.cs", "line": 12, "col": 18, "endLine": 12, "endCol": 30 },
+            "groups": [
+                {
+                    "path": "C:/src/Services/NotificationApplication.cs",
+                    "relativePath": "Services\\NotificationApplication.cs",
+                    "references": [
+                        { "line": 33, "col": 8, "endLine": 33, "endCol": 20, "lineText": "        EmailRequest emailRequest = new EmailRequest();" },
+                        { "line": 33, "col": 39, "endLine": 33, "endCol": 51, "lineText": "        EmailRequest emailRequest = new EmailRequest();" }
+                    ]
+                }
+            ],
+            "truncated": true,
+            "reason": null
+        });
+        let parsed = references_result(&value);
+        assert_eq!(parsed.symbol.as_deref(), Some("EmailRequest"));
+        assert_eq!(parsed.total, 4);
+        assert!(parsed.truncated);
+        assert!(parsed.reason.is_none());
+        let declaration = parsed.declaration.as_ref().unwrap();
+        assert_eq!((declaration.line, declaration.col), (12, 18));
+        assert_eq!(parsed.groups.len(), 1);
+        let group = &parsed.groups[0];
+        assert_eq!(group.relative_path, "Services\\NotificationApplication.cs");
+        assert_eq!(group.references.len(), 2);
+        assert_eq!(group.references[0].line, 33);
+        assert_eq!(group.references[1].col, 39);
+        assert_eq!(group.references[1].end_col, 51);
+        assert_eq!(group.references[0].line_text, "        EmailRequest emailRequest = new EmailRequest();");
+
+        let empty = references_result(&json!({ "groups": [], "reason": "metadata" }));
+        assert!(empty.groups.is_empty());
+        assert_eq!(empty.reason.as_deref(), Some("metadata"));
+        assert!(!empty.truncated);
     }
 
     #[test]

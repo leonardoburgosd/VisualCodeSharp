@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Completion;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.FindSymbols;
@@ -46,6 +48,41 @@ public sealed record FormatDto(
     string? Text,
     string? Reason);
 
+public sealed record CodeLensDto(
+    string Symbol,
+    string Kind,
+    int References,
+    int Line,
+    int Col,
+    int EndLine,
+    int EndCol,
+    int DeclarationLine);
+
+public sealed record CodeLensResultDto(
+    CodeLensDto[] Lenses,
+    string? Reason);
+
+public sealed record ReferenceItemDto(
+    int Line,
+    int Col,
+    int EndLine,
+    int EndCol,
+    string LineText);
+
+public sealed record ReferenceGroupDto(
+    string Path,
+    string RelativePath,
+    ReferenceItemDto[] References);
+
+public sealed record ReferencesResultDto(
+    string? Symbol,
+    string? Kind,
+    int Total,
+    LocationDto? Declaration,
+    ReferenceGroupDto[] Groups,
+    bool Truncated,
+    string? Reason);
+
 /// <summary>
 /// Owns the Roslyn workspace. All requests are serialized through a semaphore
 /// so the mutable Solution snapshot is only touched by one request at a time.
@@ -53,6 +90,8 @@ public sealed record FormatDto(
 public sealed class BridgeService
 {
     private const int MaxCompletionItems = 300;
+    private const int MaxCodeLenses = 200;
+    private const int MaxReferences = 500;
 
     private readonly Action<string, object> _notify;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -67,6 +106,35 @@ public sealed class BridgeService
 
     public async Task<object?> HandleRequestAsync(string method, JsonElement p)
     {
+        if (method is "textDocument/codeLens" or "textDocument/references")
+        {
+            // Take an immutable snapshot and release the gate so long searches do
+            // not block completion or definition requests.
+            Solution? snapshot;
+            string? root;
+            await _gate.WaitAsync();
+            try
+            {
+                snapshot = _solution;
+                root = _root;
+            }
+            finally
+            {
+                _gate.Release();
+            }
+
+            if (method == "textDocument/codeLens")
+            {
+                return await CodeLensAsync(snapshot, GetString(p, "path"));
+            }
+            return await ReferencesAsync(
+                snapshot,
+                root,
+                GetString(p, "path"),
+                GetInt(p, "line"),
+                GetInt(p, "character"));
+        }
+
         await _gate.WaitAsync();
         try
         {
@@ -260,15 +328,25 @@ public sealed class BridgeService
 
     // ------------------------------------------------------------------ documents
 
-    private Document? FindDocument(string path)
+    private Document? FindDocument(string path) => FindDocument(_solution, path);
+
+    private static Document? FindDocument(Solution? solution, string path)
     {
-        if (_solution is null || string.IsNullOrEmpty(path))
+        if (solution is null || string.IsNullOrEmpty(path))
         {
             return null;
         }
 
-        var full = Path.GetFullPath(path);
-        foreach (var project in _solution.Projects)
+        string full;
+        try
+        {
+            full = Path.GetFullPath(path);
+        }
+        catch
+        {
+            return null;
+        }
+        foreach (var project in solution.Projects)
         {
             foreach (var document in project.Documents)
             {
@@ -563,6 +641,476 @@ public sealed class BridgeService
                 span.EndLinePosition.Character));
         }
         return locations.ToArray();
+    }
+
+    // ------------------------------------------------------------------ code lens & references
+
+    private static string KindOf(ISymbol symbol) => symbol switch
+    {
+        INamedTypeSymbol type => type.TypeKind switch
+        {
+            TypeKind.Class when type.IsRecord => "record",
+            TypeKind.Struct when type.IsRecord => "record",
+            TypeKind.Class => "class",
+            TypeKind.Struct => "struct",
+            TypeKind.Interface => "interface",
+            TypeKind.Enum => "enum",
+            TypeKind.Delegate => "delegate",
+            _ => "type",
+        },
+        IMethodSymbol method => method.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor
+            ? "constructor"
+            : "method",
+        IPropertySymbol => "property",
+        IEventSymbol => "event",
+        IFieldSymbol field => field.ContainingType?.TypeKind == TypeKind.Enum ? "enumMember" : "field",
+        _ => "symbol",
+    };
+
+    private static string SafeFullPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return string.Empty;
+        }
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch
+        {
+            return path;
+        }
+    }
+
+    private static string RelativePathOf(string? root, string fullPath)
+    {
+        if (!string.IsNullOrEmpty(root))
+        {
+            try
+            {
+                var relative = Path.GetRelativePath(root, fullPath);
+                if (!relative.StartsWith("..", StringComparison.Ordinal))
+                {
+                    return relative.Replace('/', '\\');
+                }
+            }
+            catch
+            {
+                // Fall through to the file name.
+            }
+        }
+        return Path.GetFileName(fullPath);
+    }
+
+    private static HashSet<(string Path, int Start, int End)> DeclarationSpans(ISymbol symbol)
+    {
+        var spans = new HashSet<(string, int, int)>();
+        foreach (var location in symbol.Locations)
+        {
+            if (!location.IsInSource)
+            {
+                continue;
+            }
+            var tree = location.SourceTree;
+            if (tree is null || string.IsNullOrEmpty(tree.FilePath))
+            {
+                continue;
+            }
+            spans.Add((SafeFullPath(tree.FilePath), location.SourceSpan.Start, location.SourceSpan.End));
+        }
+        return spans;
+    }
+
+    private static async Task<int> CountReferencesAsync(ISymbol symbol, Solution solution)
+    {
+        var declarations = DeclarationSpans(symbol);
+        var count = 0;
+        try
+        {
+            var referenced = await SymbolFinder.FindReferencesAsync(symbol, solution, CancellationToken.None);
+            foreach (var group in referenced)
+            {
+                foreach (var reference in group.Locations)
+                {
+                    if (reference.IsImplicit || !reference.Location.IsInSource)
+                    {
+                        continue;
+                    }
+                    var tree = reference.Location.SourceTree;
+                    if (tree is null || string.IsNullOrEmpty(tree.FilePath) || !IsExtension(tree.FilePath, ".cs"))
+                    {
+                        continue;
+                    }
+                    var full = SafeFullPath(tree.FilePath);
+                    if (declarations.Contains((full, reference.Location.SourceSpan.Start, reference.Location.SourceSpan.End)))
+                    {
+                        continue;
+                    }
+                    count++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"FindReferencesAsync failed for '{symbol.Name}': {ex.Message}");
+        }
+        return count;
+    }
+
+    private async Task<object> CodeLensAsync(Solution? solution, string path)
+    {
+        if (solution is null || !solution.Projects.Any())
+        {
+            return new CodeLensResultDto(Array.Empty<CodeLensDto>(), "noSolution");
+        }
+        if (string.IsNullOrWhiteSpace(path) || !IsExtension(path, ".cs"))
+        {
+            return new CodeLensResultDto(Array.Empty<CodeLensDto>(), "unsupportedLanguage");
+        }
+        var document = FindDocument(solution, path);
+        if (document is null)
+        {
+            return new CodeLensResultDto(Array.Empty<CodeLensDto>(), "notInWorkspace");
+        }
+
+        try
+        {
+            var root = await document.GetSyntaxRootAsync();
+            var model = await document.GetSemanticModelAsync();
+            if (root is null || model is null)
+            {
+                return new CodeLensResultDto(Array.Empty<CodeLensDto>(), "unsupportedLanguage");
+            }
+
+            var fullPath = SafeFullPath(path);
+            var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            var candidates = new List<(ISymbol Symbol, SyntaxToken Token)>();
+            foreach (var node in root.DescendantNodes())
+            {
+                SyntaxToken? token = node switch
+                {
+                    BaseTypeDeclarationSyntax type => type.Identifier,
+                    DelegateDeclarationSyntax del => del.Identifier,
+                    MethodDeclarationSyntax method => method.Identifier,
+                    ConstructorDeclarationSyntax ctor => ctor.Identifier,
+                    PropertyDeclarationSyntax property => property.Identifier,
+                    EventDeclarationSyntax evt => evt.Identifier,
+                    EnumMemberDeclarationSyntax member => member.Identifier,
+                    VariableDeclaratorSyntax variable when variable.Parent is VariableDeclarationSyntax declaration
+                        && declaration.Parent is FieldDeclarationSyntax or EventFieldDeclarationSyntax => variable.Identifier,
+                    _ => null,
+                };
+                if (token is null || token.Value.IsKind(SyntaxKind.None))
+                {
+                    continue;
+                }
+                var symbol = model.GetDeclaredSymbol(node);
+                if (symbol is null || symbol.IsImplicitlyDeclared)
+                {
+                    continue;
+                }
+                if (symbol is not INamedTypeSymbol
+                    and not IMethodSymbol
+                    and not IPropertySymbol
+                    and not IFieldSymbol
+                    and not IEventSymbol)
+                {
+                    continue;
+                }
+                // Partial declarations produce one lens, at their first source declaration.
+                var firstSource = symbol.Locations.FirstOrDefault(l => l.IsInSource);
+                if (firstSource is not null &&
+                    !string.Equals(SafeFullPath(firstSource.SourceTree?.FilePath), fullPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (!seen.Add(symbol))
+                {
+                    continue;
+                }
+                candidates.Add((symbol, token.Value));
+            }
+
+            var ordered = candidates
+                .Select(c =>
+                {
+                    var span = c.Token.GetLocation().GetLineSpan();
+                    return (c.Symbol, c.Token, Span: span);
+                })
+                .OrderBy(c => c.Span.StartLinePosition.Line)
+                .ThenBy(c => c.Span.StartLinePosition.Character)
+                .ToList();
+
+            var lenses = new List<CodeLensDto>();
+            foreach (var candidate in ordered)
+            {
+                if (lenses.Count >= MaxCodeLenses)
+                {
+                    Log($"codeLens truncated for '{fullPath}' at {MaxCodeLenses} declarations.");
+                    break;
+                }
+                var references = await CountReferencesAsync(candidate.Symbol, solution);
+                var span = candidate.Span;
+                lenses.Add(new CodeLensDto(
+                    candidate.Symbol.Name,
+                    KindOf(candidate.Symbol),
+                    references,
+                    span.StartLinePosition.Line,
+                    span.StartLinePosition.Character,
+                    span.EndLinePosition.Line,
+                    span.EndLinePosition.Character,
+                    span.StartLinePosition.Line));
+            }
+            return new CodeLensResultDto(lenses.ToArray(), null);
+        }
+        catch (Exception ex)
+        {
+            Log($"codeLens failed for '{path}': {ex.Message}");
+            return new CodeLensResultDto(Array.Empty<CodeLensDto>(), $"error: {ex.Message}");
+        }
+    }
+
+    private static ISymbol? SymbolAtPosition(SemanticModel model, int position)
+    {
+        var token = model.SyntaxTree.GetRoot().FindToken(position);
+        var parent = token.Parent;
+        if (parent is not null)
+        {
+            var declared = model.GetDeclaredSymbol(parent);
+            if (declared is not null)
+            {
+                return declared;
+            }
+            var info = model.GetSymbolInfo(parent);
+            if (info.Symbol is not null)
+            {
+                return info.Symbol;
+            }
+            if (info.CandidateSymbols.Length > 0)
+            {
+                return info.CandidateSymbols[0];
+            }
+        }
+        for (var node = parent?.Parent; node is not null; node = node.Parent)
+        {
+            var declared = model.GetDeclaredSymbol(node);
+            if (declared is not null)
+            {
+                return declared;
+            }
+        }
+        return null;
+    }
+
+    private async Task<object> ReferencesAsync(Solution? solution, string? root, string path, int line, int character)
+    {
+        if (solution is null || !solution.Projects.Any())
+        {
+            return new ReferencesResultDto(null, null, 0, null, Array.Empty<ReferenceGroupDto>(), false, "noSolution");
+        }
+        if (string.IsNullOrWhiteSpace(path) || !IsExtension(path, ".cs"))
+        {
+            return new ReferencesResultDto(null, null, 0, null, Array.Empty<ReferenceGroupDto>(), false, "unsupportedLanguage");
+        }
+        var fullPath = SafeFullPath(path);
+        var document = FindDocument(solution, path);
+        if (document is null)
+        {
+            return new ReferencesResultDto(null, null, 0, null, Array.Empty<ReferenceGroupDto>(), false, "notInWorkspace");
+        }
+
+        try
+        {
+            var text = await document.GetTextAsync();
+            if (text.Lines.Count == 0)
+            {
+                return new ReferencesResultDto(null, null, 0, null, Array.Empty<ReferenceGroupDto>(), false, "noSymbol");
+            }
+            line = Math.Clamp(line, 0, text.Lines.Count - 1);
+            var textLine = text.Lines[line];
+            var position = textLine.Start + Math.Clamp(character, 0, textLine.Span.Length);
+            var model = await document.GetSemanticModelAsync();
+            if (model is null)
+            {
+                return new ReferencesResultDto(null, null, 0, null, Array.Empty<ReferenceGroupDto>(), false, "noSymbol");
+            }
+
+            var symbol = SymbolAtPosition(model, position);
+            if (symbol is IAliasSymbol alias)
+            {
+                symbol = alias.Target;
+            }
+            if (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor, ContainingType: { } type })
+            {
+                symbol = type;
+            }
+            if (symbol is null)
+            {
+                return new ReferencesResultDto(null, null, 0, null, Array.Empty<ReferenceGroupDto>(), false, "noSymbol");
+            }
+
+            var display = symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+            var sourceSymbol = symbol;
+            try
+            {
+                var source = await SymbolFinder.FindSourceDefinitionAsync(symbol, solution, CancellationToken.None);
+                if (source is not null)
+                {
+                    sourceSymbol = source;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"FindSourceDefinitionAsync failed for '{display}': {ex.Message}");
+            }
+
+            var sourceLocations = sourceSymbol.Locations.Where(l => l.IsInSource).ToArray();
+            if (sourceLocations.Length == 0)
+            {
+                var reason = symbol.Locations.Any(l => l.IsInMetadata) || sourceSymbol.Locations.Any(l => l.IsInMetadata)
+                    ? "metadata"
+                    : "noSymbol";
+                return new ReferencesResultDto(
+                    display,
+                    KindOf(sourceSymbol),
+                    0,
+                    null,
+                    Array.Empty<ReferenceGroupDto>(),
+                    false,
+                    reason);
+            }
+
+            var firstLocation = sourceLocations[0];
+            var firstSpan = firstLocation.GetLineSpan();
+            var declaration = new LocationDto(
+                SafeFullPath(firstSpan.Path),
+                firstSpan.StartLinePosition.Line,
+                firstSpan.StartLinePosition.Character,
+                firstSpan.EndLinePosition.Line,
+                firstSpan.EndLinePosition.Character);
+
+            var declarations = DeclarationSpans(sourceSymbol);
+            var groupsMap = new Dictionary<string, List<ReferenceItemDto>>(StringComparer.OrdinalIgnoreCase);
+            var texts = new Dictionary<string, SourceText>(StringComparer.OrdinalIgnoreCase);
+            var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var total = 0;
+
+            var referenced = await SymbolFinder.FindReferencesAsync(sourceSymbol, solution, CancellationToken.None);
+            foreach (var group in referenced)
+            {
+                foreach (var reference in group.Locations)
+                {
+                    if (reference.IsImplicit || !reference.Location.IsInSource)
+                    {
+                        continue;
+                    }
+                    var tree = reference.Location.SourceTree;
+                    if (tree is null || string.IsNullOrEmpty(tree.FilePath) || !IsExtension(tree.FilePath, ".cs"))
+                    {
+                        continue;
+                    }
+                    var refDocument = solution.GetDocument(tree);
+                    if (refDocument is null)
+                    {
+                        continue;
+                    }
+                    var refPath = SafeFullPath(refDocument.FilePath);
+                    if (string.IsNullOrEmpty(refPath))
+                    {
+                        continue;
+                    }
+                    if (declarations.Contains((refPath, reference.Location.SourceSpan.Start, reference.Location.SourceSpan.End)))
+                    {
+                        continue;
+                    }
+                    if (!File.Exists(refPath))
+                    {
+                        if (missing.Add(refPath))
+                        {
+                            Log($"references skipped missing file '{refPath}'.");
+                        }
+                        continue;
+                    }
+                    if (!texts.TryGetValue(refPath, out var refText))
+                    {
+                        refText = await refDocument.GetTextAsync();
+                        texts[refPath] = refText;
+                    }
+                    var span = reference.Location.GetLineSpan();
+                    var refLine = span.StartLinePosition.Line;
+                    var lineText = refLine >= 0 && refLine < refText.Lines.Count
+                        ? refText.Lines[refLine].ToString()
+                        : string.Empty;
+                    var item = new ReferenceItemDto(
+                        refLine,
+                        span.StartLinePosition.Character,
+                        span.EndLinePosition.Line,
+                        span.EndLinePosition.Character,
+                        lineText);
+                    if (!groupsMap.TryGetValue(refPath, out var items))
+                    {
+                        items = new List<ReferenceItemDto>();
+                        groupsMap[refPath] = items;
+                    }
+                    items.Add(item);
+                    total++;
+                }
+            }
+
+            var paths = groupsMap.Keys
+                .OrderBy(p => string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(p => RelativePathOf(root, p), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var resultGroups = new List<ReferenceGroupDto>();
+            var shown = 0;
+            var truncated = false;
+            foreach (var groupPath in paths)
+            {
+                var items = groupsMap[groupPath]
+                    .OrderBy(i => i.Line)
+                    .ThenBy(i => i.Col)
+                    .ToList();
+                var kept = new List<ReferenceItemDto>();
+                foreach (var item in items)
+                {
+                    if (shown >= MaxReferences)
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    kept.Add(item);
+                    shown++;
+                }
+                if (kept.Count > 0)
+                {
+                    resultGroups.Add(new ReferenceGroupDto(
+                        groupPath,
+                        RelativePathOf(root, groupPath),
+                        kept.ToArray()));
+                }
+                if (truncated)
+                {
+                    break;
+                }
+            }
+
+            var name = string.IsNullOrEmpty(sourceSymbol.Name) ? display : sourceSymbol.Name;
+            return new ReferencesResultDto(
+                name,
+                KindOf(sourceSymbol),
+                total,
+                declaration,
+                resultGroups.ToArray(),
+                truncated,
+                null);
+        }
+        catch (Exception ex)
+        {
+            Log($"references failed for '{path}': {ex.Message}");
+            return new ReferencesResultDto(null, null, 0, null, Array.Empty<ReferenceGroupDto>(), false, $"error: {ex.Message}");
+        }
     }
 
     // ------------------------------------------------------------------ formatting

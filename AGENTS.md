@@ -14,7 +14,10 @@ Toda funcionalidad nueva o corrección relevante sigue este ciclo:
 3. Crear `plan.md` con el enfoque técnico y `tasks.md` con tareas verificables.
 4. Implementar marcando las casillas de `tasks.md`.
 5. Verificar (comandos abajo), anotar resultados en `tasks.md`, actualizar
-   `README.md` y el índice `specs/README.md`, y marcar la spec como `Verificada`.
+   `README.md` y el índice `specs/README.md`.
+6. Generar los artefactos de entrega (instaladores y paquetes precompilados de
+   actualización) con la versión de `Cargo.toml`, y después marcar la spec como
+   `Verificada`. Es obligatorio en cada spec implementada.
 
 Las plantillas están en `docs/sdd/templates/`; el flujo completo en
 `docs/sdd/README.md`. Un ejemplo terminado es
@@ -44,6 +47,20 @@ Las plantillas están en `docs/sdd/templates/`; el flujo completo en
   `[System.IO.File]::ReadAllText/WriteAllText` con `UTF8Encoding($false)`; nunca
   `Get-Content -Raw` + `Set-Content -Encoding utf8` (rompe acentos).
 - No añadir dependencias sin justificarlo en el plan.
+
+## Artefactos de entrega (obligatorio al cerrar un spec)
+
+Al terminar de implementar un spec se deben generar los instaladores y los
+paquetes precompilados de actualización:
+
+- Windows: `scripts/package-windows.ps1` (MSI) y `scripts/publish-update.ps1`
+  (paquete de actualización y `manifest.json`).
+- Linux: `scripts/package-linux.sh` (tar.gz) y `scripts/publish-update.sh`
+  (paquete de actualización y `manifest.json`).
+
+Los artefactos quedan en `installers/` y `updates/`. No se marca la spec como
+`Verificada` sin ellos. Ver `updates/README.md` para el formato de los
+paquetes y manifiestos.
 
 ## Comandos
 

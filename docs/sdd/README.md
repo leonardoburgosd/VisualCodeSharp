@@ -22,8 +22,25 @@ escrita antes de implementar código.
 6. **Verificar** — ejecuta la matriz de verificación (pruebas unitarias,
    `cargo check`, build, smoke de UI/sidecar). Anota los resultados en `tasks.md`.
    Actualiza `README.md` y la ayuda de atajos si procede.
-7. **Cerrar** — cambia el estado de la especificación a `Implementada` o
-   `Verificada` y añade una fila al índice de `specs/README.md`.
+7. **Generar artefactos** — es obligatorio en cada spec implementada: genera los
+   instaladores y los paquetes precompilados de actualización con la versión de
+   `Cargo.toml`:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-update.ps1
+   ```
+
+   ```bash
+   ./scripts/package-linux.sh
+   ./scripts/publish-update.sh
+   ```
+
+   Los instaladores quedan en `installers/` y los paquetes de actualización en
+   `updates/`. Anota el resultado en `tasks.md`.
+8. **Cerrar** — cambia el estado de la especificación a `Implementada` o
+   `Verificada` y añade una fila al índice de `specs/README.md`. No marques
+   `Verificada` sin los artefactos del paso anterior.
 
 ## Convenciones
 

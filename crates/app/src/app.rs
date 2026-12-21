@@ -12,8 +12,9 @@ use serde_json::{json, Value};
 
 use vcs_core::Document;
 use vcs_csharp::{
-    completion_items, definition_result, format_result, workspace_info, CompletionItem,
-    DefinitionLocation, Diagnostic, DotnetStatus, Event as SidecarEvent, Sidecar,
+    code_lens_result, completion_items, definition_result, format_result, references_result,
+    workspace_info, CodeLens, CompletionItem, DefinitionLocation, Diagnostic, DotnetStatus,
+    Event as SidecarEvent, Sidecar,
 };
 
 use crate::chat::{self, ChatMessage, ChatRole, ChatState, ChatUiAction};
@@ -26,13 +27,14 @@ use crate::launch::{
     UpdateNotice,
 };
 use crate::recents::{self, Recents};
+use crate::references::{ReferencesAction, ReferencesState};
 use crate::runner::{
     self, BuildDiagnostic, DiagnosticSeverity, JobKind, Runner, RunnerEvent, VulnerablePackage,
 };
 use crate::solution::{self, ExplorerNode, ProjectInfo, SolutionInfo};
 use crate::tabs;
 use crate::theme::{self, ERROR, INFO, SUCCESS, WARNING};
-use crate::updater::{self, UpdateCheck, UpdateState};
+use crate::updater::{self, UpdateManifest, UpdateState};
 
 // ---------------------------------------------------------------------- state types
 
@@ -191,6 +193,7 @@ enum UiAction {
     FindNext,
     GoToLine,
     GoToDefinition,
+    FindReferences,
     FormatDocument,
     ToggleComment,
     DuplicateLine,
@@ -235,6 +238,16 @@ enum Pending {
         line: usize,
         character: usize,
     },
+    CodeLens {
+        path: PathBuf,
+        version: u64,
+    },
+    References {
+        path: PathBuf,
+        seq: u64,
+        declaration_line: usize,
+        anchor: Pos2,
+    },
     Format { path: PathBuf },
 }
 
@@ -278,6 +291,16 @@ pub struct App {
     preview: Option<PathBuf>,
     synced: HashSet<String>,
     diagnostics: HashMap<String, Vec<Diagnostic>>,
+    /// Lentes de referencias por archivo (clave `path_key`).
+    lenses: HashMap<String, Vec<CodeLens>>,
+    /// Última versión pedida por archivo para descartar respuestas viejas.
+    lens_latest: HashMap<String, u64>,
+    lens_refresh_at: Option<Instant>,
+    lens_logged: HashSet<String>,
+    references: Option<ReferencesState>,
+    references_seq: u64,
+    editor_line_bottom: Option<Pos2>,
+    editor_rect: Option<Rect>,
     completion: Option<CompletionState>,
     completion_seq: u64,
     highlighter: Highlighter,
@@ -332,7 +355,7 @@ pub struct App {
     clone_chain: Option<CloneChain>,
     // Actualizaciones desde la rama main de GitHub.
     update_state: UpdateState,
-    update_available: Option<UpdateCheck>,
+    update_available: Option<UpdateManifest>,
     update_check_job: Option<u64>,
     update_check_buffer: String,
     update_check_manual: bool,
@@ -340,7 +363,6 @@ pub struct App {
     update_fetch_job: Option<u64>,
     update_fetch_buffer: String,
     update_fetch_stage: u8,
-    update_source_dir: Option<PathBuf>,
     update_confirm: bool,
     update_restart_ready: bool,
     updating: bool,
@@ -395,6 +417,14 @@ impl App {
             preview: None,
             synced: HashSet::new(),
             diagnostics: HashMap::new(),
+            lenses: HashMap::new(),
+            lens_latest: HashMap::new(),
+            lens_refresh_at: None,
+            lens_logged: HashSet::new(),
+            references: None,
+            references_seq: 0,
+            editor_line_bottom: None,
+            editor_rect: None,
             completion: None,
             completion_seq: 0,
             highlighter: Highlighter::new(),
@@ -452,7 +482,6 @@ impl App {
             update_fetch_job: None,
             update_fetch_buffer: String::new(),
             update_fetch_stage: 0,
-            update_source_dir: None,
             update_confirm: false,
             update_restart_ready: false,
             updating: false,
@@ -601,6 +630,17 @@ impl App {
         if self.update_check_job.is_some() {
             return;
         }
+        let Some(platform) = updater::platform_key() else {
+            if manual {
+                self.log(
+                    LogSource::App,
+                    WARNING,
+                    "Este sistema operativo no tiene paquetes de actualización disponibles",
+                );
+                self.set_status("Actualizaciones no disponibles en este sistema");
+            }
+            return;
+        };
         self.update_check_buffer.clear();
         self.update_check_manual = manual;
         self.update_check_stage = 1;
@@ -608,14 +648,32 @@ impl App {
             self.log(
                 LogSource::App,
                 theme::TEXT_DIM,
-                "Buscando actualizaciones en la rama main de GitHub…",
+                "Buscando actualizaciones en GitHub…",
             );
         }
+        let check_dir = updater::updates_root().join("check");
+        let _ = std::fs::remove_dir_all(&check_dir);
+        if let Err(err) = std::fs::create_dir_all(&check_dir) {
+            self.update_check_job = None;
+            self.update_check_stage = 0;
+            if manual {
+                self.log(
+                    LogSource::App,
+                    WARNING,
+                    format!("No se pudo preparar la carpeta de comprobación: {err}"),
+                );
+                self.set_status("No se pudo comprobar si hay actualizaciones");
+            }
+            return;
+        }
+        let target = check_dir.join("manifest.json");
         let args = vec![
             "-fsSL".to_string(),
             "--max-time".to_string(),
-            "10".to_string(),
-            updater::API_COMMIT_URL.to_string(),
+            "15".to_string(),
+            "-o".to_string(),
+            target.to_string_lossy().to_string(),
+            updater::manifest_url(platform),
         ];
         match self.runner.spawn(
             JobKind::UpdateCheck,
@@ -637,12 +695,65 @@ impl App {
     }
 
     fn spawn_update_check_git(&mut self) {
+        let Some(platform) = updater::platform_key() else {
+            return;
+        };
         self.update_check_buffer.clear();
         self.update_check_stage = 2;
+        let repo = updater::updates_root().join("check").join("repo");
+        if repo.exists() {
+            let _ = std::fs::remove_dir_all(&repo);
+        }
         let args = vec![
-            "ls-remote".to_string(),
+            "clone".to_string(),
+            "--depth".to_string(),
+            "1".to_string(),
+            "--filter".to_string(),
+            "blob:none".to_string(),
+            "--sparse".to_string(),
+            "--branch".to_string(),
+            "main".to_string(),
             updater::REPO_URL.to_string(),
-            "refs/heads/main".to_string(),
+            repo.to_string_lossy().to_string(),
+        ];
+        match self.runner.spawn(
+            JobKind::UpdateCheck,
+            "Comprobación de actualizaciones",
+            Path::new("git"),
+            &args,
+            None,
+            None,
+            &[],
+        ) {
+            Ok(id) => self.update_check_job = Some(id),
+            Err(err) => {
+                self.update_check_job = None;
+                self.update_check_stage = 0;
+                let _ = platform;
+                if self.update_check_manual {
+                    self.log(
+                        LogSource::App,
+                        WARNING,
+                        format!("No se pudo comprobar si hay actualizaciones: {err}"),
+                    );
+                    self.set_status("No se pudo comprobar si hay actualizaciones");
+                }
+            }
+        }
+    }
+
+    fn spawn_update_check_sparse(&mut self) {
+        let Some(platform) = updater::platform_key() else {
+            return;
+        };
+        self.update_check_stage = 3;
+        let repo = updater::updates_root().join("check").join("repo");
+        let args = vec![
+            "-C".to_string(),
+            repo.to_string_lossy().to_string(),
+            "sparse-checkout".to_string(),
+            "set".to_string(),
+            format!("updates/{platform}"),
         ];
         match self.runner.spawn(
             JobKind::UpdateCheck,
@@ -669,31 +780,67 @@ impl App {
         }
     }
 
+    fn manifest_from_disk(&self) -> Option<UpdateManifest> {
+        let platform = updater::platform_key()?;
+        let repo = updater::updates_root().join("check").join("repo");
+        let git_manifest = repo
+            .join("updates")
+            .join(platform)
+            .join("manifest.json");
+        let curl_manifest = updater::updates_root().join("check").join("manifest.json");
+        let path = if git_manifest.is_file() {
+            git_manifest
+        } else {
+            curl_manifest
+        };
+        let text = std::fs::read_to_string(&path).ok()?;
+        updater::parse_manifest(&text)
+    }
+
     fn finish_update_check(&mut self, success: bool, cancelled: bool) {
         self.update_check_job = None;
-        let buffer = std::mem::take(&mut self.update_check_buffer);
+        let _ = std::mem::take(&mut self.update_check_buffer);
         let manual = self.update_check_manual;
         let stage = self.update_check_stage;
         if cancelled {
             self.update_check_stage = 0;
             return;
         }
-        if stage == 1 {
-            if success {
-                if let Some(check) = updater::parse_api_commit(&buffer) {
+        match stage {
+            1 => {
+                if success {
+                    if let Some(manifest) = self.manifest_from_disk() {
+                        self.update_check_stage = 0;
+                        self.apply_update_check(manifest, manual);
+                        return;
+                    }
+                }
+                // curl no respondió o el manifiesto no es válido: se usa Git.
+                self.spawn_update_check_git();
+                return;
+            }
+            2 => {
+                if !success {
                     self.update_check_stage = 0;
-                    self.apply_update_check(check, manual);
+                    if manual {
+                        self.log(
+                            LogSource::App,
+                            WARNING,
+                            "No se pudo comprobar si hay actualizaciones en GitHub",
+                        );
+                        self.set_status("No se pudo comprobar si hay actualizaciones");
+                    }
                     return;
                 }
+                self.spawn_update_check_sparse();
+                return;
             }
-            // La API no respondió o no se pudo interpretar: se usa git ls-remote.
-            self.spawn_update_check_git();
-            return;
+            _ => {}
         }
         self.update_check_stage = 0;
         if success {
-            if let Some(check) = updater::parse_ls_remote(&buffer) {
-                self.apply_update_check(check, manual);
+            if let Some(manifest) = self.manifest_from_disk() {
+                self.apply_update_check(manifest, manual);
                 return;
             }
         }
@@ -707,57 +854,30 @@ impl App {
         }
     }
 
-    fn apply_update_check(&mut self, check: UpdateCheck, manual: bool) {
+    fn apply_update_check(&mut self, manifest: UpdateManifest, manual: bool) {
         self.update_state.checked_at = Some(updater::now_unix());
-        let Some(installed) = updater::effective_installed(&self.update_state) else {
-            // Versión desconocida: se guarda el commit remoto como referencia y
-            // no se muestra el aviso; una comprobación posterior sí detectará
-            // cambios en main.
-            self.update_state.installed_commit = Some(check.sha.clone());
-            self.update_state.save();
-            self.update_available = None;
-            if manual {
-                self.log(
-                    LogSource::App,
-                    WARNING,
-                    format!(
-                        "No se pudo determinar la versión instalada; se guardó el commit {} como referencia",
-                        check.short_sha()
-                    ),
-                );
-                self.set_status("No se pudo determinar la versión instalada");
-            }
-            return;
-        };
-        let available = updater::update_available(Some(&installed), &check.sha);
+        let installed = updater::installed_version();
+        let available = updater::version_is_newer(installed, &manifest.version);
         self.update_state.save();
         if available {
-            let summary = if check.message.is_empty() {
-                format!("Commit {}", check.short_sha())
-            } else {
-                format!("{} — {}", check.message, check.short_sha())
-            };
             self.log(
                 LogSource::App,
                 INFO,
-                format!("Nueva versión disponible en main: {summary}"),
+                format!("Nueva versión disponible: v{}", manifest.version),
             );
             if manual {
                 self.set_status(format!(
-                    "Nueva versión disponible: {}",
-                    check.short_sha()
+                    "Nueva versión disponible: v{}",
+                    manifest.version
                 ));
             }
-            self.update_available = Some(check);
+            self.update_available = Some(manifest);
         } else {
             self.update_available = None;
             self.log(
                 LogSource::App,
                 SUCCESS,
-                format!(
-                    "Ya tienes la última versión de main ({})",
-                    check.short_sha()
-                ),
+                format!("Ya tienes la última versión (v{installed})"),
             );
             if manual {
                 self.set_status("Ya tienes la última versión");
@@ -795,15 +915,18 @@ impl App {
         if self.updating {
             return;
         }
-        let Some(check) = self.update_available.clone() else {
+        let Some(manifest) = self.update_available.clone() else {
+            return;
+        };
+        let Some(platform) = updater::platform_key() else {
+            self.fail_update("Este sistema operativo no tiene paquetes de actualización disponibles.");
             return;
         };
         self.update_error = None;
         self.update_download_progress = 0.0;
         self.update_install_progress = 0.0;
         self.update_stage_started = Instant::now();
-        let sha = check.sha.clone();
-        let dir = updater::update_source_dir(&sha);
+        let dir = updater::update_version_dir(&manifest.version);
         if dir.exists() {
             if let Err(err) = std::fs::remove_dir_all(&dir) {
                 self.fail_update(&format!(
@@ -818,7 +941,6 @@ impl App {
             return;
         }
         self.updating = true;
-        self.update_source_dir = None;
         self.update_fetch_buffer.clear();
         self.update_fetch_stage = 1;
         self.show_output();
@@ -826,56 +948,19 @@ impl App {
             LogSource::App,
             theme::TEXT_DIM,
             format!(
-                "Descargando la rama main de GitHub (commit {})…",
-                check.short_sha()
+                "Descargando la versión {} de Visual Code Sharp…",
+                manifest.version
             ),
         );
-        let args = vec![
-            "clone".to_string(),
-            "--progress".to_string(),
-            "--depth".to_string(),
-            "1".to_string(),
-            "--branch".to_string(),
-            "main".to_string(),
-            updater::REPO_URL.to_string(),
-            dir.to_string_lossy().to_string(),
-        ];
-        match self.runner.spawn(
-            JobKind::UpdateFetch,
-            "Descarga de la actualización",
-            Path::new("git"),
-            &args,
-            None,
-            None,
-            &[],
-        ) {
-            Ok(id) => {
-                self.update_fetch_job = Some(id);
-                self.set_status("Descargando actualización…");
-            }
-            Err(_) => self.spawn_update_fetch_zip(&sha, &dir),
-        }
-    }
-
-    fn spawn_update_fetch_zip(&mut self, sha: &str, dir: &Path) {
-        let _ = std::fs::create_dir_all(dir);
-        let zip = dir.with_extension("zip");
-        let url = format!(
-            "https://github.com/leonardoburgosd/VisualCodeSharp/archive/{sha}.zip"
-        );
+        let target = dir.join(&manifest.package);
         let args = vec![
             "-fsSL".to_string(),
             "--max-time".to_string(),
-            "300".to_string(),
+            "600".to_string(),
             "-o".to_string(),
-            zip.to_string_lossy().to_string(),
-            url,
+            target.to_string_lossy().to_string(),
+            updater::package_url(platform, &manifest.package),
         ];
-        self.log(
-            LogSource::App,
-            theme::TEXT_DIM,
-            "Git no está disponible; descargando el ZIP de main…",
-        );
         match self.runner.spawn(
             JobKind::UpdateFetch,
             "Descarga de la actualización",
@@ -887,8 +972,46 @@ impl App {
         ) {
             Ok(id) => {
                 self.update_fetch_job = Some(id);
-                self.update_fetch_stage = 2;
+                self.set_status("Descargando actualización…");
             }
+            Err(_) => self.spawn_update_git_fallback(&dir),
+        }
+    }
+
+    fn spawn_update_git_fallback(&mut self, dir: &Path) {
+        let repo = dir.join("repo");
+        if repo.exists() {
+            let _ = std::fs::remove_dir_all(&repo);
+        }
+        self.log(
+            LogSource::App,
+            theme::TEXT_DIM,
+            "Descargando el paquete de la actualización con Git…",
+        );
+        self.update_fetch_stage = 2;
+        self.update_stage_started = Instant::now();
+        let args = vec![
+            "clone".to_string(),
+            "--depth".to_string(),
+            "1".to_string(),
+            "--filter".to_string(),
+            "blob:none".to_string(),
+            "--sparse".to_string(),
+            "--branch".to_string(),
+            "main".to_string(),
+            updater::REPO_URL.to_string(),
+            repo.to_string_lossy().to_string(),
+        ];
+        match self.runner.spawn(
+            JobKind::UpdateFetch,
+            "Descarga de la actualización",
+            Path::new("git"),
+            &args,
+            None,
+            None,
+            &[],
+        ) {
+            Ok(id) => self.update_fetch_job = Some(id),
             Err(err) => self.fail_update(&format!(
                 "No se pudo descargar la actualización: {err}"
             )),
@@ -898,7 +1021,7 @@ impl App {
     fn finish_update_fetch(&mut self, success: bool, cancelled: bool) {
         self.update_fetch_job = None;
         let stage = self.update_fetch_stage;
-        let buffer = std::mem::take(&mut self.update_fetch_buffer);
+        let _ = std::mem::take(&mut self.update_fetch_buffer);
         if cancelled {
             self.updating = false;
             self.update_fetch_stage = 0;
@@ -912,32 +1035,57 @@ impl App {
             self.set_status("Actualización cancelada");
             return;
         }
-        let Some(check) = self.update_available.clone() else {
+        let Some(manifest) = self.update_available.clone() else {
             self.updating = false;
             self.update_fetch_stage = 0;
             return;
         };
-        let sha = check.sha.clone();
-        let dir = updater::update_source_dir(&sha);
+        let Some(platform) = updater::platform_key() else {
+            self.fail_update("Este sistema operativo no tiene paquetes de actualización disponibles.");
+            return;
+        };
+        let dir = updater::update_version_dir(&manifest.version);
         match stage {
             1 => {
+                let archive = dir.join(&manifest.package);
                 if !success {
-                    let _ = std::fs::remove_dir_all(&dir);
-                    self.spawn_update_fetch_zip(&sha, &dir);
+                    let _ = std::fs::remove_file(&archive);
+                    self.spawn_update_git_fallback(&dir);
                     return;
                 }
-                self.update_fetch_stage = 4;
+                if let Err(err) =
+                    updater::verify_package(&archive, &manifest.sha256, manifest.size)
+                {
+                    let _ = std::fs::remove_file(&archive);
+                    self.fail_update(&format!(
+                        "La verificación de integridad del paquete falló para la versión {}: {err}",
+                        manifest.version
+                    ));
+                    return;
+                }
+                self.start_update_extract(&dir, &archive);
+            }
+            2 => {
+                if !success {
+                    self.fail_update(
+                        "No se pudo descargar el paquete de la actualización.",
+                    );
+                    return;
+                }
+                self.update_fetch_stage = 3;
+                self.update_download_progress = self.update_download_progress.max(0.7);
                 self.update_stage_started = Instant::now();
-                self.update_fetch_buffer.clear();
+                let repo = dir.join("repo");
                 let args = vec![
                     "-C".to_string(),
-                    dir.to_string_lossy().to_string(),
-                    "rev-parse".to_string(),
-                    "HEAD".to_string(),
+                    repo.to_string_lossy().to_string(),
+                    "sparse-checkout".to_string(),
+                    "set".to_string(),
+                    format!("updates/{platform}"),
                 ];
                 match self.runner.spawn(
                     JobKind::UpdateFetch,
-                    "Verificación de la descarga",
+                    "Descarga de la actualización",
                     Path::new("git"),
                     &args,
                     None,
@@ -945,183 +1093,120 @@ impl App {
                     &[],
                 ) {
                     Ok(id) => self.update_fetch_job = Some(id),
-                    Err(err) => {
-                        let message = format!("No se pudo verificar la descarga: {err}");
-                        self.fail_update(&message);
-                    }
-                }
-            }
-            2 => {
-                if !success {
-                    self.fail_update("No se pudo descargar el ZIP de main.");
-                    return;
-                }
-                self.update_fetch_stage = 3;
-                self.update_stage_started = Instant::now();
-                self.update_download_progress = self.update_download_progress.max(0.6);
-                let zip = dir.with_extension("zip");
-                let args = vec![
-                    "-xf".to_string(),
-                    zip.to_string_lossy().to_string(),
-                    "-C".to_string(),
-                    dir.to_string_lossy().to_string(),
-                ];
-                match self.runner.spawn(
-                    JobKind::UpdateFetch,
-                    "Extracción de la actualización",
-                    Path::new("tar"),
-                    &args,
-                    None,
-                    None,
-                    &[],
-                ) {
-                    Ok(id) => self.update_fetch_job = Some(id),
-                    Err(err) => {
-                        let message =
-                            format!("No se pudo extraer la actualización: {err}");
-                        self.fail_update(&message);
-                    }
+                    Err(err) => self.fail_update(&format!(
+                        "No se pudo descargar la actualización: {err}"
+                    )),
                 }
             }
             3 => {
                 if !success {
-                    self.fail_update("No se pudo extraer la actualización.");
+                    self.fail_update(
+                        "No se pudo descargar el paquete de la actualización.",
+                    );
                     return;
                 }
-                let extracted = dir.join(format!("VisualCodeSharp-{sha}"));
-                let source = if extracted.is_dir() {
-                    extracted
-                } else {
-                    dir.clone()
-                };
-                self.update_source_dir = Some(source.clone());
-                self.start_update_build(&source);
+                let archive = dir
+                    .join("repo")
+                    .join("updates")
+                    .join(platform)
+                    .join(&manifest.package);
+                if let Err(err) =
+                    updater::verify_package(&archive, &manifest.sha256, manifest.size)
+                {
+                    self.fail_update(&format!(
+                        "La verificación de integridad del paquete falló para la versión {}: {err}",
+                        manifest.version
+                    ));
+                    return;
+                }
+                self.start_update_extract(&dir, &archive);
             }
             4 => {
                 self.update_fetch_stage = 0;
-                let head = updater::parse_rev_parse(&buffer);
-                match head {
-                    Some(head) if head.eq_ignore_ascii_case(&sha) => {
-                        self.update_source_dir = Some(dir.clone());
-                        self.start_update_build(&dir);
-                    }
-                    Some(head) => {
-                        let head_short: String = head.chars().take(7).collect();
-                        let message = format!(
-                            "main cambió durante la descarga ({} en lugar de {}). Vuelve a buscar actualizaciones.",
-                            head_short,
-                            check.short_sha()
+                if !success {
+                    self.fail_update("No se pudo extraer la actualización.");
+                    return;
+                }
+                let package_dir = dir.join("package");
+                self.update_download_progress = 1.0;
+                self.update_install_progress = self.update_install_progress.max(0.9);
+                match updater::install_package(&package_dir) {
+                    Ok(()) => {
+                        self.updating = false;
+                        self.update_download_progress = 1.0;
+                        self.update_install_progress = 1.0;
+                        self.update_error = None;
+                        if !manifest.commit.is_empty() {
+                            self.update_state.installed_commit = Some(manifest.commit.clone());
+                        }
+                        self.update_state.installed_version = Some(manifest.version.clone());
+                        self.update_state.skipped_sha = None;
+                        self.update_state.checked_at = Some(updater::now_unix());
+                        self.update_state.save();
+                        self.update_available = None;
+                        self.update_restart_ready = true;
+                        self.log(
+                            LogSource::App,
+                            SUCCESS,
+                            format!(
+                                "Versión {} instalada correctamente. Reinicia la aplicación para aplicar las nuevas funciones.",
+                                manifest.version
+                            ),
                         );
-                        self.fail_update(&message);
+                        self.set_status(format!(
+                            "Versión {} instalada. Reinicia la aplicación",
+                            manifest.version
+                        ));
                     }
-                    None => {
-                        self.fail_update("No se pudo verificar el commit descargado.");
-                    }
+                    Err(err) => self.fail_update(&format!(
+                        "No se pudo instalar la actualización: {err}"
+                    )),
                 }
             }
             _ => {}
         }
     }
 
-    fn start_update_build(&mut self, source: &Path) {
-        let script = crate::platform::update_build_script(source);
-        if !script.is_file() {
-            let message = format!(
-                "No se encontró el script de compilación en la descarga: {}",
-                script.display()
-            );
-            self.fail_update(&message);
-            return;
-        }
+    fn start_update_extract(&mut self, dir: &Path, archive: &Path) {
         self.update_fetch_buffer.clear();
         self.update_download_progress = 1.0;
         self.update_install_progress = 0.0;
         self.update_stage_started = Instant::now();
-        let script_label = if cfg!(windows) {
-            "scripts\\build.ps1 -Configuration Release"
-        } else {
-            "scripts/build.sh --release"
-        };
+        let package_dir = dir.join("package");
+        if package_dir.exists() {
+            let _ = std::fs::remove_dir_all(&package_dir);
+        }
+        if let Err(err) = std::fs::create_dir_all(&package_dir) {
+            self.fail_update(&format!(
+                "No se pudo crear la carpeta de extracción ({}): {err}",
+                package_dir.display()
+            ));
+            return;
+        }
         self.log(
             LogSource::App,
             theme::TEXT_DIM,
-            format!("Compilando la nueva versión ({script_label})…"),
+            "Extrayendo e instalando el paquete de la actualización…",
         );
-        self.show_output();
-        let (program, args) = crate::platform::update_build_command(source);
+        self.update_fetch_stage = 4;
+        let (program, args) = crate::platform::extract_command(archive, &package_dir);
         match self.runner.spawn(
-            JobKind::UpdateBuild,
-            "Compilación de la actualización",
+            JobKind::UpdateFetch,
+            "Instalación de la actualización",
             &program,
             &args,
-            Some(source),
+            None,
             None,
             &[],
         ) {
             Ok(id) => {
                 self.update_fetch_job = Some(id);
-                self.update_fetch_stage = 5;
-                self.set_status("Compilando actualización…");
+                self.set_status("Instalando actualización…");
             }
             Err(err) => {
-                let message = format!("No se pudo iniciar la compilación: {err}");
+                let message = format!("No se pudo extraer la actualización: {err}");
                 self.fail_update(&message);
             }
-        }
-    }
-
-    fn finish_update_build(&mut self, success: bool, cancelled: bool) {
-        self.update_fetch_job = None;
-        self.update_fetch_stage = 0;
-        if cancelled {
-            self.log(
-                LogSource::App,
-                WARNING,
-                "Actualización cancelada. Se conserva la versión actual.",
-            );
-            self.set_status("Actualización cancelada");
-            self.updating = false;
-            self.update_error =
-                Some("Actualización cancelada. Se conserva la versión actual.".to_string());
-            return;
-        }
-        if !success {
-            self.fail_update(
-                "La compilación de la actualización falló. Se conserva la versión actual.",
-            );
-            return;
-        }
-        let Some(source) = self.update_source_dir.clone() else {
-            self.fail_update("Falta la carpeta de la descarga de la actualización.");
-            return;
-        };
-        let Some(check) = self.update_available.clone() else {
-            self.fail_update("No hay ninguna actualización pendiente para instalar.");
-            return;
-        };
-        self.update_install_progress = self.update_install_progress.max(0.95);
-        match updater::install_build(&source) {
-            Ok(()) => {
-                self.updating = false;
-                self.update_download_progress = 1.0;
-                self.update_install_progress = 1.0;
-                self.update_error = None;
-                self.update_state.installed_commit = Some(check.sha.clone());
-                self.update_state.skipped_sha = None;
-                self.update_state.checked_at = Some(updater::now_unix());
-                self.update_state.save();
-                self.update_available = None;
-                self.update_restart_ready = true;
-                self.log(
-                    LogSource::App,
-                    SUCCESS,
-                    "Actualización instalada correctamente. Reinicia la aplicación para aplicar las nuevas funciones.",
-                );
-                self.set_status("Actualización instalada. Reinicia la aplicación");
-            }
-            Err(err) => self.fail_update(&format!(
-                "No se pudo instalar la actualización: {err}"
-            )),
         }
     }
 
@@ -1132,9 +1217,9 @@ impl App {
         if self.updating {
             let elapsed = self.update_stage_started.elapsed().as_secs_f32();
             let anim = (1.0 - (-elapsed / 6.0).exp()) * 0.9;
-            if (1..=4).contains(&self.update_fetch_stage) {
+            if (1..=3).contains(&self.update_fetch_stage) {
                 download = download.max(anim).min(0.95);
-            } else if self.update_fetch_stage == 5 {
+            } else if self.update_fetch_stage == 4 {
                 download = 1.0;
                 install = install.max(anim).min(0.95);
             }
@@ -1148,13 +1233,9 @@ impl App {
         let subtitle = if let Some(err) = &self.update_error {
             err.clone()
         } else if let Some(check) = &self.update_available {
-            if check.message.is_empty() {
-                format!("Commit {} de la rama main", check.short_sha())
-            } else {
-                format!("{} — {}", check.message, check.short_sha())
-            }
+            format!("Versión {} de Visual Code Sharp", check.version)
         } else {
-            "Rama main de GitHub".to_string()
+            "Actualización de Visual Code Sharp".to_string()
         };
         let error = self.update_error.clone();
         let finished = self.update_restart_ready;
@@ -1205,7 +1286,7 @@ impl App {
                                 "Descarga completada".to_string()
                             } else {
                                 format!(
-                                    "Descargando el código de la rama main… {:.0} %",
+                                    "Descargando el paquete de la actualización… {:.0} %",
                                     download * 100.0
                                 )
                             };
@@ -1227,7 +1308,7 @@ impl App {
                                 "Instalación completada".to_string()
                             } else if install > 0.0 {
                                 format!(
-                                    "Compilando e instalando los archivos nuevos… {:.0} %",
+                                    "Instalando los archivos nuevos… {:.0} %",
                                     install * 100.0
                                 )
                             } else {
@@ -1362,13 +1443,7 @@ impl App {
         let message = self
             .update_available
             .as_ref()
-            .map(|check| {
-                if check.message.is_empty() {
-                    format!("Commit {} de la rama main.", check.short_sha())
-                } else {
-                    format!("«{}» ({}).", check.message, check.short_sha())
-                }
-            })
+            .map(|manifest| format!("versión {}.", manifest.version))
             .unwrap_or_default();
         let mut confirm = false;
         let mut cancel = false;
@@ -1384,7 +1459,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(format!(
-                        "Se descargará la última versión de la rama main de GitHub: {message}"
+                        "Se descargará la {message}"
                     ))
                     .size(12.5)
                     .color(theme::TEXT),
@@ -1392,7 +1467,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "La app descargará el código, lo compilará e instalará los binarios nuevos. Tus soluciones recientes no se tocan.",
+                        "La app descargará el paquete de tu sistema, comprobará su integridad (SHA-256) e instalará los binarios nuevos. Tus soluciones recientes no se tocan.",
                     )
                     .size(11.0)
                     .color(theme::TEXT_DIM),
@@ -2085,6 +2160,11 @@ impl App {
         self.runner.stop_all();
         self.close_all_docs();
         self.diagnostics.clear();
+        self.lenses.clear();
+        self.lens_latest.clear();
+        self.lens_refresh_at = None;
+        self.references = None;
+        self.references_seq += 1;
         self.workspace = None;
         self.workspace_loaded = false;
         self.workspace_loading = false;
@@ -2197,6 +2277,9 @@ impl App {
         let id = sidecar.request(method, params);
         self.pending.insert(id, Pending::DidOpen { path });
         self.synced.insert(key);
+        if method == "textDocument/didChange" {
+            self.lens_refresh_at = Some(Instant::now() + Duration::from_millis(500));
+        }
     }
 
     fn send_document_for_active(&mut self) {
@@ -2272,6 +2355,8 @@ impl App {
         self.highlight_key = None;
         self.completion = None;
         self.completion_seq += 1;
+        self.references = None;
+        self.references_seq += 1;
         self.scroll_to_cursor = true;
     }
 
@@ -2412,6 +2497,8 @@ impl App {
     fn switch_to(&mut self, idx: usize) {
         if Some(idx) != self.active {
             self.active = Some(idx);
+            self.references = None;
+            self.references_seq += 1;
             self.completion = None;
             self.completion_seq += 1;
             self.highlight_key = None;
@@ -2813,6 +2900,127 @@ impl App {
         self.set_status("Buscando definición…");
     }
 
+    fn request_code_lens(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            return;
+        }
+        let path = self.docs[idx].path.clone();
+        let is_cs = path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("cs"))
+            .unwrap_or(false);
+        if !is_cs {
+            return;
+        }
+        let key = solution::path_key(&path);
+        if !self.synced.contains(&key) {
+            return;
+        }
+        let version = self.docs[idx].revision;
+        let norm = solution::normalize(&path);
+        self.lens_latest.insert(key, version);
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/codeLens",
+            json!({
+                "path": norm.to_string_lossy(),
+                "version": version,
+            }),
+        );
+        self.pending.insert(
+            id,
+            Pending::CodeLens {
+                path: norm,
+                version,
+            },
+        );
+    }
+
+    fn find_references(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            self.set_status("No hay ningún documento activo");
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.set_status("Roslyn aún no está listo para buscar referencias");
+            return;
+        }
+        let key = solution::path_key(&self.docs[idx].path);
+        if !self.synced.contains(&key) {
+            self.set_status("El documento no está sincronizado con Roslyn");
+            return;
+        }
+        let (line, character) = {
+            let doc = &self.docs[idx];
+            doc.char_to_roslyn_pos(doc.cursor)
+        };
+        let (cursor_line, _) = self.docs[idx].char_to_line_col(self.docs[idx].cursor);
+        let path = self.docs[idx].path.clone();
+        let anchor = self.editor_line_bottom.unwrap_or(Pos2::new(0.0, 0.0));
+        self.request_references(path, line, character, cursor_line, anchor);
+    }
+
+    fn request_references(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        character: usize,
+        declaration_line: usize,
+        anchor: Pos2,
+    ) {
+        self.references_seq += 1;
+        let seq = self.references_seq;
+        let norm = solution::normalize(&path);
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/references",
+            json!({
+                "path": norm.to_string_lossy(),
+                "line": line,
+                "character": character,
+            }),
+        );
+        self.pending.insert(
+            id,
+            Pending::References {
+                path: norm,
+                seq,
+                declaration_line,
+                anchor,
+            },
+        );
+        self.references = None;
+        self.set_status("Buscando referencias…");
+    }
+
+    fn show_references_panel(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.references.take() else {
+            return;
+        };
+        let outcome = crate::references::show(ctx, &mut state);
+        if let Some(action) = outcome.action {
+            self.references = None;
+            self.references_seq += 1;
+            match action {
+                ReferencesAction::GoTo(location) => self.goto_location(&location, ctx),
+            }
+            return;
+        }
+        if outcome.close {
+            self.references = None;
+            self.references_seq += 1;
+        } else {
+            self.references = Some(state);
+        }
+    }
+
     fn goto_location(&mut self, location: &DefinitionLocation, ctx: &egui::Context) {
         if location.path.is_empty() {
             self.set_status("La definición no tiene una ubicación válida");
@@ -3091,6 +3299,7 @@ impl App {
             UiAction::Replace => self.open_find_dialog(true),
             UiAction::FindNext => self.find_next(),
             UiAction::GoToDefinition => self.go_to_definition(),
+            UiAction::FindReferences => self.find_references(),
             UiAction::FormatDocument => self.format_document(),
             UiAction::GoToLine => {
                 self.goto_query.clear();
@@ -3183,7 +3392,7 @@ impl App {
                 self.log(
                     LogSource::App,
                     theme::TEXT_DIM,
-                    "Atajos: Ctrl+O abrir archivo · Ctrl+Shift+O abrir solución · Ctrl+Alt+O abrir carpeta · Ctrl+S guardar · Ctrl+Shift+S guardar todo · Ctrl+Z/Ctrl+Y deshacer/rehacer · Ctrl+F buscar · Ctrl+H reemplazar · F3 buscar siguiente · F12 ir a definición · Ctrl+K, Ctrl+D dar formato al documento · Ctrl+G ir a línea · Ctrl+Space IntelliSense · Ctrl+Shift+B compilar · F5 ejecutar · Shift+F5 detener · Ctrl+Alt+L explorador · Ctrl+Tab siguiente documento",
+                    "Atajos: Ctrl+O abrir archivo · Ctrl+Shift+O abrir solución · Ctrl+Alt+O abrir carpeta · Ctrl+S guardar · Ctrl+Shift+S guardar todo · Ctrl+Z/Ctrl+Y deshacer/rehacer · Ctrl+F buscar · Ctrl+H reemplazar · F3 buscar siguiente · F12 ir a definición · Shift+F12 buscar todas las referencias · Ctrl+K, Ctrl+D dar formato al documento · Ctrl+G ir a línea · Ctrl+Space IntelliSense · Ctrl+Shift+B compilar · F5 ejecutar · Shift+F5 detener · Ctrl+Alt+L explorador · Ctrl+Tab siguiente documento",
                 );
                 self.show_output();
                 self.set_status("Atajos de teclado mostrados en Salida");
@@ -4100,6 +4309,17 @@ impl App {
                                 WARNING,
                                 format!("didOpen {}: {err}", path.display()),
                             );
+                        } else {
+                            let is_active = self
+                                .active
+                                .and_then(|i| self.docs.get(i))
+                                .map(|doc| {
+                                    solution::path_key(&doc.path) == solution::path_key(&path)
+                                })
+                                .unwrap_or(false);
+                            if is_active {
+                                self.request_code_lens();
+                            }
                         }
                     }
                     Pending::Completion { seq, explicit } => {
@@ -4202,6 +4422,157 @@ impl App {
                             self.set_status("No se pudo obtener la definición del símbolo");
                         }
                     },
+                    Pending::CodeLens { path, version } => {
+                        let key = solution::path_key(&path);
+                        let current_version = self
+                            .docs
+                            .iter()
+                            .find(|doc| solution::path_key(&doc.path) == key)
+                            .map(|doc| doc.revision);
+                        if current_version != Some(version)
+                            || self.lens_latest.get(&key).copied() != Some(version)
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(value) => {
+                                let parsed = code_lens_result(&value);
+                                if let Some(reason) = parsed.reason.as_deref() {
+                                    if self.lens_logged.insert(key.clone()) {
+                                        self.log(
+                                            LogSource::Roslyn,
+                                            theme::TEXT_DIM,
+                                            format!(
+                                                "Sin CodeLens para {}: {reason}",
+                                                path.display()
+                                            ),
+                                        );
+                                    }
+                                    self.lenses.remove(&key);
+                                } else if parsed.lenses.is_empty() {
+                                    self.lenses.remove(&key);
+                                } else {
+                                    self.lenses.insert(key, parsed.lenses);
+                                }
+                            }
+                            Err(err) => {
+                                if self.lens_logged.insert(key.clone()) {
+                                    self.log(
+                                        LogSource::Roslyn,
+                                        WARNING,
+                                        format!(
+                                            "codeLens {}: {err}",
+                                            path.display()
+                                        ),
+                                    );
+                                }
+                                self.lenses.remove(&key);
+                            }
+                        }
+                    }
+                    Pending::References {
+                        path,
+                        seq,
+                        declaration_line,
+                        anchor,
+                    } => {
+                        if seq != self.references_seq {
+                            return;
+                        }
+                        let Some(idx) = self
+                            .active
+                            .filter(|&i| i < self.docs.len())
+                            .filter(|&i| {
+                                solution::path_key(&self.docs[i].path)
+                                    == solution::path_key(&path)
+                            })
+                        else {
+                            return;
+                        };
+                        match result {
+                            Ok(value) => {
+                                let parsed = references_result(&value);
+                                if parsed.groups.is_empty() {
+                                    let message = match parsed.reason.as_deref() {
+                                        Some("notInWorkspace") => {
+                                            "El archivo no pertenece al proyecto cargado en Roslyn"
+                                                .to_string()
+                                        }
+                                        Some("metadata") => {
+                                            "El símbolo está definido en metadatos; no hay referencias en la solución"
+                                                .to_string()
+                                        }
+                                        Some("noSolution") => {
+                                            "Roslyn aún no tiene una solución cargada"
+                                                .to_string()
+                                        }
+                                        Some(other) if other.starts_with("error:") => {
+                                            format!("No se pudieron buscar las referencias: {other}")
+                                        }
+                                        Some("noSymbol") | None => {
+                                            "No hay ningún símbolo en la posición del cursor"
+                                                .to_string()
+                                        }
+                                        Some(other) => {
+                                            format!("No se encontraron referencias ({other})")
+                                        }
+                                    };
+                                    self.log(
+                                        LogSource::Roslyn,
+                                        theme::TEXT_DIM,
+                                        message.clone(),
+                                    );
+                                    self.set_status(message);
+                                    return;
+                                }
+                                let total = parsed.total;
+                                let declaration_text = if declaration_line
+                                    < self.docs[idx].line_count()
+                                {
+                                    self.docs[idx].line_text(declaration_line)
+                                } else {
+                                    String::new()
+                                };
+                                let active_key = solution::path_key(&path);
+                                let mut collapsed = HashSet::new();
+                                if parsed.groups.len() > 3 {
+                                    for group in &parsed.groups {
+                                        let group_key =
+                                            solution::path_key(Path::new(&group.path));
+                                        if group_key != active_key {
+                                            collapsed.insert(group_key);
+                                        }
+                                    }
+                                }
+                                let doc_key = solution::path_key(&self.docs[idx].path);
+                                let cursor_at_open = self.docs[idx].cursor;
+                                let editor_rect = self.editor_rect;
+                                self.references = Some(ReferencesState {
+                                    declaration_path: path.clone(),
+                                    declaration_line,
+                                    declaration_text,
+                                    symbol: parsed.symbol.clone(),
+                                    total,
+                                    groups: parsed.groups,
+                                    collapsed,
+                                    truncated: parsed.truncated,
+                                    anchor,
+                                    editor_rect,
+                                    cursor_at_open,
+                                    doc_key,
+                                });
+                                self.set_status(format!("{total} referencias"));
+                            }
+                            Err(err) => {
+                                self.log(
+                                    LogSource::Roslyn,
+                                    WARNING,
+                                    format!("references: {err}"),
+                                );
+                                self.set_status("No se pudieron obtener las referencias");
+                            }
+                        }
+                    }
                     Pending::Format { path } => match result {
                         Ok(value) => {
                             let parsed = format_result(&value);
@@ -4594,7 +4965,7 @@ impl App {
             JobKind::GitClone => self.finish_clone(job, success, ctx),
             JobKind::UpdateCheck => self.finish_update_check(success, cancelled),
             JobKind::UpdateFetch => self.finish_update_fetch(success, cancelled),
-            JobKind::UpdateBuild => self.finish_update_build(success, cancelled),
+            JobKind::UpdateBuild => {}
             JobKind::Other => {}
         }
     }
@@ -4754,6 +5125,7 @@ impl App {
             check(cmd, egui::Key::H, UiAction::Replace);
             check(egui::Modifiers::NONE, egui::Key::F3, UiAction::FindNext);
             check(egui::Modifiers::NONE, egui::Key::F12, UiAction::GoToDefinition);
+            check(shift, egui::Key::F12, UiAction::FindReferences);
             check(cmd, egui::Key::G, UiAction::GoToLine);
             check(cmd, egui::Key::Space, UiAction::RequestCompletion);
             check(cmd_shift, egui::Key::B, UiAction::Build);
@@ -4931,6 +5303,7 @@ impl App {
                         menu_action(ui, "Buscar siguiente", "F3", UiAction::FindNext, actions);
                         ui.separator();
                         menu_action(ui, "Ir a definición", "F12", UiAction::GoToDefinition, actions);
+                        menu_action(ui, "Buscar todas las referencias", "Shift+F12", UiAction::FindReferences, actions);
                         menu_action(ui, "Dar formato al documento", "Ctrl+K, Ctrl+D", UiAction::FormatDocument, actions);
                         menu_action(ui, "Ir a...", "Ctrl+G", UiAction::GoToLine, actions);
                         ui.separator();
@@ -5178,6 +5551,17 @@ impl eframe::App for App {
             self.handle_sidecar_event(event, ctx);
         }
 
+        // 1b. Refresco de CodeLens tras la pausa de edición.
+        if let Some(at) = self.lens_refresh_at {
+            let now = Instant::now();
+            if now >= at {
+                self.lens_refresh_at = None;
+                self.request_code_lens();
+            } else {
+                ctx.request_repaint_after(at - now);
+            }
+        }
+
         // 2. Runner events.
         let runner_events = self.runner.poll();
         for event in runner_events {
@@ -5347,6 +5731,8 @@ impl eframe::App for App {
                 popup_anchor = out.cursor_screen_pos;
                 self.apply_editor_output(&out);
             }
+
+            self.show_references_panel(ctx);
 
             self.show_dialogs(ctx, &mut actions);
             self.show_confirm_modal(ctx);
@@ -6315,12 +6701,14 @@ impl App {
                         }
                         None => false,
                     };
+                    let lenses = self.lenses.get(&key).cloned().unwrap_or_default();
                     let scroll = self.scroll_to_cursor;
                     let out = editor::show(
                         ui,
                         &mut self.docs[idx],
                         &self.highlight,
                         &diags,
+                        &lenses,
                         popup_active,
                         scroll,
                     );
@@ -6334,6 +6722,42 @@ impl App {
         let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
             return;
         };
+        self.editor_line_bottom = out.cursor_line_bottom;
+        self.editor_rect = out.editor_rect;
+        let key = solution::path_key(&self.docs[idx].path);
+        if self.references.is_some() {
+            let cursor_changed = self
+                .references
+                .as_ref()
+                .map(|state| {
+                    out.text_changed
+                        || state.doc_key != key
+                        || state.cursor_at_open != self.docs[idx].cursor
+                })
+                .unwrap_or(false);
+            if cursor_changed {
+                self.references = None;
+                self.references_seq += 1;
+            }
+        }
+        if let Some(line) = out.lens_clicked {
+            let lens = self
+                .lenses
+                .get(&key)
+                .and_then(|list| list.iter().find(|lens| lens.declaration_line == line))
+                .cloned();
+            if let Some(lens) = lens {
+                let path = self.docs[idx].path.clone();
+                let anchor = out.lens_anchor.unwrap_or(Pos2::new(0.0, 0.0));
+                self.request_references(
+                    path,
+                    lens.line,
+                    lens.col,
+                    lens.declaration_line,
+                    anchor,
+                );
+            }
+        }
         if let Some(action) = out.completion_action {
             match action {
                 CompletionAction::Move(delta) => {

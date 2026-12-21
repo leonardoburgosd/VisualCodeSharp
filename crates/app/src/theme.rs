@@ -159,6 +159,12 @@ pub const EDITOR_CARET: Color32 = Color32::from_rgb(0xD8, 0xD2, 0xF0);
 
 pub const EDITOR_SELECTION: Color32 = Color32::from_rgba_premultiplied(0x52, 0x52, 0x52, 0xB0);
 
+/// Azul de enlace para CodeLens y enlaces del editor.
+pub const TEXT_LINK: Color32 = Color32::from_rgb(0x4F, 0xA8, 0xFF);
+
+/// Resaltado de la aparición del símbolo dentro del panel de referencias.
+pub const REFERENCE_MATCH_BG: Color32 = Color32::from_rgb(0x26, 0x4F, 0x8A);
+
 
 pub const FONT_UI: &str = "segoe-ui";
 
