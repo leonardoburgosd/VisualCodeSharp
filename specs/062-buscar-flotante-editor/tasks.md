@@ -45,17 +45,19 @@
 |---|---|
 | `cargo check --workspace --all-targets` | Correcto (solo el aviso conocido de `rc.exe`) |
 | `cargo test --workspace` | Correcto: 20 pruebas en core, 7 en csharp y 40 en app (incluye 12 de `find.rs`) |
-| `scripts\build.ps1 -Configuration Debug` | Correcto: código 0, versión 0.3.0 |
+| `scripts\build.ps1 -Configuration Debug` | Correcto: código 0 |
 | Smoke visual | No ejecutado: requiere interacción manual |
-| Artefactos de entrega | Correcto: MSI, tar.gz de Linux, ZIP y tar.gz de actualización con manifiestos 0.3.0 |
+| Artefactos de entrega | Correcto: MSI, tar.gz de Linux, ZIP y tar.gz de actualización con manifiestos 0.4.0 |
 
-## Artefactos 0.3.0
+## Artefactos 0.4.0
+
+La versión se subió a 0.4.0 para que la actualización se muestre en instalaciones 0.3.0 (el aviso solo aparece si la versión del manifiesto es mayor que la instalada).
 
 | Plataforma | Artefacto | Tamaño |
 |---|---|---|
-| Windows | `installers/windows/VisualCodeSharp-0.3.0-x64.msi` | 13 086 720 bytes |
-| Windows | `updates/windows-x86_64/visualcodesharp-0.3.0-windows-x86_64.zip` y `manifest.json` (SHA-256 `c76a9fd29943d2c89b569d90c71ffe361ebb2f8a4d57baddceaa9071c1351b15`) | 15 286 397 bytes |
-| Linux | `installers/linux/visualcodesharp-0.3.0-linux-x86_64.tar.gz` | 18 923 051 bytes |
-| Linux | `updates/linux-x86_64/visualcodesharp-0.3.0-linux-x86_64.tar.gz` y `manifest.json` (SHA-256 `d9a2fb0ae962b38b0342de87f30faa978c33f78c7e1ffdc13f6770da30d4a9bf`) | 19 742 822 bytes |
+| Windows | `installers/windows/VisualCodeSharp-0.4.0-x64.msi` | 13 090 816 bytes |
+| Windows | `updates/windows-x86_64/visualcodesharp-0.4.0-windows-x86_64.zip` y `manifest.json` (SHA-256 `be9a6fbaf3c6274a995a648a6792b692737f7260e2f37636fb9f160189738dca`) | 15 286 248 bytes |
+| Linux | `installers/linux/visualcodesharp-0.4.0-linux-x86_64.tar.gz` | 18 921 794 bytes |
+| Linux | `updates/linux-x86_64/visualcodesharp-0.4.0-linux-x86_64.tar.gz` y `manifest.json` (SHA-256 `600fe7d83ec1cb6d7193cf978f39293a8cdf1f1e98caa4ed481b94226a470409`) | 19 743 613 bytes |
 
-Los manifiestos llevan el commit `6568b5b84fa2d3b017a212f82dfef5b156c73ebf` (el commit con la implementación de la spec 062).
+Los manifiestos llevan el commit `40ba9c98c95ddea8e708f578ced7c6d80225a881` (el `HEAD` anterior al cambio de versión).
