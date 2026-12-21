@@ -43,9 +43,11 @@
 
 ## Artefactos 0.3.0
 
+Regenerados tras corregir la alineación de los botones de la pantalla de actualización.
+
 | Plataforma | Artefacto | Tamaño |
 |---|---|---|
-| Windows | `installers/windows/VisualCodeSharp-0.3.0-x64.msi` | 13 070 336 bytes |
-| Windows | `updates/windows-x86_64/visualcodesharp-0.3.0-windows-x86_64.zip` y `manifest.json` | 15 256 956 bytes |
-| Linux | `installers/linux/visualcodesharp-0.3.0-linux-x86_64.tar.gz` | 18 884 507 bytes |
-| Linux | `updates/linux-x86_64/visualcodesharp-0.3.0-linux-x86_64.tar.gz` y `manifest.json` (SHA-256 `8eff72a69b52df7fd9e6fba9b98b5bc111f8218875b04e769557f35222282774`) | 19 703 121 bytes |
+| Windows | `installers/windows/VisualCodeSharp-0.3.0-x64.msi` | 13 066 240 bytes |
+| Windows | `updates/windows-x86_64/visualcodesharp-0.3.0-windows-x86_64.zip` y `manifest.json` (SHA-256 `48d05ccdad8a7c75bbcdea8f7a07edc8090408034440f42ddccd13bbba5dad1a`) | 15 256 955 bytes |
+| Linux | `installers/linux/visualcodesharp-0.3.0-linux-x86_64.tar.gz` | 18 882 908 bytes |
+| Linux | `updates/linux-x86_64/visualcodesharp-0.3.0-linux-x86_64.tar.gz` y `manifest.json` (SHA-256 `1776aaabce9ca6db35bfa205ef376aeb9c6b804820e0d19f01a940a2e58b9945`) | 18 865 670 bytes |

@@ -1331,38 +1331,42 @@ impl App {
                             .color(theme::LAUNCH_TEXT),
                         );
                         ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Reiniciar ahora")
-                                            .font(theme::semibold(12.0))
-                                            .color(Color32::WHITE),
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(248.0, 30.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Reiniciar ahora")
+                                                .font(theme::semibold(12.0))
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(theme::ACCENT)
+                                        .corner_radius(4.0)
+                                        .min_size(Vec2::new(130.0, 30.0)),
                                     )
-                                    .fill(theme::ACCENT)
-                                    .corner_radius(4.0)
-                                    .min_size(Vec2::new(130.0, 30.0)),
-                                )
-                                .clicked()
-                            {
-                                restart = true;
-                            }
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Más tarde")
-                                            .size(12.0)
-                                            .color(theme::LAUNCH_TEXT),
+                                    .clicked()
+                                {
+                                    restart = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Más tarde")
+                                                .size(12.0)
+                                                .color(theme::LAUNCH_TEXT),
+                                        )
+                                        .fill(theme::LAUNCH_PANEL)
+                                        .corner_radius(4.0)
+                                        .min_size(Vec2::new(110.0, 30.0)),
                                     )
-                                    .fill(theme::LAUNCH_PANEL)
-                                    .corner_radius(4.0)
-                                    .min_size(Vec2::new(110.0, 30.0)),
-                                )
-                                .clicked()
-                            {
-                                later = true;
-                            }
-                        });
+                                    .clicked()
+                                {
+                                    later = true;
+                                }
+                            },
+                        );
                     } else if error.is_some() {
                         ui.label(
                             RichText::new(

@@ -21,7 +21,7 @@ stage="${root}/build/linux/${name}"
 rm -rf "$stage"
 mkdir -p "${stage}/bin" "${stage}/lib/visualcodesharp/sidecar" "${stage}/share/applications" "${stage}/share/icons/hicolor/256x256/apps" "$out_dir"
 
-cp "$app_src" "${stage}/bin/visualcodesharp"
+cat "$app_src" > "${stage}/bin/visualcodesharp"
 cp "${sidecar_src}"/*.dll "${stage}/lib/visualcodesharp/sidecar/"
 cp "${sidecar_src}"/*.json "${stage}/lib/visualcodesharp/sidecar/"
 cp "${root}/crates/app/assets/icon.png" "${stage}/share/icons/hicolor/256x256/apps/visualcodesharp.png"
