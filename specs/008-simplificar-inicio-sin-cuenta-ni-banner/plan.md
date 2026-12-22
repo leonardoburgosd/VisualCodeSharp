@@ -1,7 +1,7 @@
 # Plan técnico 008 — Simplificación de la ventana de inicio
 
 - **Especificación:** `specs/008-simplificar-inicio-sin-cuenta-ni-banner/spec.md`
-- **Estado:** Borrador
+- **Estado:** Verificada
 
 ## 1. Resumen del enfoque
 

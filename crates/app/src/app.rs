@@ -17,6 +17,7 @@ use vcs_csharp::{
     Event as SidecarEvent, Sidecar,
 };
 
+use crate::about;
 use crate::chat::{self, ChatMessage, ChatRole, ChatState, ChatUiAction};
 use crate::editor::{self, CompletionAction};
 use crate::explorer::{self, ExplorerState, PanelTab};
@@ -129,6 +130,7 @@ enum Dialog {
     Emulator,
     Git,
     GoToLine,
+    About,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3768,13 +3770,8 @@ impl App {
             UiAction::InstallAndroidTools => self.spawn_install_android_tools(),
             UiAction::RequestCompletion => self.request_completion(true),
             UiAction::ShowAbout => {
-                self.log(
-                    LogSource::App,
-                    theme::TEXT,
-                    "Visual Code Sharp · IDE ligero para C# y .NET (Rust + egui + Roslyn)",
-                );
-                self.show_output();
-                self.set_status("Visual Code Sharp");
+                self.dialog = Dialog::About;
+                self.dialog_focus = false;
             }
             UiAction::CheckUpdates => {
                 self.show_output();
@@ -7726,6 +7723,7 @@ impl App {
             Dialog::Emulator => self.show_emulator_dialog(ctx, actions),
             Dialog::Git => self.show_git_dialog(ctx, actions),
             Dialog::GoToLine => self.show_goto_dialog(ctx),
+            Dialog::About => self.show_about_dialog(ctx),
         }
     }
 
@@ -9144,6 +9142,90 @@ impl App {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("vcs_code_editor")));
         }
     }
+
+    fn show_about_dialog(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            return;
+        }
+        let mut close = false;
+        let app_icon = self.app_icon.clone();
+        let response = egui::Modal::new(egui::Id::new("vcs_about_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                let width = 480.0f32.min(ui.available_width());
+                ui.set_width(width);
+                dialog_header(ui, Icon::Info, "Acerca de Visual Code Sharp", &mut close);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if let Some(texture) = &app_icon {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                        ui.painter().image(
+                            texture.id(),
+                            rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.add_space(8.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {}",
+                                about::APP_NAME,
+                                updater::installed_version()
+                            ))
+                            .font(theme::semibold(15.0))
+                            .color(theme::TEXT_BRIGHT),
+                        );
+                        ui.label(
+                            RichText::new(about::APP_TAGLINE)
+                                .size(11.0)
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
+                });
+                ui.add_space(14.0);
+                about_heading(ui, "Repositorio en GitHub");
+                link_button(ui, about::REPOSITORY_URL, about::REPOSITORY_URL);
+                ui.add_space(12.0);
+                about_heading(ui, "Autor");
+                link_button(ui, about::AUTHOR_NAME, about::AUTHOR_URL);
+                link_button(ui, about::AUTHOR_URL, about::AUTHOR_URL);
+                ui.add_space(12.0);
+                about_heading(ui, "Otros proyectos Open Source");
+                for project in about::PROJECTS {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("•")
+                                .size(11.0)
+                                .color(theme::TEXT_FAINT),
+                        );
+                        link_button(ui, project.name, project.url);
+                        ui.label(
+                            RichText::new(format!("— {}", project.description))
+                                .size(11.0)
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
+                }
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if close {
+            self.dialog = Dialog::None;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------- UI helpers
@@ -9188,6 +9270,33 @@ fn dialog_frame() -> egui::Frame {
             spread: 0,
             color: Color32::from_black_alpha(170),
         })
+}
+
+fn about_heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::semibold(11.0))
+            .color(theme::TEXT_FAINT),
+    );
+}
+
+fn link_button(ui: &mut egui::Ui, text: &str, url: &str) -> egui::Response {
+    let response = ui
+        .add(
+            egui::Label::new(
+                RichText::new(text)
+                    .size(12.0)
+                    .color(theme::INFO)
+                    .underline(),
+            )
+            .sense(Sense::click()),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("Abrir {url}"));
+    if response.clicked() {
+        open_external_url(url);
+    }
+    response
 }
 
 fn dialog_header(ui: &mut egui::Ui, icon: Icon, title: &str, close: &mut bool) {

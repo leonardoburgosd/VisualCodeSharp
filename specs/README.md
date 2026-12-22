@@ -8,6 +8,7 @@
 | 005 | [`005-marca-ventana-inicio`](005-marca-ventana-inicio/spec.md) | Marca «Visual Studio Sharp», versión y icono en la ventana de inicio | Verificada | 2026-12-19 |
 | 006 | [`006-paleta-colores-logo`](006-paleta-colores-logo/spec.md) | Paleta de la app basada en los colores del logotipo (morado oscuro principal) | Verificada | 2026-12-19 |
 | 007 | [`007-compatibilidad-fuentes-windows10`](007-compatibilidad-fuentes-windows10/spec.md) | Compatibilidad de fuentes de iconos y texto en Windows 10 | Verificada | 2026-12-19 |
+| 008 | [`008-simplificar-inicio-sin-cuenta-ni-banner`](008-simplificar-inicio-sin-cuenta-ni-banner/spec.md) | Simplificación de la ventana de inicio: sin cuenta ni banner de actualizaciones | Verificada | 2026-12-22 |
 | 009 | [`009-icono-inicio-vcs`](009-icono-inicio-vcs/spec.md) | Logotipo «VCS» en la cabecera de la ventana de inicio | Verificada | 2026-12-19 |
 | 010 | [`010-ventana-inicio-30-por-ciento`](010-ventana-inicio-30-por-ciento/spec.md) | Ventana de inicio un 30 % más pequeña por defecto | Verificada | 2026-12-19 |
 | 011 | [`011-fondo-inicio-222222`](011-fondo-inicio-222222/spec.md) | Fondo de la ventana de inicio en #222222 | Verificada | 2026-12-19 |
@@ -70,6 +71,7 @@
 | 068 | [`068-icono-oscuro-estado-vacio`](068-icono-oscuro-estado-vacio/spec.md) | Icono oscuro del estado vacío del editor, atenuado un 70 % | Verificada | 2026-12-22 |
 | 069 | [`069-actualizador-tamano-progreso-real`](069-actualizador-tamano-progreso-real/spec.md) | Actualizador con tamaño visible, progreso real de descarga y detección periódica | Verificada | 2026-12-21 |
 | 070 | [`070-referencias-alineadas-y-panel-desplegado`](070-referencias-alineadas-y-panel-desplegado/spec.md) | Lentes de referencias alineadas con su declaración y panel desplegado al abrir | Verificada | 2026-12-22 |
+| 071 | [`071-acerca-de-proyectos-open-source`](071-acerca-de-proyectos-open-source/spec.md) | Diálogo «Acerca de Visual Code Sharp» con autor, repositorio y proyectos Open Source | Verificada | 2026-12-22 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001
