@@ -7277,9 +7277,9 @@ impl App {
                 texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                // Logo atenuado un 25 % (alfa 191 ≈ 75 % de opacidad) para que
+                // Logo atenuado un 50 % (alfa 128 ≈ 50 % de opacidad) para que
                 // las cintas destaquen menos sobre el tema oscuro.
-                Color32::from_white_alpha(191),
+                Color32::from_white_alpha(128),
             );
         } else {
             icons::paint(ui.painter(), rect.shrink(side * 0.15), Icon::VSLogo, theme::ACCENT);
