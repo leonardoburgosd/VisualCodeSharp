@@ -4925,17 +4925,10 @@ impl App {
                                 } else {
                                     String::new()
                                 };
-                                let active_key = solution::path_key(&path);
-                                let mut collapsed = HashSet::new();
-                                if parsed.groups.len() > 3 {
-                                    for group in &parsed.groups {
-                                        let group_key =
-                                            solution::path_key(Path::new(&group.path));
-                                        if group_key != active_key {
-                                            collapsed.insert(group_key);
-                                        }
-                                    }
-                                }
+                                // Los grupos se muestran desplegados al abrir el
+                                // panel; el usuario puede plegarlos con las
+                                // flechas o con «Contraer todo».
+                                let collapsed = HashSet::new();
                                 let doc_key = solution::path_key(&self.docs[idx].path);
                                 let cursor_at_open = self.docs[idx].cursor;
                                 let editor_rect = self.editor_rect;

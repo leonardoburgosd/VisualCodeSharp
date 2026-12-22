@@ -69,6 +69,7 @@
 | 067 | [`067-diseno-barra-inferior`](067-diseno-barra-inferior/spec.md) | Nuevo diseño de la barra inferior y pestañas plegables | Verificada | 2026-12-21 |
 | 068 | [`068-icono-oscuro-estado-vacio`](068-icono-oscuro-estado-vacio/spec.md) | Icono oscuro del estado vacío del editor, atenuado un 70 % | Verificada | 2026-12-22 |
 | 069 | [`069-actualizador-tamano-progreso-real`](069-actualizador-tamano-progreso-real/spec.md) | Actualizador con tamaño visible, progreso real de descarga y detección periódica | Verificada | 2026-12-21 |
+| 070 | [`070-referencias-alineadas-y-panel-desplegado`](070-referencias-alineadas-y-panel-desplegado/spec.md) | Lentes de referencias alineadas con su declaración y panel desplegado al abrir | Verificada | 2026-12-22 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

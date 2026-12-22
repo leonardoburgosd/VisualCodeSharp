@@ -859,8 +859,9 @@ pub fn show(
                         ui.fonts(|f| f.layout_no_wrap(text, FontId::proportional(LENS_FONT_SIZE), color));
                     let row_y = text_y + row_map.y_of_row(r, row_h);
                     let lens_h = row_map.height_of_row(r, row_h);
+                    let indent = indent_columns(&doc.line_text(line));
                     let pos = Pos2::new(
-                        text_x,
+                        text_x + indent as f32 * char_w,
                         row_y + ((lens_h - galley.size().y) * 0.5).max(0.0),
                     );
                     if hovered {
@@ -1006,6 +1007,14 @@ pub fn show(
     out
 }
 
+/// Columnas de sangría con las que empieza la línea (tabulador = `TAB_WIDTH`).
+fn indent_columns(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .map(|c| if c == '\t' { TAB_WIDTH } else { 1 })
+        .sum()
+}
+
 fn hit_test(
     doc: &Document,
     row_map: &RowMap,
@@ -1105,6 +1114,14 @@ mod tests {
         assert_eq!(word_at(&doc, 7), None);
         assert_eq!(word_at(&doc, 15), None);
         assert_eq!(word_at(&doc, doc.len_chars()), None);
+    }
+
+    #[test]
+    fn indent_columns_expands_tabs() {
+        assert_eq!(indent_columns("class A"), 0);
+        assert_eq!(indent_columns("    private int x;"), 4);
+        assert_eq!(indent_columns("\t\treturn x;"), 8);
+        assert_eq!(indent_columns("  \tmixed"), 6);
     }
 
     #[test]
