@@ -1,7 +1,7 @@
 {
-  "version": "0.16.0",
-  "commit": "dff36ecbb17abb055512d6c192f74ff1f48b56e6",
-  "package": "visualcodesharp-0.16.0-linux-x86_64.tar.gz",
-  "sha256": "754e583ca9020143160b18f3b6a7e9856da7cb8a5bcbfe727b2839e9a0f754d2",
-  "size": 18943734
+  "version": "0.17.0",
+  "commit": "e103a103e66f2847cdea35efdd24c740d65c0d30",
+  "package": "visualcodesharp-0.17.0-linux-x86_64.tar.gz",
+  "sha256": "ac80949b35bdd3d8b949c8cf2ffa8e534e801fd3ec0635c471faedad9062a430",
+  "size": 19728933
 }
