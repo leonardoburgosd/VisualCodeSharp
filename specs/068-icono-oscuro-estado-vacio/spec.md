@@ -12,7 +12,8 @@ un tinte casi negro (`#151515` sobre `#1D1D1D`). El cuadro y las cintas quedaban
 casi invisibles. El usuario quiere que ese icono se vea como un cuadro negro
 redondeado con las cintas grises claras, según la imagen aportada. Después, el
 usuario pidió que el color destaque menos: primero se atenuó un 25 % (alfa 191),
-pero seguía viéndose igual, así que pidió reducirle hasta un 50 % (alfa 128).
+pero seguía viéndose igual, así que pidió reducirle hasta un 50 % (alfa 128) y
+luego un 20 % más, hasta quedar al 30 % de opacidad (alfa 77).
 
 ## 2. Objetivos y no objetivos
 
@@ -20,7 +21,7 @@ pero seguía viéndose igual, así que pidió reducirle hasta un 50 % (alfa 128)
 
 - Mostrar en el estado vacío del editor la variante oscura del icono: cuadro negro
   redondeado con cintas gris claro y esquinas transparentes.
-- Atenuar el logo del estado vacío un 50 % (opacidad del 50 %, alfa 128) para
+- Atenuar el logo del estado vacío un 70 % (opacidad del 30 %, alfa 77) para
   que el color sea más sutil y no destaque tanto.
 - Mantener el icono claro (`icon.png`, `launch_logo.png`, `icon.ico`) en el resto
   de la aplicación.
@@ -44,18 +45,18 @@ pero seguía viéndose igual, así que pidió reducirle hasta un 50 % (alfa 128)
 - `crates/app/src/main.rs` incrusta `empty_logo.png` en `EMPTY_LOGO_PNG`.
 - El estado vacío del editor dibuja `empty_logo` a 384 px como máximo, ajustado
   al espacio disponible.
-- El tinte de dibujo es blanco con alfa 128 (50 % de opacidad): el logo se ve
-  atenuado un 50 % sobre el fondo del editor y las cintas resultan más sutiles.
+- El tinte de dibujo es blanco con alfa 77 (30 % de opacidad): el logo se ve
+  atenuado un 70 % sobre el fondo del editor y las cintas resultan más sutiles.
 
 ### FR-003 — Documentación
 
-- `README.md` describe el icono oscuro del estado vacío atenuado un 50 % y la
-  versión `0.14.0`.
+- `README.md` describe el icono oscuro del estado vacío atenuado un 70 % y la
+  versión `0.15.0`.
 - El índice `specs/README.md` incluye esta especificación.
 
 ## 4. Criterios de aceptación
 
 - **AC-001:** `crates/app/assets/empty_logo.png` es 256×256 RGBA, con cuadro negro, cintas grises y esquinas transparentes.
-- **AC-002:** El estado vacío del editor muestra `empty_logo` con tinte blanco de alfa 128 (50 % más atenuado).
+- **AC-002:** El estado vacío del editor muestra `empty_logo` con tinte blanco de alfa 77 (70 % más atenuado).
 - **AC-003:** `cargo check --workspace --all-targets` y `cargo test -p visualcodesharp` pasan.
-- **AC-004:** Los artefactos `0.14.0` de Windows y Linux se generan y se anotan en `tasks.md`.
+- **AC-004:** Los artefactos `0.15.0` de Windows y Linux se generan y se anotan en `tasks.md`.
