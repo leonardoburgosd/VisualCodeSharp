@@ -1,16 +1,17 @@
 # Especificación 068 — Icono oscuro del estado vacío del editor
 
 - **Estado:** Verificada
-- **Fecha:** 2026-12-21
+- **Fecha:** 2026-12-22
 - **Ámbito:** `crates/app/assets/empty_logo.png`, `crates/app/src/app.rs`, `crates/app/src/main.rs`, `README.md`
 - **Relación con otras especificaciones:** complementa la 064 (icono nuevo) solo en el estado vacío del editor; no cambia el icono de la ventana, la barra de tareas, el instalador ni la cabecera de la ventana de inicio.
 
 ## 1. Contexto y problema
 
-Cuando el IDE no tiene archivos abiertos, el estado vacío dibuja `icon.png` con un
-tinte casi negro (`#151515` sobre `#1D1D1D`). El cuadro y las cintas quedan casi
-invisibles. El usuario quiere que ese icono se vea como un cuadro negro
-redondeado con las cintas grises claras, según la imagen aportada.
+Cuando el IDE no tiene archivos abiertos, el estado vacío dibujaba `icon.png` con
+un tinte casi negro (`#151515` sobre `#1D1D1D`). El cuadro y las cintas quedaban
+casi invisibles. El usuario quiere que ese icono se vea como un cuadro negro
+redondeado con las cintas grises claras, según la imagen aportada. Después, el
+usuario pidió que el color destaque menos: el logo debe verse atenuado un 25 %.
 
 ## 2. Objetivos y no objetivos
 
@@ -18,6 +19,8 @@ redondeado con las cintas grises claras, según la imagen aportada.
 
 - Mostrar en el estado vacío del editor la variante oscura del icono: cuadro negro
   redondeado con cintas gris claro y esquinas transparentes.
+- Atenuar el logo del estado vacío un 25 % (opacidad del 75 %, alfa 191) para
+  que el color sea más sutil y no destaque tanto.
 - Mantener el icono claro (`icon.png`, `launch_logo.png`, `icon.ico`) en el resto
   de la aplicación.
 
@@ -38,17 +41,20 @@ redondeado con las cintas grises claras, según la imagen aportada.
 ### FR-002 — Estado vacío del editor
 
 - `crates/app/src/main.rs` incrusta `empty_logo.png` en `EMPTY_LOGO_PNG`.
-- El estado vacío del editor dibuja `empty_logo` sin tinte (`Color32::WHITE`) a
-  384 px como máximo, ajustado al espacio disponible.
+- El estado vacío del editor dibuja `empty_logo` a 384 px como máximo, ajustado
+  al espacio disponible.
+- El tinte de dibujo es blanco con alfa 191 (75 % de opacidad): el logo se ve
+  atenuado un 25 % sobre el fondo del editor y las cintas resultan más sutiles.
 
 ### FR-003 — Documentación
 
-- `README.md` describe el icono oscuro del estado vacío y la versión `0.11.0`.
+- `README.md` describe el icono oscuro del estado vacío atenuado un 25 % y la
+  versión `0.13.0`.
 - El índice `specs/README.md` incluye esta especificación.
 
 ## 4. Criterios de aceptación
 
 - **AC-001:** `crates/app/assets/empty_logo.png` es 256×256 RGBA, con cuadro negro, cintas grises y esquinas transparentes.
-- **AC-002:** El estado vacío del editor muestra `empty_logo` sin tinte.
+- **AC-002:** El estado vacío del editor muestra `empty_logo` con tinte blanco de alfa 191 (25 % más atenuado).
 - **AC-003:** `cargo check --workspace --all-targets` y `cargo test -p visualcodesharp` pasan.
-- **AC-004:** Los artefactos `0.11.0` de Windows y Linux se generan y se anotan en `tasks.md`.
+- **AC-004:** Los artefactos `0.13.0` de Windows y Linux se generan y se anotan en `tasks.md`.
