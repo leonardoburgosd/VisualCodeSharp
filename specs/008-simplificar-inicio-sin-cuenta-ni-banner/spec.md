@@ -1,6 +1,6 @@
 # Especificación 008 — Simplificación de la ventana de inicio: sin bloque de cuenta ni banner de actualizaciones
 
-- **Estado:** Borrador
+- **Estado:** Verificada
 - **Fecha:** 2026-12-19
 - **Ámbito:** ventana de inicio (`crates/app/src/launch.rs`, `theme.rs`) y documentación
 

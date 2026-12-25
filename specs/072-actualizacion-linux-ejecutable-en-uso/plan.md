@@ -1,6 +1,6 @@
-# Plan técnico 071 — Actualización en Linux con el ejecutable en uso
+# Plan técnico 072 — Actualización en Linux con el ejecutable en uso
 
-- **Especificación:** `specs/071-actualizacion-linux-ejecutable-en-uso/spec.md`
+- **Especificación:** `specs/072-actualizacion-linux-ejecutable-en-uso/spec.md`
 
 ## 1. Enfoque
 
@@ -19,14 +19,14 @@
      proceso hijo y lo reemplaza mientras está en marcha).
 2. **`crates/app/src/chat.rs`** — limitar la aserción de ruta `C:/Windows/win.ini`
    a `#[cfg(windows)]` (en Unix es una ruta relativa válida y el test fallaba).
-3. Subir la versión a `0.17.0` y generar los artefactos de Windows y Linux.
+3. Subir la versión a `0.18.0` y generar los artefactos de Windows y Linux.
 
 ## 2. Archivos afectados
 
 | Archivo | Cambio |
 |---|---|
 | `crates/app/src/updater.rs` | `replace_file` y uso en `install_package`/`copy_dir_files`; pruebas |
-| `Cargo.toml`, `Cargo.lock` | Versión `0.17.0` |
+| `Cargo.toml`, `Cargo.lock` | Versión `0.18.0` |
 | `README.md`, `updates/README.md`, `specs/README.md` | Nota de la actualización en Linux |
 
 ## 3. Verificación
@@ -34,4 +34,4 @@
 - `cargo check --workspace --all-targets`.
 - `cargo test -p visualcodesharp` (incluye la prueba de reemplazo con el
   ejecutable en uso en Linux/Docker).
-- Instalador Linux `VisualCodeSharp-0.17.0-linux-x86_64.run --prefix <temp>`.
+- Instalador Linux `VisualCodeSharp-0.18.0-linux-x86_64.run --prefix <temp>`.

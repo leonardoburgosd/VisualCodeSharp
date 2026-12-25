@@ -1,4 +1,4 @@
-# Especificación 071 — Actualización en Linux con el ejecutable en uso
+# Especificación 072 — Actualización en Linux con el ejecutable en uso
 
 - **Estado:** Verificada
 - **Fecha:** 2026-12-25
@@ -64,6 +64,6 @@ copiar un `.dll` del sidecar que el proceso `dotnet` tenga mapeado.
   error `Text file busy` incluso con la app abierta.
 - **AC-002:** `cargo check --workspace --all-targets` y
   `cargo test -p visualcodesharp` pasan.
-- **AC-003:** La versión sube a `0.17.0`, se actualizan `README.md`,
+- **AC-003:** La versión sube a `0.18.0`, se actualizan `README.md`,
   `updates/README.md` y `specs/README.md`, y se generan los artefactos de
   Windows y Linux.
