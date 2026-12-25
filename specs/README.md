@@ -70,6 +70,7 @@
 | 068 | [`068-icono-oscuro-estado-vacio`](068-icono-oscuro-estado-vacio/spec.md) | Icono oscuro del estado vacío del editor, atenuado un 70 % | Verificada | 2026-12-22 |
 | 069 | [`069-actualizador-tamano-progreso-real`](069-actualizador-tamano-progreso-real/spec.md) | Actualizador con tamaño visible, progreso real de descarga y detección periódica | Verificada | 2026-12-21 |
 | 070 | [`070-referencias-alineadas-y-panel-desplegado`](070-referencias-alineadas-y-panel-desplegado/spec.md) | Lentes de referencias alineadas con su declaración y panel desplegado al abrir | Verificada | 2026-12-22 |
+| 071 | [`071-actualizacion-linux-ejecutable-en-uso`](071-actualizacion-linux-ejecutable-en-uso/spec.md) | Actualización en Linux con el ejecutable en uso (sin «Text file busy») | Verificada | 2026-12-25 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

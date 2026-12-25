@@ -40,7 +40,7 @@ definir `VCS_UPDATES_BASE_URL` con otra URL base (por ejemplo
 paquete (`size`) en la barra inferior, en la confirmación y en la pantalla de
 actualización; durante la descarga directa con `curl` el porcentaje se calcula
 con los bytes reales escritos en disco (`X,X MB de Y,Y MB`), sin animaciones que
-simulen avance. Antes de instalar comprueba el tamaño y el SHA-256 del paquete.
+simulen avance. Antes de instalar comprueba el tamaño y el SHA-256 del paquete. En Linux, el ejecutable y el sidecar se sustituyen con un archivo temporal y un renombrado, por lo que la instalación no falla con «Text file busy» si la app está abierta; la versión nueva se aplica al reiniciar.
 
 ## Publicar una versión nueva
 

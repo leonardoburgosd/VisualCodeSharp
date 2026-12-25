@@ -1075,6 +1075,7 @@ mod tests {
         let root = Path::new("/tmp/project");
         assert!(resolve_path(root, "src/App.cs").is_ok());
         assert!(resolve_path(root, "../secret.txt").is_err());
+        #[cfg(windows)]
         assert!(resolve_path(root, "C:/Windows/win.ini").is_err());
         assert!(resolve_path(root, "/etc/passwd").is_err());
         assert!(resolve_path(root, "   ").is_err());

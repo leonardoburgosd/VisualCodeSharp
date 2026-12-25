@@ -167,7 +167,7 @@ en Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`).
 ./scripts/package-linux.sh
 ```
 
-La actualización desde la app descarga el paquete de `updates/linux-x86_64/` y no necesita Rust ni el SDK de .NET en el equipo destino; para publicar una versión nueva se ejecuta `./scripts/publish-update.sh` en un equipo de compilación.
+La actualización desde la app descarga el paquete de `updates/linux-x86_64/` y no necesita Rust ni el SDK de .NET en el equipo destino; para publicar una versión nueva se ejecuta `./scripts/publish-update.sh` en un equipo de compilación. En Linux, el ejecutable y el sidecar se instalan con un archivo temporal y un renombrado, de modo que la actualización funciona aunque la app esté abierta (el proceso en marcha sigue usando el ejecutable anterior hasta reiniciar).
 
 ### Actualizaciones
 

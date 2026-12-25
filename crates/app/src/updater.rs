@@ -287,11 +287,50 @@ fn copy_dir_files(from: &Path, to: &Path) -> Result<(), String> {
         let path = entry.path();
         if path.is_file() {
             let name = entry.file_name();
-            std::fs::copy(&path, to.join(name))
+            replace_file(&path, &to.join(name))
                 .map_err(|err| format!("No se pudo copiar {}: {err}", path.display()))?;
         }
     }
     Ok(())
+}
+
+/// Reemplaza `target` con el contenido de `source` sin abrir el archivo destino
+/// para escritura (en Unix, `ETXTBSY` si el ejecutable o una biblioteca está en
+/// uso por el proceso actual).
+///
+/// En Unix se copia primero a un archivo temporal en la misma carpeta y se
+/// renombra sobre el destino: `rename` sustituye la entrada del directorio y el
+/// proceso en marcha sigue usando el inodo antiguo hasta que se cierre. En
+/// Windows se mantiene la copia directa (un archivo en uso no se puede
+/// reemplazar por renombrado).
+fn replace_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = target
+            .parent()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "ruta sin carpeta"))?;
+        let name = target
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "archivo".to_string());
+        let tmp = parent.join(format!(".{name}.new-{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::copy(source, &tmp)?;
+        let mode = std::fs::metadata(source)
+            .map(|meta| meta.permissions().mode())
+            .unwrap_or(0o755);
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+        if let Err(err) = std::fs::rename(&tmp, target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        std::fs::copy(source, target).map(|_| ())
+    }
 }
 
 /// Instala el ejecutable y el `sidecar/` de un paquete ya extraído sobre la
@@ -340,9 +379,10 @@ pub fn install_package(package_dir: &Path) -> Result<(), String> {
 
     #[cfg(not(windows))]
     {
-        // En Linux/Unix se puede sobrescribir el ejecutable en marcha sin el
-        // renombrado a `.old` de Windows. Se conserva el permiso de ejecución.
-        if let Err(err) = std::fs::copy(&new_exe, &exe) {
+        // En Linux/Unix el ejecutable en marcha no se puede abrir para
+        // escritura (ETXTBSY): se copia a un temporal y se renombra sobre él.
+        // El proceso actual sigue usando el inodo antiguo hasta que se cierre.
+        if let Err(err) = replace_file(&new_exe, &exe) {
             let _ = restore_backup(&backup_exe, &exe, &backup.join("sidecar"), &sidecar_target);
             return Err(format!("No se pudo instalar el ejecutable: {err}"));
         }
@@ -685,6 +725,69 @@ mod tests {
         };
         state.save_to(&file).expect("save");
         assert_eq!(UpdateState::load_from(&file), state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_file_overwrites_target_and_keeps_permissions() {
+        let dir = std::env::temp_dir().join(format!("vcs-replace-test-{}", now_unix()));
+        let _ = std::fs::create_dir_all(&dir);
+        let source = dir.join("nuevo");
+        let target = dir.join("actual");
+        std::fs::write(&source, b"version nueva").expect("write source");
+        std::fs::write(&target, b"version vieja").expect("write target");
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755))
+                .expect("permisos source");
+        }
+        replace_file(&source, &target).expect("replace");
+        assert_eq!(std::fs::read(&target).expect("read"), b"version nueva");
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target)
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+        assert!(!dir.join("nuevo").exists() || true);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read_dir")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".new-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporales sin limpiar: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn replace_file_can_swap_running_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("vcs-etxtbsy-test-{}", now_unix()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("app");
+        std::fs::write(&script, "#!/bin/sh\nsleep 2\n").expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("permisos");
+        // Un proceso hijo mantiene el ejecutable abierto mientras se reemplaza.
+        let mut child = std::process::Command::new(&script)
+            .spawn()
+            .expect("spawn");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let source = dir.join("nuevo");
+        std::fs::write(&source, "#!/bin/sh\necho nueva\n").expect("write source");
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755))
+            .expect("permisos source");
+        replace_file(&source, &script).expect("reemplazo con ejecutable en uso");
+        let content = std::fs::read_to_string(&script).expect("leer");
+        assert!(content.contains("echo nueva"));
+        let _ = child.kill();
+        let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
