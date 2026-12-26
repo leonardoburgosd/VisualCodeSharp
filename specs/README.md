@@ -76,6 +76,10 @@
 | 073 | [`073-crear-proyecto-ventana-independiente`](073-crear-proyecto-ventana-independiente/spec.md) | «Crear un proyecto» desde el inicio en una ventana independiente | Verificada | 2026-12-26 |
 | 074 | [`074-ejecutar-proyecto-segun-tipo`](074-ejecutar-proyecto-segun-tipo/spec.md) | Ejecución con F5 según el tipo de proyecto: consola, navegador o escritorio | Verificada | 2026-12-26 |
 | 075 | [`075-memoria-y-compresion-contexto-chat`](075-memoria-y-compresion-contexto-chat/spec.md) | Memoria persistente y compresión adaptable del contexto del chat de IA | Verificada | 2026-12-26 |
+| 076 | [`076-menu-contextual-solucion-explorador`](076-menu-contextual-solucion-explorador/spec.md) | Menú contextual de la solución y de los proyectos en el Explorador | Borrador | 2026-12-26 |
+| 077 | [`077-depuracion-dap-hot-reload`](077-depuracion-dap-hot-reload/spec.md) | Depuración con DAP (puntos de interrupción, inspección) y Hot Reload | Borrador | 2026-12-26 |
+| 078 | [`078-acciones-rapidas-refactorizacion-editor`](078-acciones-rapidas-refactorizacion-editor/spec.md) | Acciones rápidas, limpieza de código, refactorización, Peek, jerarquía de llamadas y plegado | Borrador | 2026-12-26 |
+| 079 | [`079-tema-claro-oscuro-y-publicar`](079-tema-claro-oscuro-y-publicar/spec.md) | Tema claro/oscuro y publicación simple de la aplicación | Borrador | 2026-12-26 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001
