@@ -73,6 +73,9 @@
 | 070 | [`070-referencias-alineadas-y-panel-desplegado`](070-referencias-alineadas-y-panel-desplegado/spec.md) | Lentes de referencias alineadas con su declaración y panel desplegado al abrir | Verificada | 2026-12-22 |
 | 071 | [`071-acerca-de-proyectos-open-source`](071-acerca-de-proyectos-open-source/spec.md) | Diálogo «Acerca de Visual Code Sharp» con autor, repositorio y proyectos Open Source | Verificada | 2026-12-22 |
 | 072 | [`072-actualizacion-linux-ejecutable-en-uso`](072-actualizacion-linux-ejecutable-en-uso/spec.md) | Actualización en Linux con el ejecutable en uso (sin «Text file busy») | Verificada | 2026-12-25 |
+| 073 | [`073-crear-proyecto-ventana-independiente`](073-crear-proyecto-ventana-independiente/spec.md) | «Crear un proyecto» desde el inicio en una ventana independiente | Verificada | 2026-12-26 |
+| 074 | [`074-ejecutar-proyecto-segun-tipo`](074-ejecutar-proyecto-segun-tipo/spec.md) | Ejecución con F5 según el tipo de proyecto: consola, navegador o escritorio | Verificada | 2026-12-26 |
+| 075 | [`075-memoria-y-compresion-contexto-chat`](075-memoria-y-compresion-contexto-chat/spec.md) | Memoria persistente y compresión adaptable del contexto del chat de IA | Borrador | 2026-12-26 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

@@ -14,6 +14,7 @@ mod launch;
 mod platform;
 mod recents;
 mod references;
+mod run;
 mod runner;
 mod sln_icon;
 mod solution;

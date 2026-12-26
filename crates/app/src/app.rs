@@ -30,6 +30,7 @@ use crate::launch::{
 };
 use crate::recents::{self, Recents};
 use crate::references::{ReferencesAction, ReferencesState};
+use crate::run;
 use crate::runner::{
     self, BuildDiagnostic, DiagnosticSeverity, JobKind, Runner, RunnerEvent, VulnerablePackage,
 };
@@ -354,6 +355,8 @@ pub struct App {
     build_project: Option<PathBuf>,
     startup_project: Option<PathBuf>,
     build_then_run: bool,
+    /// Apertura pendiente del navegador para una ejecución web (spec 074).
+    run_browser: Option<run::RunBrowser>,
     build_diags: Vec<BuildDiagnostic>,
     audit_job: Option<u64>,
     audit_buffer: String,
@@ -475,6 +478,7 @@ impl App {
             build_project: None,
             startup_project: None,
             build_then_run: false,
+            run_browser: None,
             build_diags: Vec::new(),
             audit_job: None,
             audit_buffer: String::new(),
@@ -3967,6 +3971,37 @@ impl App {
                 "Proyecto MAUI Android detectado: para ejecutarlo en un emulador abre Herramientas > Emulador de Android.",
             );
         }
+        self.run_browser = None;
+        match run::run_mode(&project) {
+            run::RunMode::Console => {
+                self.show_output();
+                if self.spawn_console_run(&project) {
+                    return;
+                }
+            }
+            run::RunMode::Web => {
+                let launch = run::read_launch_target(&project);
+                let path = run::web_browser_path(&project);
+                let fallback = launch.application_url.clone();
+                self.run_browser =
+                    Some(run::RunBrowser::start(path, fallback, Instant::now()));
+                self.log(
+                    LogSource::Run,
+                    INFO,
+                    format!(
+                        "Ejecutando {} (aplicación web); el navegador se abrirá cuando el servidor esté listo.",
+                        project.name
+                    ),
+                );
+            }
+            run::RunMode::Desktop => {
+                self.log(
+                    LogSource::Run,
+                    INFO,
+                    format!("Iniciando {} (aplicación de escritorio)…", project.name),
+                );
+            }
+        }
         let args = vec![
             "run".to_string(),
             "--project".to_string(),
@@ -3983,6 +4018,139 @@ impl App {
             Some(project.directory.clone()),
             None,
         );
+    }
+
+    /// Lanza un proyecto de consola en una consola visible del sistema.
+    /// Devuelve `true` si se lanzó; `false` para usar `dotnet run` de respaldo.
+    fn spawn_console_run(&mut self, project: &ProjectInfo) -> bool {
+        let Some(rel) = run::relative_executable(project, &self.config) else {
+            return false;
+        };
+        let label = format!("Ejecutar {}", project.name);
+        #[cfg(windows)]
+        {
+            self.log(
+                LogSource::Run,
+                INFO,
+                format!("Ejecutando {} en una consola del sistema…", project.name),
+            );
+            self.log(
+                LogSource::Run,
+                theme::ACCENT_BLUE,
+                format!("> cmd.exe /k {}", rel.display()),
+            );
+            let args = vec!["/k".to_string(), rel.to_string_lossy().to_string()];
+            match self.runner.spawn_visible(
+                JobKind::Run,
+                label,
+                Path::new("cmd.exe"),
+                &args,
+                Some(&project.directory),
+                &[],
+            ) {
+                Ok(_) => {
+                    self.set_status(format!("Ejecutando {}…", project.name));
+                    true
+                }
+                Err(err) => {
+                    self.log(
+                        LogSource::Run,
+                        WARNING,
+                        format!("No se pudo abrir la consola del sistema: {err}"),
+                    );
+                    false
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let exe = project.directory.join(&rel);
+            let cwd_text = project.directory.to_string_lossy().replace('\'', "'\\''");
+            let exe_text = exe.to_string_lossy().replace('\'', "'\\''");
+            let command = format!(
+                "cd '{}' && '{}'; echo; printf 'Presiona Enter para cerrar… '; read -r _",
+                cwd_text, exe_text
+            );
+            let attempts: Vec<(&str, Vec<String>)> = vec![
+                (
+                    "x-terminal-emulator",
+                    vec!["-e".into(), "sh".into(), "-c".into(), command.clone()],
+                ),
+                (
+                    "gnome-terminal",
+                    vec!["--".into(), "sh".into(), "-c".into(), command.clone()],
+                ),
+                (
+                    "konsole",
+                    vec!["-e".into(), "sh".into(), "-c".into(), command.clone()],
+                ),
+                (
+                    "xfce4-terminal",
+                    vec!["-x".into(), "sh".into(), "-c".into(), command.clone()],
+                ),
+            ];
+            for (program, args) in &attempts {
+                if self
+                    .runner
+                    .spawn_visible(
+                        JobKind::Run,
+                        label.clone(),
+                        Path::new(program),
+                        args,
+                        Some(&project.directory),
+                        &[],
+                    )
+                    .is_ok()
+                {
+                    self.log(
+                        LogSource::Run,
+                        INFO,
+                        format!("Ejecutando {} en una terminal del sistema…", project.name),
+                    );
+                    self.set_status(format!("Ejecutando {}…", project.name));
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    /// Analiza la salida de una ejecución web para conocer la URL de escucha.
+    fn observe_run_output(&mut self, line: &str) {
+        if let Some(url) = run::listening_url(line) {
+            if let Some(browser) = &mut self.run_browser {
+                browser.observe_listening(url, Instant::now());
+            }
+        }
+    }
+
+    /// Abre el navegador cuando vence el plazo de la ejecución web pendiente.
+    fn poll_run_browser(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let Some(browser) = &mut self.run_browser else {
+            return;
+        };
+        if browser.opened {
+            return;
+        }
+        let Some(remaining) = browser.due_in(now) else {
+            return;
+        };
+        if !remaining.is_zero() {
+            ctx.request_repaint_after(remaining);
+            return;
+        }
+        let Some(url) = browser.target_url() else {
+            return;
+        };
+        browser.opened = true;
+        self.log(
+            LogSource::Run,
+            INFO,
+            format!("Abriendo en el navegador: {url}"),
+        );
+        open_external_url(&url);
+        self.set_status("Aplicación web iniciada en el navegador");
     }
 
     fn run_project(&mut self) {
@@ -4003,6 +4171,7 @@ impl App {
     }
 
     fn stop_run(&mut self) {
+        self.run_browser = None;
         if self.runner.is_kind_active(JobKind::Run) {
             self.runner.stop_kind(JobKind::Run);
             self.set_status("Deteniendo ejecución…");
@@ -5117,6 +5286,7 @@ impl App {
                 self.update_fetch_buffer.push('\n');
                 return;
             }
+            JobKind::Run => self.observe_run_output(&line),
             _ => {}
         }
         if line.trim().is_empty() {
@@ -5209,6 +5379,7 @@ impl App {
                 });
             }
             JobKind::Run => {
+                self.run_browser = None;
                 if cancelled {
                     self.set_status("Ejecución detenida");
                 } else if success {
@@ -5956,6 +6127,7 @@ impl eframe::App for App {
         for event in runner_events {
             self.handle_runner_event(event, ctx);
         }
+        self.poll_run_browser(ctx);
 
         // 2b. Eventos del chat de IA.
         self.poll_chat_events(ctx);

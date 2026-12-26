@@ -269,13 +269,6 @@ pub fn show(
         state.focus_search = true;
     }
 
-    if state.create_open {
-        let action = show_create_dialog(ctx, state);
-        if action.is_some() {
-            return action;
-        }
-        return None;
-    }
     if state.clone_open {
         let action = show_clone_dialog(ctx, state);
         if action.is_some() {
@@ -285,32 +278,34 @@ pub fn show(
     }
 
     // ---------------------------------------------------------------- keyboard
-    let filtered_len = recents.filtered(&state.query).len();
-    if state.selected >= filtered_len {
-        state.selected = filtered_len.saturating_sub(1);
-    }
     let mut open_selected = false;
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
-        if filtered_len > 0 {
-            state.selected = (state.selected + 1).min(filtered_len - 1);
+    if !state.create_open {
+        let filtered_len = recents.filtered(&state.query).len();
+        if state.selected >= filtered_len {
+            state.selected = filtered_len.saturating_sub(1);
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+            if filtered_len > 0 {
+                state.selected = (state.selected + 1).min(filtered_len - 1);
+                state.scroll_to_selected = true;
+            }
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+            state.selected = state.selected.saturating_sub(1);
             state.scroll_to_selected = true;
         }
-    }
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
-        state.selected = state.selected.saturating_sub(1);
-        state.scroll_to_selected = true;
-    }
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-        open_selected = true;
-    }
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        if !state.query.is_empty() {
-            state.query.clear();
-            state.selected = 0;
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            open_selected = true;
         }
-    }
-    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
-        state.open_create_dialog();
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if !state.query.is_empty() {
+                state.query.clear();
+                state.selected = 0;
+            }
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+            state.open_create_dialog();
+        }
     }
 
     let mut action: Option<LaunchAction> = None;
@@ -399,6 +394,9 @@ pub fn show(
             }
         });
 
+    if state.create_open {
+        return show_create_window(ctx, state);
+    }
     action
 }
 
@@ -959,22 +957,112 @@ pub fn show_create_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Optio
     let mut create = false;
 
     let response = egui::Modal::new(egui::Id::new("launch_create_project"))
-        .frame(
-            egui::Frame::NONE
-                .fill(theme::MODAL_BG)
-                .corner_radius(10.0)
-                .stroke(Stroke::new(1.0_f32, theme::MODAL_BORDER))
-                .inner_margin(egui::Margin::same(22))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 12],
-                    blur: 32,
-                    spread: 0,
-                    color: Color32::from_black_alpha(160),
-                }),
-        )
+        .frame(create_dialog_frame())
         .show(ctx, |ui| {
             ui.set_width(780.0);
-            ui.horizontal(|ui| {
+            let outcome = create_dialog_content(ui, state);
+            close = outcome.close;
+            create = outcome.create;
+        });
+
+    if response.backdrop_response.clicked() {
+        close = true;
+    }
+
+    if create {
+        if let Some(request) = build_create_request(state) {
+            action = Some(LaunchAction::CreateProject(request));
+            close = true;
+        }
+    }
+
+    if close {
+        state.create_open = false;
+    }
+    action
+}
+
+/// Ventana nativa independiente para «Crear un proyecto» desde el inicio.
+pub fn show_create_window(ctx: &egui::Context, state: &mut LaunchState) -> Option<LaunchAction> {
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title("Crear un proyecto")
+        .with_inner_size([860.0, 700.0])
+        .with_min_inner_size([820.0, 640.0])
+        .with_resizable(true)
+        .with_app_id("visualcodesharp-create-project");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(crate::APP_ICON_PNG) {
+        builder = builder.with_icon(icon);
+    }
+    let viewport_id = egui::ViewportId::from_hash_of("vcs_create_project_window");
+    ctx.show_viewport_immediate(viewport_id, builder, |ctx, class| -> Option<LaunchAction> {
+        if class == egui::ViewportClass::Embedded {
+            return show_create_dialog(ctx, state);
+        }
+        if ctx.input(|input| input.viewport().close_requested()) {
+            state.create_open = false;
+            return None;
+        }
+        let escape = ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let mut action: Option<LaunchAction> = None;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::MODAL_BG)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                let mut outcome = egui::ScrollArea::vertical()
+                    .id_salt("create_project_window_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        create_dialog_content(ui, state)
+                    })
+                    .inner;
+                if escape {
+                    outcome.close = true;
+                }
+                if outcome.create {
+                    if let Some(request) = build_create_request(state) {
+                        action = Some(LaunchAction::CreateProject(request));
+                        outcome.close = true;
+                    }
+                }
+                if outcome.close {
+                    state.create_open = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        action
+    })
+}
+
+fn create_dialog_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(theme::MODAL_BG)
+        .corner_radius(10.0)
+        .stroke(Stroke::new(1.0_f32, theme::MODAL_BORDER))
+        .inner_margin(egui::Margin::same(22))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(160),
+        })
+}
+
+struct CreateDialogOutcome {
+    close: bool,
+    create: bool,
+}
+
+fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDialogOutcome {
+    let mut outcome = CreateDialogOutcome {
+        close: false,
+        create: false,
+    };
+    ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Crear un proyecto")
                         .font(theme::semibold(19.0))
@@ -982,7 +1070,7 @@ pub fn show_create_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Optio
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icons::small_button(ui, Icon::Close, "Cerrar", true).clicked() {
-                        close = true;
+                        outcome.close = true;
                     }
                 });
             });
@@ -1218,7 +1306,7 @@ pub fn show_create_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Optio
                         )
                         .clicked()
                     {
-                        create = true;
+                        outcome.create = true;
                     }
                     if ui
                         .add(
@@ -1231,18 +1319,15 @@ pub fn show_create_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Optio
                         )
                         .clicked()
                     {
-                        close = true;
+                        outcome.close = true;
                     }
                 });
             });
-        });
+    outcome
+}
 
-    if response.backdrop_response.clicked() {
-        close = true;
-    }
-
-    if create {
-        let name = state.create.name.trim().to_string();
+fn build_create_request(state: &mut LaunchState) -> Option<CreateProjectRequest> {
+    let name = state.create.name.trim().to_string();
         let solution = state.create.solution_name.trim().to_string();
         let location = PathBuf::from(state.create.location.trim());
         let mut error = None;
@@ -1262,23 +1347,17 @@ pub fn show_create_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Optio
         }
         if let Some(error) = error {
             state.create.error = Some(error);
+            None
         } else {
-            action = Some(LaunchAction::CreateProject(CreateProjectRequest {
+            Some(CreateProjectRequest {
                 template: state.create.template,
                 name,
                 location,
                 solution_name: solution,
                 same_directory: state.create.same_directory,
                 framework: state.create.framework.clone(),
-            }));
-            close = true;
+            })
         }
-    }
-
-    if close {
-        state.create_open = false;
-    }
-    action
 }
 
 fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<LaunchAction> {

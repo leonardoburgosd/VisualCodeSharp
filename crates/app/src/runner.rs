@@ -265,6 +265,89 @@ impl Runner {
         Ok(id)
     }
 
+    /// Ejecuta un proceso con una consola visible del sistema (spec 074): en
+    /// Windows usa `CREATE_NEW_CONSOLE`; en otros sistemas hereda los flujos.
+    /// No captura la salida y se sigue pudiendo detener por PID.
+    pub fn spawn_visible(
+        &mut self,
+        kind: JobKind,
+        label: impl Into<String>,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        envs: &[(&str, &str)],
+    ) -> std::io::Result<u64> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let label = label.into();
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+            .env("DOTNET_NOLOGO", "1")
+            .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1");
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+            command.creation_flags(CREATE_NEW_CONSOLE);
+        }
+        let mut child = command.spawn()?;
+        let pid = child.id();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_waiter = cancelled.clone();
+        let tx = self.tx.clone();
+        let repaint = self.repaint.clone();
+        let label_for_thread = label.clone();
+        thread::Builder::new()
+            .name(format!("vcs-job-{id}"))
+            .spawn(move || {
+                let status = child.wait();
+                let success = status
+                    .as_ref()
+                    .map(|status| status.success())
+                    .unwrap_or(false)
+                    && !cancelled_waiter.load(Ordering::SeqCst);
+                let code = status.ok().and_then(|status| status.code());
+                let cancelled = cancelled_waiter.load(Ordering::SeqCst);
+                let _ = tx.send(RunnerEvent::Finished {
+                    job: id,
+                    kind,
+                    label: label_for_thread,
+                    code,
+                    success,
+                    cancelled,
+                });
+                repaint.request_repaint();
+            })
+            .ok();
+        self.jobs.insert(
+            id,
+            JobInfo {
+                kind,
+                label: label.clone(),
+                pid,
+                cancelled,
+            },
+        );
+        let _ = self.tx.send(RunnerEvent::Started {
+            job: id,
+            kind,
+            label,
+        });
+        self.repaint.request_repaint();
+        Ok(id)
+    }
+
     pub fn poll(&mut self) -> Vec<RunnerEvent> {
         let mut events = Vec::new();
         while let Ok(event) = self.rx.try_recv() {

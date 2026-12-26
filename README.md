@@ -2,7 +2,7 @@
 
 IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
-Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.18.0**.
+Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.19.0**.
 
 ## Lo que ya funciona
 
@@ -13,6 +13,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 - Barra de título propia (sin barra nativa de Windows) con Minimizar, Maximizar/Restaurar y Cerrar a la derecha, arrastre desde la barra y doble clic para maximizar/restaurar.
 - Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto.
 - Acciones laterales: **Crear proyecto**, **Abrir proyecto o solución**, **Abrir carpeta local**, **Abrir área de trabajo** y **Clonar repositorio**.
+- **Crear un proyecto** abre el diálogo en una **ventana independiente** del sistema (con su barra de título, movimiento y cierre propios) y deja la ventana de inicio visible detrás; desde el IDE (**Archivo → Nuevo proyecto**, `Ctrl+Shift+N`) el diálogo sigue abriéndose como modal sobre la vista actual.
 - Botón **Continuar sin código** (abre el IDE vacío) y, solo si hay actualización real, barra inferior «Nueva actualización» con **Instalar**.
 
 ### Ventana principal
@@ -43,7 +44,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 
 ### Compilar, ejecutar y proyectos
 - **Compilar** (`Ctrl+Shift+B`), **Recompilar**, **Limpiar** y **Prueba** desde el menú Compilar/Prueba.
-- **Ejecutar** (`F5` o `Ctrl+F5`): guarda, compila y ejecuta el proyecto de inicio encadenando trabajos en segundo plano; **Detener** (`Shift+F5`) mata el árbol de procesos.
+- **Ejecutar** (`F5` o `Ctrl+F5`): guarda, compila y ejecuta el proyecto de inicio encadenando trabajos en segundo plano; **Detener** (`Shift+F5`) mata el árbol de procesos. La ejecución se adapta al tipo de proyecto: los proyectos de consola se abren en una consola del sistema (en Linux, en un emulador de terminal); las API y apps web inician el servidor y abren el navegador en la documentación detectada (`launchUrl`, `/swagger`, `/scalar/v1` u `/openapi/v1.json`) o en la URL raíz; WPF, WinForms y MAUI de escritorio abren su propia ventana. La API .NET 10 con `MapOpenApi` abre `/openapi/v1.json`.
 - **Crear proyecto** desde la ventana de inicio con plantillas `console`, `classlib`, `webapi`, `blazor`, `webapp`, `maui`, `wpf`, `winforms` y `xunit`, para `net10.0`, `net9.0` o `net8.0` (ejecuta `dotnet new`, crea la solución y agrega el proyecto automáticamente).
 - **Clonar repositorio** con `git clone` y apertura automática de la carpeta clonada.
 - Ejecución de comandos en segundo plano con salida transmitida en vivo a **Salida**, sin ventanas de consola.
