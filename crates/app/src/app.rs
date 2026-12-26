@@ -34,7 +34,7 @@ use crate::run;
 use crate::runner::{
     self, BuildDiagnostic, DiagnosticSeverity, JobKind, Runner, RunnerEvent, VulnerablePackage,
 };
-use crate::solution::{self, ExplorerNode, ProjectInfo, SolutionInfo};
+use crate::solution::{self, ExplorerNode, NodeKind, ProjectInfo, SolutionInfo};
 use crate::tabs;
 use crate::theme::{self, ERROR, INFO, SUCCESS, WARNING};
 use crate::updater::{self, UpdateManifest, UpdateState};
@@ -132,6 +132,8 @@ enum Dialog {
     Git,
     GoToLine,
     About,
+    Rename,
+    Properties,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,6 +141,32 @@ enum ConfirmKind {
     CloseTab(usize),
     CloseSolution,
     Exit,
+}
+
+/// Estado del diálogo de renombrar solución/proyecto (spec 076, FR-003).
+struct RenameState {
+    /// Ruta del elemento; `None` usa `ws.open_path` (solución sin `.sln`).
+    path: Option<PathBuf>,
+    kind: NodeKind,
+    /// Nombre editable sin extensión (para archivos) o con ella (carpetas).
+    name: String,
+    error: Option<String>,
+    /// Pendiente de seleccionar todo el texto al ganar el foco.
+    select_pending: bool,
+}
+
+/// Datos de solo lectura del diálogo de propiedades (spec 076, FR-006).
+struct PropertiesInfo {
+    title: String,
+    rows: Vec<(String, String)>,
+}
+
+/// Solicitud de sobrescritura al agregar un archivo/carpeta existente
+/// (spec 076, FR-005): se confirma antes de tocar el disco.
+struct OverwriteRequest {
+    src: PathBuf,
+    dst: PathBuf,
+    is_dir: bool,
 }
 
 struct Workspace {
@@ -318,6 +346,10 @@ pub struct App {
     highlight_key: Option<(String, u64)>,
 
     status: String,
+    /// Instante en que un aviso transitorio de `status` deja de verse
+    /// (la barra solo muestra el mensaje mientras hay trabajo o dentro
+    /// de esta ventana; spec 076, FR-005/FR-006).
+    status_until: Option<std::time::Instant>,
     logs: Vec<LogLine>,
     bottom_tab: BottomTab,
     bottom_visible: bool,
@@ -328,6 +360,10 @@ pub struct App {
     dialog: Dialog,
     dialog_focus: bool,
     pending_confirm: Option<ConfirmKind>,
+    // Menú contextual de solución/proyecto (spec 076)
+    rename: Option<RenameState>,
+    properties: Option<PropertiesInfo>,
+    overwrite: Option<OverwriteRequest>,
 
     // NuGet dialog
     nuget_tab: u8,
@@ -444,6 +480,7 @@ impl App {
             highlight: HighlightState::default(),
             highlight_key: None,
             status: "Listo".into(),
+            status_until: None,
             logs: vec![LogLine {
                 source: LogSource::App,
                 color: theme::TEXT_DIM,
@@ -458,6 +495,9 @@ impl App {
             dialog: Dialog::None,
             dialog_focus: false,
             pending_confirm: None,
+            rename: None,
+            properties: None,
+            overwrite: None,
             nuget_tab: 0,
             emulator_name: "Pixel_API_35".into(),
             emulator_image: "system-images;android-35;google_apis;x86_64".into(),
@@ -1998,6 +2038,15 @@ impl App {
 
     fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
+    }
+
+    /// Anuncia un mensaje en la barra de estado unos segundos aunque no
+    /// haya trabajos en segundo plano (sin él la barra siempre dice
+    /// «Listo»). Usado por las acciones del menú contextual (spec 076).
+    fn notify_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
+        self.status_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
     }
 
     fn show_output(&mut self) {
@@ -6319,6 +6368,7 @@ impl eframe::App for App {
                                                 } else {
                                                     None
                                                 },
+                                                ws.git_is_repo,
                                             );
                                             explorer_out = Some(output);
                                         }
@@ -6379,6 +6429,64 @@ impl eframe::App for App {
                 }
                 if out.audit_requested {
                     self.spawn_audit();
+                }
+                for action in out.context_actions {
+                    match action {
+                        explorer::ExplorerContextAction::BuildTarget(path) => {
+                            self.start_build(JobKind::Build, path, false);
+                        }
+                        explorer::ExplorerContextAction::RebuildTarget(path) => {
+                            self.start_build(JobKind::Rebuild, path, false);
+                        }
+                        explorer::ExplorerContextAction::CleanTarget(path) => {
+                            self.start_build(JobKind::Clean, path, false);
+                        }
+                        explorer::ExplorerContextAction::NuGet => {
+                            self.nuget_tab = 0;
+                            self.open_dialog(Dialog::NuGet);
+                        }
+                        explorer::ExplorerContextAction::Restore => {
+                            self.spawn_restore();
+                        }
+                        explorer::ExplorerContextAction::GitInit => {
+                            self.spawn_git_operation(
+                                JobKind::GitInit,
+                                "Inicializar repositorio Git",
+                                vec!["init".into()],
+                            );
+                        }
+                        explorer::ExplorerContextAction::Rename { path, kind } => {
+                            self.begin_rename(path, kind);
+                        }
+                        explorer::ExplorerContextAction::CopyFullPath(path) => {
+                            let target = path
+                                .or_else(|| self.workspace.as_ref().map(|ws| ws.open_path.clone()));
+                            if let Some(target) = target {
+                                let text = target.to_string_lossy().to_string();
+                                ctx.copy_text(text);
+                                self.notify_status(format!("Ruta copiada: {}", target.display()));
+                            }
+                        }
+                        explorer::ExplorerContextAction::OpenTerminal(path) => {
+                            let target = path
+                                .or_else(|| self.workspace.as_ref().map(|ws| ws.open_path.clone()));
+                            if let Some(target) = target {
+                                self.open_terminal_at(target);
+                            }
+                        }
+                        explorer::ExplorerContextAction::Properties { kind, path } => {
+                            if let Some(info) = self.build_properties(kind, path) {
+                                self.properties = Some(info);
+                                self.open_dialog(Dialog::Properties);
+                            }
+                        }
+                        explorer::ExplorerContextAction::AddExistingFile(dir) => {
+                            self.add_existing_file(ctx, dir);
+                        }
+                        explorer::ExplorerContextAction::AddExistingFolder(dir) => {
+                            self.add_existing_folder(ctx, dir);
+                        }
+                    }
                 }
             }
 
@@ -6441,6 +6549,7 @@ impl eframe::App for App {
 
             self.show_dialogs(ctx, &mut actions);
             self.show_confirm_modal(ctx);
+            self.show_overwrite_modal(ctx);
             // Modal «Crear un proyecto» sobre el IDE, sin cerrar el proyecto actual.
             if self.launch.create_open {
                 if let Some(action) = launch::show_create_dialog(ctx, &mut self.launch) {
@@ -6592,7 +6701,22 @@ impl App {
             || audit_running
             || self.dotnet_check_job.is_some()
             || self.sidecar_start_pending;
-        let status_text = if busy {
+        // Un aviso transitorio (copiar ruta, renombrar…) se muestra unos
+        // segundos aunque no haya nada en segundo plano.
+        let transient = match self.status_until {
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    self.status_until = None;
+                    false
+                } else {
+                    ctx.request_repaint_after(left);
+                    true
+                }
+            }
+            None => false,
+        };
+        let status_text = if busy || transient {
             self.status.clone()
         } else {
             "Listo".to_string()
@@ -7970,6 +8094,776 @@ impl App {
     }
 }
 
+// ------------------------------------------- menú contextual (spec 076)
+
+impl App {
+    /// Prepara el diálogo de renombrar para un nodo de solución/proyecto.
+    fn begin_rename(&mut self, path: Option<PathBuf>, kind: NodeKind) {
+        let Some(ws) = self.workspace.as_ref() else {
+            return;
+        };
+        let target = path.unwrap_or_else(|| ws.open_path.clone());
+        let name = if target.is_dir() {
+            target
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        } else {
+            target
+                .file_stem()
+                .map(|n| n.to_string_lossy().to_string())
+        }
+        .unwrap_or_default();
+        self.rename = Some(RenameState {
+            path: Some(target),
+            kind,
+            name,
+            error: None,
+            select_pending: true,
+        });
+        self.open_dialog(Dialog::Rename);
+    }
+
+    /// Diálogo modal de renombrar (spec 076, FR-003).
+    fn show_rename_dialog(&mut self, ctx: &egui::Context) {
+        if self.rename.is_none() {
+            self.dialog = Dialog::None;
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            self.rename = None;
+            return;
+        }
+        let mut accept = false;
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_rename_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                dialog_header(ui, Icon::Edit, "Renombrar", &mut close);
+                let Some(state) = self.rename.as_mut() else {
+                    return;
+                };
+                ui.add_space(6.0);
+                let hint = match state.kind {
+                    NodeKind::Solution => "Nombre de la solución",
+                    NodeKind::Project => "Nombre del proyecto",
+                    _ => "Nombre",
+                };
+                ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_DIM));
+                ui.add_space(4.0);
+                let mut output = egui::TextEdit::singleline(&mut state.name)
+                    .id(egui::Id::new("vcs_rename_input"))
+                    .desired_width(f32::INFINITY)
+                    .text_color(theme::TEXT)
+                    .background_color(theme::IDE_BG)
+                    .margin(egui::Margin::symmetric(8, 6))
+                    .show(ui);
+                if self.dialog_focus {
+                    output.response.request_focus();
+                    self.dialog_focus = false;
+                }
+                // Selecciona todo el nombre actual al ganar el foco.
+                if state.select_pending && output.response.has_focus() {
+                    let len = state.name.chars().count();
+                    let range = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    );
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.store(ctx, output.response.id);
+                    state.select_pending = false;
+                }
+                // `TextEdit` de una línea rinde el foco al pulsar Enter
+                // (patrón documentado por egui: `lost_focus` + `key_pressed`).
+                if output.response.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    accept = true;
+                }
+                if let Some(err) = &state.error {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).size(11.0).color(theme::WARNING));
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, "Renombrar").clicked() {
+                            accept = true;
+                        }
+                        if secondary_button(ui, "Cancelar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if accept {
+            self.perform_rename(ctx);
+        } else if close {
+            self.dialog = Dialog::None;
+            self.rename = None;
+        }
+    }
+
+    /// Devuelve el estado al diálogo con el mensaje de error y recupera el
+    /// foco del campo de texto (Enter lo rinde al intentar validar).
+    fn rename_error(&mut self, mut state: RenameState, error: String) {
+        state.error = Some(error);
+        self.rename = Some(state);
+        self.dialog_focus = true;
+    }
+
+    /// Ejecuta el renombrado validado: toca el disco, actualiza las rutas
+    /// en memoria, refresca el Explorador y recarga el espacio de trabajo
+    /// en el sidecar (spec 076, FR-003).
+    fn perform_rename(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.rename.take() else {
+            return;
+        };
+        let name = state.name.trim().to_string();
+        if let Err(err) = validate_item_name(&name) {
+            self.rename_error(state, err);
+            return;
+        }
+        let Some(ws) = self.workspace.as_ref() else {
+            self.rename = Some(state);
+            return;
+        };
+        let old = state.path.clone().unwrap_or_else(|| ws.open_path.clone());
+        let was_dir = old.is_dir();
+        let Some(parent) = old
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+        else {
+            self.rename_error(state, "No se puede renombrar este elemento".to_string());
+            return;
+        };
+        let new = if was_dir {
+            parent.join(&name)
+        } else {
+            let ext = old
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            parent.join(format!("{name}{ext}"))
+        };
+        if new == old {
+            self.dialog = Dialog::None;
+            return;
+        }
+        if new.exists() {
+            self.rename_error(
+                state,
+                "Ya existe un elemento con ese nombre en esta carpeta".to_string(),
+            );
+            return;
+        }
+        if let Err(err) = std::fs::rename(&old, &new) {
+            self.rename_error(state, format!("No se pudo renombrar: {err}"));
+            return;
+        }
+        self.dialog = Dialog::None;
+        let kind = state.kind;
+        // Un proyecto renombrado debe quedar bien referenciado en el `.sln`.
+        if kind == NodeKind::Project {
+            let sol_path = self
+                .workspace
+                .as_ref()
+                .and_then(|ws| ws.solution.as_ref())
+                .and_then(|sol| sol.path.clone());
+            if let Some(sol_path) = sol_path {
+                match update_solution_reference(&sol_path, &old, &new) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.log(
+                            LogSource::App,
+                            WARNING,
+                            "No se encontró la referencia del proyecto en la solución",
+                        );
+                    }
+                    Err(err) => {
+                        self.log(
+                            LogSource::App,
+                            WARNING,
+                            format!("No se pudo actualizar la solución: {err}"),
+                        );
+                    }
+                }
+            }
+        }
+        self.apply_rename_effects(&old, &new, was_dir);
+        self.refresh_workspace(ctx);
+        self.reload_sidecar_workspace(ctx);
+        let label = new
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| new.display().to_string());
+        self.log(
+            LogSource::App,
+            theme::TEXT_DIM,
+            format!("Renombrado: {} → {}", old.display(), new.display()),
+        );
+        self.notify_status(format!("Renombrado a «{label}»"));
+    }
+
+    /// Actualiza las rutas en memoria tras un renombrado en disco:
+    /// espacio de trabajo, proyecto de inicio, pestañas abiertas y
+    /// vista previa (spec 076, FR-003).
+    fn apply_rename_effects(&mut self, old: &Path, new: &Path, was_dir: bool) {
+        if let Some(ws) = self.workspace.as_mut() {
+            if ws.open_path == old {
+                ws.open_path = new.to_path_buf();
+            }
+            if ws.root == old {
+                ws.root = new.to_path_buf();
+            }
+        }
+        if self.startup_project.as_deref() == Some(old) {
+            self.startup_project = Some(new.to_path_buf());
+        }
+        for doc in &mut self.docs {
+            if doc.path == old {
+                doc.path = new.to_path_buf();
+            } else if was_dir {
+                if let Ok(rest) = doc.path.strip_prefix(old) {
+                    doc.path = new.join(rest);
+                }
+            }
+        }
+        if let Some(preview) = self.preview.as_mut() {
+            if *preview == old {
+                *preview = new.to_path_buf();
+            } else if was_dir {
+                if let Ok(rest) = preview.strip_prefix(old) {
+                    *preview = new.join(rest);
+                }
+            }
+        }
+    }
+
+    /// Vuelve a pedir al sidecar la carga del espacio de trabajo actual
+    /// (tras renombrar la solución o un proyecto, spec 076).
+    fn reload_sidecar_workspace(&mut self, ctx: &egui::Context) {
+        let Some((open_path, root)) = self
+            .workspace
+            .as_ref()
+            .map(|ws| (ws.open_path.clone(), ws.root.clone()))
+        else {
+            return;
+        };
+        self.ensure_sidecar(ctx);
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "workspace/open",
+            json!({ "path": open_path.to_string_lossy() }),
+        );
+        self.pending.insert(id, Pending::OpenWorkspace { root });
+        self.sidecar_status = "Roslyn: cargando solución...".into();
+    }
+
+    /// Datos de solo lectura del diálogo de propiedades (spec 076, FR-006).
+    fn build_properties(&self, kind: NodeKind, path: Option<PathBuf>) -> Option<PropertiesInfo> {
+        let ws = self.workspace.as_ref()?;
+        match kind {
+            NodeKind::Solution => {
+                let sol = ws.solution.as_ref();
+                let ruta = path.unwrap_or_else(|| ws.open_path.clone());
+                let nombre = sol
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| "—".to_string());
+                let mut rows = vec![
+                    ("Tipo".to_string(), "Solución".to_string()),
+                    ("Nombre".to_string(), nombre.clone()),
+                    ("Ruta".to_string(), ruta.display().to_string()),
+                    (
+                        "Proyectos".to_string(),
+                        sol.map(|s| s.projects.len().to_string())
+                            .unwrap_or_else(|| "0".to_string()),
+                    ),
+                ];
+                if let Some(sol) = sol {
+                    rows.push((
+                        "Proyectos incluidos".to_string(),
+                        sol.projects
+                            .iter()
+                            .map(|p| p.name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ));
+                }
+                let git = if let Some(branch) = &ws.git_branch {
+                    format!("Rama «{branch}»")
+                } else if ws.git_is_repo {
+                    "Repositorio sin rama".to_string()
+                } else {
+                    "Sin repositorio".to_string()
+                };
+                rows.push(("Control de código fuente".to_string(), git));
+                Some(PropertiesInfo {
+                    title: format!("Propiedades de {nombre}"),
+                    rows,
+                })
+            }
+            NodeKind::Project => {
+                let path = path?;
+                let sol = ws.solution.as_ref()?;
+                let key = solution::path_key(&path);
+                let project = sol
+                    .projects
+                    .iter()
+                    .find(|p| solution::path_key(&p.path) == key)?;
+                let mut rows = vec![
+                    ("Tipo".to_string(), project.kind.label().to_string()),
+                    ("Nombre".to_string(), project.name.clone()),
+                    ("Ruta".to_string(), project.path.display().to_string()),
+                    (
+                        "Tipo de salida".to_string(),
+                        if project.output_type.is_empty() {
+                            "—".to_string()
+                        } else {
+                            project.output_type.clone()
+                        },
+                    ),
+                    ("Marcos objetivo".to_string(), project.target_label()),
+                    (
+                        "Referencias de proyecto".to_string(),
+                        project.project_refs.len().to_string(),
+                    ),
+                    ("Paquetes NuGet".to_string(), project.packages.len().to_string()),
+                ];
+                if !project.relative_path.is_empty() {
+                    rows.push((
+                        "Ruta relativa".to_string(),
+                        project.relative_path.clone(),
+                    ));
+                }
+                Some(PropertiesInfo {
+                    title: format!("Propiedades de {}", project.name),
+                    rows,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Diálogo de propiedades de solo lectura (spec 076, FR-006).
+    fn show_properties_dialog(&mut self, ctx: &egui::Context) {
+        if self.properties.is_none() {
+            self.dialog = Dialog::None;
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.dialog = Dialog::None;
+            self.properties = None;
+            return;
+        }
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_properties_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                let Some(info) = self.properties.as_ref() else {
+                    return;
+                };
+                dialog_header(ui, Icon::Properties, &info.title, &mut close);
+                ui.add_space(8.0);
+                egui::Grid::new("vcs_properties_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 7.0])
+                    .show(ui, |ui| {
+                        for (key, value) in &info.rows {
+                            ui.label(
+                                RichText::new(key)
+                                    .size(11.5)
+                                    .color(theme::TEXT_DIM),
+                            );
+                            ui.label(
+                                RichText::new(value)
+                                    .size(11.5)
+                                    .color(theme::TEXT),
+                            );
+                            // `Grid` no salta de fila solo: hay que marcarlo.
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if close {
+            self.dialog = Dialog::None;
+            self.properties = None;
+        }
+    }
+
+    /// Agrega un archivo existente al proyecto copiándolo (spec 076, FR-005).
+    fn add_existing_file(&mut self, ctx: &egui::Context, dir: PathBuf) {
+        let Some(src) = rfd::FileDialog::new()
+            .set_title("Agregar archivo existente")
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(name) = src.file_name().map(|n| n.to_os_string()) else {
+            return;
+        };
+        let dst = dir.join(name);
+        if dst == src {
+            // Mismo origen y destino: no hay nada que copiar (evita borrar
+            // el original al sobrescribir).
+            self.notify_status("El elemento ya está en el destino");
+            return;
+        }
+        if dst.exists() {
+            self.overwrite = Some(OverwriteRequest {
+                src,
+                dst,
+                is_dir: false,
+            });
+            return;
+        }
+        self.finish_add_existing(ctx, src, dst, false);
+    }
+
+    /// Agrega una carpeta existente al proyecto copiándola (spec 076, FR-005).
+    fn add_existing_folder(&mut self, ctx: &egui::Context, dir: PathBuf) {
+        let Some(src) = rfd::FileDialog::new()
+            .set_title("Agregar carpeta existente")
+            .pick_folder()
+        else {
+            return;
+        };
+        let Some(name) = src.file_name().map(|n| n.to_os_string()) else {
+            return;
+        };
+        let dst = dir.join(name);
+        if dst == src {
+            // Mismo origen y destino: no hay nada que copiar (evita borrar
+            // el original al sobrescribir).
+            self.notify_status("El elemento ya está en el destino");
+            return;
+        }
+        if dst.exists() {
+            self.overwrite = Some(OverwriteRequest {
+                src,
+                dst,
+                is_dir: true,
+            });
+            return;
+        }
+        self.finish_add_existing(ctx, src, dst, true);
+    }
+
+    /// Copia el elemento al proyecto y refresca el Explorador (FR-005).
+    fn finish_add_existing(
+        &mut self,
+        ctx: &egui::Context,
+        src: PathBuf,
+        dst: PathBuf,
+        is_dir: bool,
+    ) {
+        let result = if is_dir {
+            copy_dir_recursive(&src, &dst)
+        } else {
+            std::fs::copy(&src, &dst).map(|_| ())
+        };
+        match result {
+            Ok(()) => {
+                let name = dst
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| dst.display().to_string());
+                self.log(
+                    LogSource::App,
+                    theme::TEXT_DIM,
+                    format!("Agregado: {}", dst.display()),
+                );
+                self.notify_status(format!("Agregado «{name}»"));
+                self.refresh_workspace(ctx);
+            }
+            Err(err) => {
+                self.log(
+                    LogSource::App,
+                    ERROR,
+                    format!("No se pudo agregar el elemento: {err}"),
+                );
+                self.notify_status("Error al agregar el elemento");
+            }
+        }
+    }
+
+    /// Confirma la sobrescritura antes de agregar un elemento que ya
+    /// existe (spec 076, FR-005; constitución §4: nada destructivo sin
+    /// confirmación).
+    fn show_overwrite_modal(&mut self, ctx: &egui::Context) {
+        // La petición se conserva en `self.overwrite` mientras el modal esté
+        // abierto: si se tomara al entrar, el modal solo se dibujaría un
+        // frame y desaparecería (spec 076, FR-005).
+        if self.overwrite.is_none() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.overwrite = None;
+            return;
+        }
+        let name = self
+            .overwrite
+            .as_ref()
+            .and_then(|req| req.dst.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut accept = false;
+        let mut cancel = false;
+        // `close` solo lo escribe `dialog_header` (equis); cancelar o
+        // cerrar con Esc descarta la petición pendiente.
+        let mut close = false;
+        egui::Modal::new(egui::Id::new("vcs_overwrite_modal"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                dialog_header(ui, Icon::Warning, "Elemento ya existente", &mut close);
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Ya existe «{name}» en la carpeta de destino. ¿Deseas sobrescribirlo?"
+                    ))
+                    .size(12.5)
+                    .color(theme::TEXT),
+                );
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, "Sobrescribir").clicked() {
+                            accept = true;
+                        }
+                        if secondary_button(ui, "Cancelar").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+        if cancel || close {
+            // Descarta la petición sin tocar el disco.
+            self.overwrite = None;
+            return;
+        }
+        if accept {
+            let Some(req) = self.overwrite.take() else {
+                return;
+            };
+            if req.is_dir && req.dst.exists() {
+                if let Err(err) = std::fs::remove_dir_all(&req.dst) {
+                    self.log(
+                        LogSource::App,
+                        ERROR,
+                        format!("No se pudo reemplazar la carpeta: {err}"),
+                    );
+                    self.notify_status("Error al sobrescribir la carpeta");
+                    return;
+                }
+            }
+            self.finish_add_existing(ctx, req.src, req.dst, req.is_dir);
+        }
+    }
+
+    /// Abre una terminal del sistema en `dir` (spec 076, FR-004). Prueba
+    /// los candidatos de `terminal_attempts` hasta que uno arranque.
+    fn open_terminal_at(&mut self, target: PathBuf) {
+        // El nodo puede ser un archivo (`.sln`, `.csproj`): el directorio de
+        // trabajo de la terminal es su carpeta contenedora (spec 076, FR-004).
+        let dir = if target.is_dir() {
+            target
+        } else {
+            target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or(target)
+        };
+        let mut last_error = String::new();
+        for (program, args) in terminal_attempts(&dir) {
+            match self.runner.spawn_visible(
+                JobKind::Run,
+                "Abrir terminal",
+                Path::new(&program),
+                &args,
+                Some(&dir),
+                &[],
+            ) {
+                Ok(_) => {
+                    self.log(
+                        LogSource::App,
+                        theme::TEXT_DIM,
+                        format!("Terminal abierta en {}", dir.display()),
+                    );
+                    self.notify_status("Terminal abierta");
+                    return;
+                }
+                Err(err) => {
+                    last_error = format!("«{program}»: {err}");
+                    self.log(
+                        LogSource::App,
+                        theme::TEXT_DIM,
+                        format!("No se pudo abrir la terminal {last_error}"),
+                    );
+                }
+            }
+        }
+        self.log(
+            LogSource::App,
+            WARNING,
+            format!(
+                "No se encontró ninguna terminal disponible en el sistema ({last_error})"
+            ),
+        );
+        self.notify_status("No hay ninguna terminal disponible");
+    }
+}
+
+/// Validación del nombre al renombrar solución/proyecto (spec 076, FR-003).
+/// Función pura: sin acceso al disco.
+fn validate_item_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("El nombre no puede estar vacío".to_string());
+    }
+    if name == "." || name == ".." {
+        return Err("Ese nombre no está permitido".to_string());
+    }
+    if let Some(c) = name
+        .chars()
+        .find(|c| matches!(*c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (*c as u32) < 32)
+    {
+        return Err(format!("El nombre no puede contener el carácter «{c}»"));
+    }
+    Ok(())
+}
+
+/// Sustituye `old` por `new` solo donde aparece como nombre de archivo
+/// completo (precedido por comilla, separador de ruta o al inicio del
+/// texto), para no tocar coincidencias parciales de otros proyectos.
+fn replace_file_name(text: &str, old: &str, new: &str) -> (String, bool) {
+    if old.is_empty() {
+        return (text.to_string(), false);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut start = 0;
+    while let Some(pos) = text[start..].find(old) {
+        let idx = start + pos;
+        let boundary = match text[..idx].chars().next_back() {
+            None => true,
+            Some('"') | Some('\\') | Some('/') => true,
+            _ => false,
+        };
+        if boundary {
+            out.push_str(&text[start..idx]);
+            out.push_str(new);
+            changed = true;
+        } else {
+            out.push_str(&text[start..idx + old.len()]);
+        }
+        start = idx + old.len();
+    }
+    out.push_str(&text[start..]);
+    (out, changed)
+}
+
+/// Actualiza la referencia de un proyecto renombrado dentro del `.sln` o
+/// `.slnx`: sustituye la ruta referenciada y, si el nombre mostrado
+/// coincidía con el archivo, también ese nombre. Devuelve `Ok(false)` si
+/// no encontró ninguna referencia (spec 076, FR-003).
+fn update_solution_reference(sol_path: &Path, old: &Path, new: &Path) -> Result<bool, String> {
+    let old_name = old
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| "La ruta antigua no tiene nombre".to_string())?;
+    let new_name = new
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| "La ruta nueva no tiene nombre".to_string())?;
+    let text = std::fs::read_to_string(sol_path).map_err(|err| err.to_string())?;
+    // 1) La ruta referenciada (`"sub\Foo.csproj"` → `"sub\Bar.csproj"`).
+    let (mut updated, path_changed) = replace_file_name(&text, &old_name, &new_name);
+    // 2) El nombre mostrado (`= "Foo",` → `= "Bar",`) si estaba en paridad
+    //    con el archivo; en `.slnx` el nombre sale del propio archivo.
+    let mut name_changed = false;
+    if let (Some(old_stem), Some(new_stem)) = (old.file_stem(), new.file_stem()) {
+        let from = format!("= \"{}\",", old_stem.to_string_lossy());
+        let to = format!("= \"{}\",", new_stem.to_string_lossy());
+        if updated.contains(&from) {
+            updated = updated.replace(&from, &to);
+            name_changed = true;
+        }
+    }
+    if !path_changed && !name_changed {
+        return Ok(false);
+    }
+    std::fs::write(sol_path, updated).map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
+/// Copia recursivamente una carpeta con sus archivos (spec 076, FR-005).
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Candidatos de terminal del sistema en orden de intento (spec 076,
+/// FR-004). Función pura: `open_terminal_at` los lanza con
+/// `spawn_visible` hasta que uno funcione.
+#[cfg(windows)]
+fn terminal_attempts(_dir: &Path) -> Vec<(String, Vec<String>)> {
+    // `cmd.exe /k` arranca el prompt en el directorio de trabajo indicado
+    // por `spawn_visible`, que además abre una consola nueva.
+    vec![("cmd.exe".to_string(), vec!["/k".to_string()])]
+}
+
+#[cfg(not(windows))]
+fn terminal_attempts(dir: &Path) -> Vec<(String, Vec<String>)> {
+    let dir = dir.display().to_string();
+    vec![
+        (
+            "x-terminal-emulator".to_string(),
+            vec![format!("--working-directory={dir}")],
+        ),
+        (
+            "gnome-terminal".to_string(),
+            vec![format!("--working-directory={dir}")],
+        ),
+        (
+            "konsole".to_string(),
+            vec!["--workdir".to_string(), dir.clone()],
+        ),
+        (
+            "xfce4-terminal".to_string(),
+            vec![format!("--working-directory={dir}")],
+        ),
+    ]
+}
+
 // ---------------------------------------------------------------------- dialogs
 
 impl App {
@@ -7981,6 +8875,8 @@ impl App {
             Dialog::Git => self.show_git_dialog(ctx, actions),
             Dialog::GoToLine => self.show_goto_dialog(ctx),
             Dialog::About => self.show_about_dialog(ctx),
+            Dialog::Rename => self.show_rename_dialog(ctx),
+            Dialog::Properties => self.show_properties_dialog(ctx),
         }
     }
 
@@ -10652,4 +11548,111 @@ fn android_image_label(image: &str) -> String {
         label.push_str(&format!(" · {abi}"));
     }
     label
+}
+
+#[cfg(test)]
+mod spec_076_tests {
+    use super::*;
+
+    #[test]
+    fn validate_item_name_accepts_and_rejects() {
+        assert!(validate_item_name("MiProyecto").is_ok());
+        assert!(validate_item_name("ñ-á_09").is_ok());
+        assert!(validate_item_name("").is_err());
+        assert!(validate_item_name(".").is_err());
+        assert!(validate_item_name("..").is_err());
+        assert!(validate_item_name("a/b").is_err());
+        assert!(validate_item_name("a\\b").is_err());
+        assert!(validate_item_name("a:b").is_err());
+        assert!(validate_item_name("a?").is_err());
+        assert!(validate_item_name("a\tb").is_err());
+    }
+
+    #[test]
+    fn update_solution_reference_rewrites_project_name() {
+        let dir = std::env::temp_dir().join(format!("vcs_spec076_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sln = dir.join("Sol.sln");
+        let text = "Microsoft Visual Studio Solution File, Format Version 12.00\r\n\
+Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"Foo\", \"Foo.csproj\", \"{11111111-1111-1111-1111-111111111111}\"\r\n\
+EndProject\r\n";
+        std::fs::write(&sln, text).unwrap();
+        let old = dir.join("Foo.csproj");
+        let new = dir.join("Bar.csproj");
+        assert!(update_solution_reference(&sln, &old, &new).unwrap());
+        let updated = std::fs::read_to_string(&sln).unwrap();
+        assert!(updated.contains("\"Bar.csproj\""));
+        assert!(updated.contains("= \"Bar\","));
+        assert!(!updated.contains("Foo.csproj"));
+
+        // Sin referencias: `Ok(false)` y el archivo no cambia.
+        let other = dir.join("Other.sln");
+        std::fs::write(&other, "sin referencias").unwrap();
+        let missing_old = dir.join("No.csproj");
+        let missing_new = dir.join("Si.csproj");
+        assert!(!update_solution_reference(&other, &missing_old, &missing_new).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            "sin referencias"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_solution_reference_rewrites_subfolder_path_only_on_boundary() {
+        let dir = std::env::temp_dir().join(format!("vcs_spec076b_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sln = dir.join("Sol.sln");
+        let text = "Microsoft Visual Studio Solution File, Format Version 12.00\r\n\
+Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"Foo\", \"src\\Foo\\Foo.csproj\", \"{11111111-1111-1111-1111-111111111111}\"\r\n\
+Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"MyFoo\", \"src\\MyFoo\\MyFoo.csproj\", \"{22222222-2222-2222-2222-222222222222}\"\r\n\
+EndProject\r\n";
+        std::fs::write(&sln, text).unwrap();
+        let old = dir.join("src/Foo/Foo.csproj");
+        let new = dir.join("src/Foo/Bar.csproj");
+        assert!(update_solution_reference(&sln, &old, &new).unwrap());
+        let updated = std::fs::read_to_string(&sln).unwrap();
+        // La ruta referenciada se actualiza (FR-003).
+        assert!(updated.contains("\"src\\Foo\\Bar.csproj\""));
+        assert!(updated.contains("= \"Bar\","));
+        // El otro proyecto no se toca: «MyFoo.csproj» no es «Foo.csproj».
+        assert!(updated.contains("\"src\\MyFoo\\MyFoo.csproj\""));
+        assert!(updated.contains("= \"MyFoo\","));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminal_attempts_offer_shell_candidates() {
+        let attempts = terminal_attempts(Path::new("C:/sol"));
+        #[cfg(windows)]
+        {
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].0, "cmd.exe");
+            assert_eq!(attempts[0].1, vec!["/k".to_string()]);
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(attempts.len(), 4);
+            assert!(attempts.iter().all(|(_, args)| {
+                args.iter().any(|a| a.contains("C:/sol"))
+            }));
+        }
+    }
+
+    #[test]
+    fn copy_dir_recursive_copies_tree() {
+        let base = std::env::temp_dir().join(format!("vcs_copy076_{}", std::process::id()));
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), "hola").unwrap();
+        std::fs::write(src.join("sub/b.txt"), "mundo").unwrap();
+        copy_dir_recursive(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "hola");
+        assert_eq!(
+            std::fs::read_to_string(dst.join("sub/b.txt")).unwrap(),
+            "mundo"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

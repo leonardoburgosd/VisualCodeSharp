@@ -62,6 +62,33 @@ pub struct ExplorerOutput {
     pub refresh: bool,
     pub open_vulnerabilities: bool,
     pub audit_requested: bool,
+    /// Acciones del menú contextual de solución/proyecto (spec 076).
+    pub context_actions: Vec<ExplorerContextAction>,
+}
+
+/// Acciones del menú contextual de la solución y de los proyectos que
+/// `app.rs` consume reutilizando los manejadores existentes (spec 076).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExplorerContextAction {
+    /// `None` usa el destino por defecto (`build_target`).
+    BuildTarget(Option<PathBuf>),
+    RebuildTarget(Option<PathBuf>),
+    CleanTarget(Option<PathBuf>),
+    NuGet,
+    Restore,
+    GitInit,
+    Rename {
+        path: Option<PathBuf>,
+        kind: NodeKind,
+    },
+    CopyFullPath(Option<PathBuf>),
+    OpenTerminal(Option<PathBuf>),
+    Properties {
+        kind: NodeKind,
+        path: Option<PathBuf>,
+    },
+    AddExistingFile(PathBuf),
+    AddExistingFolder(PathBuf),
 }
 
 impl ExplorerState {
@@ -269,6 +296,7 @@ pub fn show_explorer(
     solution_name: Option<&str>,
     active_path: Option<&Path>,
     git_branch: Option<&str>,
+    git_is_repo: bool,
 ) -> ExplorerOutput {
     let mut output = ExplorerOutput::default();
     let width = ui.available_width();
@@ -475,6 +503,8 @@ pub fn show_explorer(
         let mut new_selection: Option<usize> = None;
         let mut toggle: Option<usize> = None;
         let mut activate_idx: Option<usize> = None;
+        let mut rename_idx: Option<usize> = None;
+        let mut properties_idx: Option<usize> = None;
 
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
             new_selection = Some(match current {
@@ -518,6 +548,35 @@ pub fn show_explorer(
             }) {
                 activate_idx = Some(index);
             }
+            // Renombrar (F2) y Propiedades (Alt+Enter) solo sobre los nodos
+            // de solución y de proyecto (spec 076, FR-001/FR-002).
+            if matches!(row.node.kind, NodeKind::Solution | NodeKind::Project) {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
+                    rename_idx = Some(index);
+                }
+                if ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::ALT, egui::Key::Enter)
+                }) {
+                    properties_idx = Some(index);
+                }
+            }
+        }
+
+        if let Some(index) = rename_idx {
+            let node = rows[index].node;
+            output.context_actions.push(ExplorerContextAction::Rename {
+                path: node.path.clone(),
+                kind: node.kind,
+            });
+        }
+        if let Some(index) = properties_idx {
+            let node = rows[index].node;
+            output
+                .context_actions
+                .push(ExplorerContextAction::Properties {
+                    kind: node.kind,
+                    path: node.path.clone(),
+                });
         }
 
         if let Some(index) = new_selection {
@@ -762,7 +821,7 @@ pub fn show_explorer(
                 }
 
                 response.context_menu(|ui| {
-                    ui.set_min_width(220.0);
+                    ui.set_min_width(230.0);
                     match node.kind {
                         NodeKind::File => {
                             if ui.button("Abrir").clicked() {
@@ -792,10 +851,105 @@ pub fn show_explorer(
                                     .push(ContextAction::Build(node.path.clone()));
                                 ui.close_menu();
                             }
-                            if ui.button("Abrir carpeta contenedora").clicked() {
-                                context_actions
-                                    .push(ContextAction::Reveal(node.path.clone()));
+                            if ui.button("Recompilar proyecto").clicked() {
+                                output.context_actions.push(
+                                    ExplorerContextAction::RebuildTarget(node.path.clone()),
+                                );
                                 ui.close_menu();
+                            }
+                            if ui.button("Limpiar proyecto").clicked() {
+                                output.context_actions.push(
+                                    ExplorerContextAction::CleanTarget(node.path.clone()),
+                                );
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("Administrar paquetes NuGet…").clicked() {
+                                output.context_actions.push(ExplorerContextAction::NuGet);
+                                ui.close_menu();
+                            }
+                            if ui.button("Restaurar paquetes NuGet").clicked() {
+                                output.context_actions.push(ExplorerContextAction::Restore);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            ui.menu_button("Agregar ▸", |ui| {
+                                ui.set_min_width(210.0);
+                                if let Some(path) = &node.path {
+                                    let dir = node_dir(path);
+                                    if ui.button("Archivo existente…").clicked() {
+                                        output.context_actions.push(
+                                            ExplorerContextAction::AddExistingFile(dir.clone()),
+                                        );
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Carpeta existente…").clicked() {
+                                        output.context_actions.push(
+                                            ExplorerContextAction::AddExistingFolder(dir),
+                                        );
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            node_common_actions(
+                                ui,
+                                node,
+                                &mut context_actions,
+                                &mut output.context_actions,
+                            );
+                            if row.has_children {
+                                ui.separator();
+                                node_subtree_actions(ui, node, &mut state.expanded);
+                            }
+                        }
+                        NodeKind::Solution => {
+                            if ui.button("Compilar solución").clicked() {
+                                output.context_actions.push(
+                                    ExplorerContextAction::BuildTarget(node.path.clone()),
+                                );
+                                ui.close_menu();
+                            }
+                            if ui.button("Recompilar solución").clicked() {
+                                output.context_actions.push(
+                                    ExplorerContextAction::RebuildTarget(node.path.clone()),
+                                );
+                                ui.close_menu();
+                            }
+                            if ui.button("Limpiar solución").clicked() {
+                                output.context_actions.push(
+                                    ExplorerContextAction::CleanTarget(node.path.clone()),
+                                );
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("Administrar paquetes NuGet…").clicked() {
+                                output.context_actions.push(ExplorerContextAction::NuGet);
+                                ui.close_menu();
+                            }
+                            if ui.button("Restaurar paquetes NuGet").clicked() {
+                                output.context_actions.push(ExplorerContextAction::Restore);
+                                ui.close_menu();
+                            }
+                            if !git_is_repo {
+                                ui.separator();
+                                if ui.button("Crear repositorio Git…").clicked() {
+                                    output
+                                        .context_actions
+                                        .push(ExplorerContextAction::GitInit);
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            node_common_actions(
+                                ui,
+                                node,
+                                &mut context_actions,
+                                &mut output.context_actions,
+                            );
+                            if row.has_children {
+                                ui.separator();
+                                node_subtree_actions(ui, node, &mut state.expanded);
                             }
                         }
                         _ => {
@@ -837,6 +991,15 @@ pub fn show_explorer(
                     ui.separator();
                     if ui.button("Actualizar").clicked() {
                         output.refresh = true;
+                        ui.close_menu();
+                    }
+                    if matches!(node.kind, NodeKind::Solution | NodeKind::Project)
+                        && ui.button("Propiedades (Alt+Enter)").clicked()
+                    {
+                        output.context_actions.push(ExplorerContextAction::Properties {
+                            kind: node.kind,
+                            path: node.path.clone(),
+                        });
                         ui.close_menu();
                     }
                 });
@@ -923,6 +1086,60 @@ enum ContextAction {
     Reveal(Option<PathBuf>),
     Startup(Option<PathBuf>),
     Build(Option<PathBuf>),
+}
+
+/// Directorio de trabajo de un nodo: la propia carpeta si el nodo es una
+/// carpeta, o la carpeta contenedora si es un archivo (`.sln`, `.csproj`…).
+fn node_dir(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+}
+
+/// Acciones comunes de los nodos solución y proyecto: renombrar, copiar la
+/// ruta completa, revelar en el explorador de archivos y abrir en la
+/// terminal (spec 076, FR-001/FR-002).
+fn node_common_actions(
+    ui: &mut egui::Ui,
+    node: &ExplorerNode,
+    context_actions: &mut Vec<ContextAction>,
+    output_actions: &mut Vec<ExplorerContextAction>,
+) {
+    if ui.button("Renombrar (F2)").clicked() {
+        output_actions.push(ExplorerContextAction::Rename {
+            path: node.path.clone(),
+            kind: node.kind,
+        });
+        ui.close_menu();
+    }
+    if ui.button("Copiar ruta completa").clicked() {
+        output_actions.push(ExplorerContextAction::CopyFullPath(node.path.clone()));
+        ui.close_menu();
+    }
+    if ui.button("Abrir en el explorador de archivos").clicked() {
+        context_actions.push(ContextAction::Reveal(node.path.clone()));
+        ui.close_menu();
+    }
+    if ui.button("Abrir en la terminal").clicked() {
+        output_actions.push(ExplorerContextAction::OpenTerminal(node.path.clone()));
+        ui.close_menu();
+    }
+}
+
+/// «Expandir todo» / «Contraer todo» de un subárbol del Explorador.
+fn node_subtree_actions(ui: &mut egui::Ui, node: &ExplorerNode, expanded: &mut HashSet<String>) {
+    if ui.button("Expandir todo").clicked() {
+        toggle_subtree(node, expanded, true);
+        ui.close_menu();
+    }
+    if ui.button("Contraer todo").clicked() {
+        toggle_subtree(node, expanded, false);
+        ui.close_menu();
+    }
 }
 
 fn activate_node(
@@ -1064,5 +1281,16 @@ mod tests {
         assert_eq!(cut, "Explorador…");
         assert_eq!(ellipsize_with("Explorador de soluciones", 0.0, &width), String::new());
         assert_eq!(ellipsize_with("Explorador", 5.0, &width), "…");
+    }
+
+    #[test]
+    fn node_dir_returns_folder_or_parent() {
+        // Un archivo (.sln, .csproj) usa su carpeta contenedora.
+        let file = Path::new("C:/sol/Foo.sln");
+        assert_eq!(node_dir(file), Path::new("C:/sol"));
+        // Una carpeta se mantiene igual (la prueba no toca el disco: una
+        // ruta inexistente se trata como archivo y devuelve su padre).
+        let missing = Path::new("C:/sol/NoExiste");
+        assert_eq!(node_dir(missing), Path::new("C:/sol"));
     }
 }
