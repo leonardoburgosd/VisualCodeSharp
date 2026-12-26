@@ -1,6 +1,6 @@
 # Especificación 075 — Memoria persistente y compresión adaptable del contexto del chat de IA
 
-- **Estado:** Borrador
+- **Estado:** Verificada
 - **Fecha:** 2026-12-26
 - **Ámbito:** `crates/app/src/chat.rs`, `crates/app/src/app.rs`, `README.md`, `specs/README.md` y artefactos de la versión `0.20.0`
 - **Relación con otras especificaciones:** amplía la pestaña **Chat** de la spec 052 sin cambiar los proveedores compatibles con OpenAI ni las herramientas existentes.

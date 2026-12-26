@@ -1,7 +1,7 @@
 # Plan técnico 075 — Memoria persistente y compresión adaptable del contexto del chat de IA
 
 - **Especificación:** `specs/075-memoria-y-compresion-contexto-chat/spec.md`
-- **Estado:** Borrador
+- **Estado:** Verificada
 
 ## 1. Resumen del enfoque
 
@@ -42,9 +42,9 @@ un resumen al modelo; si falla, aplica una compresión local determinista.
   - `effective_context_limit(config: &AiConfig) -> u32`
   - `compress_threshold(limit: u32) -> u32`
   - `memory_key(root: &Path) -> String` y `memory_path(root: &Path) -> PathBuf`
-  - `history_budget_tokens(history: &[ChatMessage], summary: &str) -> u32`
+  - `history_tokens(messages: &[ChatMessage], summary: &str) -> u32`
   - `local_summary(older: &[ChatMessage]) -> String`
-  - `split_for_compression(history: &[ChatMessage], keep: usize) -> (&[ChatMessage], &[ChatMessage])`
+  - `split_for_compression(history: &[ChatMessage], keep_recent: usize) -> (Vec<ChatMessage>, Vec<ChatMessage>)`
 - `ChatRequest`: añade `summary: String` y `context_limit: u32`.
 - Worker (`run_worker`):
   - Construye el mensaje de sistema con el resumen.

@@ -2,7 +2,7 @@
 
 IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
-Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.19.0**.
+Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.20.0**.
 
 ## Lo que ya funciona
 
@@ -25,7 +25,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 - Barra de herramientas estilo Visual Studio (navegación, guardar, deshacer/rehacer, buscar, compilar, ejecutar/detener, configuración Debug/Release, búsqueda rápida `Ctrl+Q`).
 - Pestañas de documentos, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter. En el Explorador de soluciones, un clic simple abre el archivo en una pestaña de **vista previa** temporal a la derecha (se reemplaza al hacer clic en otro archivo y se fija sola si tiene cambios sin guardar); el doble clic o el icono de fijar la convierten en pestaña **fijada** a la izquierda.
 - **Explorador de soluciones** construido directamente desde `.sln`, `.slnx` y `.csproj` (soluciones, proyectos, dependencias, propiedades y archivos), con búsqueda y banner de vulnerabilidades NuGet. En la parte inferior del panel hay pestañas **Explorador de soluciones** y **Chat**, con texto recortado con «…» cuando no cabe.
-- **Chat con IA** en la pestaña del panel derecho: asistente configurable con API compatible con OpenAI (`VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_API_KEY` o la configuración de la app fuera del repositorio). Puede leer/crear archivos y proponer ediciones con vista previa para confirmar, además de compilar y ejecutar pruebas. Las ediciones confirmadas se aplican en un solo paso de deshacer. `Ctrl+Alt+C` enfoca la entrada del chat.
+- **Chat con IA** en la pestaña del panel derecho: asistente configurable con API compatible con OpenAI (`VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_API_KEY` o la configuración de la app fuera del repositorio). Puede leer/crear archivos y proponer ediciones con vista previa para confirmar, además de compilar y ejecutar pruebas. Las ediciones confirmadas se aplican en un solo paso de deshacer. Recuerda la conversación y su resumen por espacio de trabajo en la carpeta de configuración de la app (se recuperan al volver a abrir el proyecto con el aviso «Conversación recuperada»), muestra el uso con «Contexto: X / Y tokens (Z %)» y «· resumen activo», permite fijar el límite de contexto en Configuración y comprime automáticamente los mensajes antiguos en un resumen (con respaldo local determinista) cuando se supera el 80 % del espacio disponible; **Nueva conversación** borra la memoria del espacio tras confirmar. `Ctrl+Alt+C` enfoca la entrada del chat.
 - Panel inferior con pestañas **Lista de errores** y **Salida** (streaming de compilación, ejecución, NuGet, Git, emuladores y Roslyn). El panel se puede plegar a una fila de pestañas sobre la barra de estado; un clic en **Lista de errores** muestra u oculta su panel.
 - Barra de estado oscura: a la izquierda el icono de la app y **Listo** cuando terminan las comprobaciones en segundo plano; a la derecha solo las acciones de Git: la rama actual (`main`) si el proyecto es un repositorio, o **Agregar al control de código fuente** y **Seleccionar repositorio**.
 - Atajos de flechas en todos los menús, listas, diálogos y el autocompletado.
@@ -76,7 +76,7 @@ Variables de entorno opcionales:
 
 - `VCS_DOTNET`: ruta al ejecutable `dotnet`.
 - `VCS_SIDECAR`: ruta a `RoslynBridge.dll`.
-- `VCS_AI_API_KEY`, `VCS_AI_BASE_URL`, `VCS_AI_MODEL`: configuración de la IA del chat (alternativa a la pestaña «Configuración» del chat). La clave se guarda en la carpeta de configuración de la app, nunca en el proyecto.
+- `VCS_AI_API_KEY`, `VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_CONTEXT_LIMIT`: configuración de la IA del chat (alternativa a la pestaña «Configuración» del chat). `VCS_AI_CONTEXT_LIMIT` fija el límite de contexto en tokens (vacío o `0` usa el límite automático según el modelo; mínimo 1 024). La clave se guarda en la carpeta de configuración de la app, nunca en el proyecto.
 
 ## Instaladores
 

@@ -1710,7 +1710,16 @@ impl App {
             });
             return;
         };
+        let context_limit = chat::effective_context_limit(&self.chat.config);
+        let (prompt, clipped) = chat::limit_user_message(&prompt, context_limit);
+        if clipped {
+            self.chat.messages.push(ChatMessage {
+                role: ChatRole::Assistant,
+                text: "Tu mensaje era más largo que el límite de contexto; se envió recortado. Puedes ampliar el límite en Configuración o iniciar una nueva conversación.".into(),
+            });
+        }
         let (context, diagnostics) = self.build_chat_context();
+        self.chat.memory_notice.clear();
         self.chat.messages.push(ChatMessage {
             role: ChatRole::User,
             text: prompt,
@@ -1719,6 +1728,7 @@ impl App {
         self.chat.busy = true;
         self.chat.status = "La IA está pensando…".into();
         let history = self.chat.messages.clone();
+        let summary = self.chat.summary.clone();
         let job = chat::spawn_job(
             ctx,
             self.chat.config.clone(),
@@ -1727,9 +1737,58 @@ impl App {
                 context,
                 diagnostics,
                 history,
+                summary,
+                context_limit,
             },
         );
         self.chat.job = Some(job);
+    }
+
+    fn chat_memory_root(&self) -> Option<PathBuf> {
+        self.workspace.as_ref().map(|ws| ws.root.clone())
+    }
+
+    fn load_chat_memory(&mut self) {
+        let root = self.chat_memory_root();
+        self.chat.proposals.clear();
+        self.chat.confirm_new_chat = false;
+        self.chat.memory_warned = false;
+        if let Some(memory) = chat::load_memory(root.as_deref()) {
+            self.chat.messages = memory.messages;
+            self.chat.summary = memory.summary;
+            self.chat.memory_notice = "Conversación recuperada".into();
+        } else {
+            self.chat.messages.clear();
+            self.chat.summary.clear();
+            self.chat.memory_notice.clear();
+        }
+    }
+
+    fn save_chat_memory(&mut self) {
+        if self.chat.messages.is_empty() && self.chat.summary.trim().is_empty() {
+            return;
+        }
+        let root = self.chat_memory_root();
+        let memory = chat::ChatMemory::new(self.chat.summary.clone(), self.chat.messages.clone());
+        if let Err(err) = chat::save_memory(root.as_deref(), &memory) {
+            if !self.chat.memory_warned {
+                self.chat.memory_warned = true;
+                self.chat.memory_notice =
+                    format!("No se pudo guardar la memoria del chat: {err}");
+            }
+        }
+    }
+
+    fn new_chat_conversation(&mut self) {
+        self.stop_chat();
+        let root = self.chat_memory_root();
+        chat::delete_memory(root.as_deref());
+        self.chat.messages.clear();
+        self.chat.proposals.clear();
+        self.chat.summary.clear();
+        self.chat.memory_notice.clear();
+        self.chat.confirm_new_chat = false;
+        self.chat.status = "Conversación nueva".into();
     }
 
     fn stop_chat(&mut self) {
@@ -1738,6 +1797,7 @@ impl App {
         }
         self.chat.busy = false;
         self.chat.status = "Solicitud cancelada".into();
+        self.save_chat_memory();
     }
 
     fn poll_chat_events(&mut self, ctx: &egui::Context) {
@@ -1754,6 +1814,7 @@ impl App {
             return;
         }
         let mut done = false;
+        let mut memory_changed = false;
         let mut created: Vec<PathBuf> = Vec::new();
         let mut tool_actions: Vec<chat::ChatToolAction> = Vec::new();
         for event in events {
@@ -1774,6 +1835,14 @@ impl App {
                     self.chat.status = note;
                 }
                 chat::ChatEvent::Action(action) => tool_actions.push(action),
+                chat::ChatEvent::Compacting => {
+                    self.chat.status = "Comprimiendo el contexto…".into();
+                }
+                chat::ChatEvent::MemoryUpdated { summary, messages } => {
+                    self.chat.summary = summary;
+                    self.chat.messages = messages;
+                    memory_changed = true;
+                }
                 chat::ChatEvent::Error(err) => {
                     self.chat.status.clear();
                     self.chat.messages.push(ChatMessage {
@@ -1801,10 +1870,14 @@ impl App {
                 chat::ChatToolAction::Test => self.start_build(JobKind::Test, None, false),
             }
         }
+        if memory_changed {
+            self.save_chat_memory();
+        }
         if done {
             self.chat.job = None;
             self.chat.busy = false;
             self.chat.status.clear();
+            self.save_chat_memory();
         } else {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
@@ -2171,6 +2244,7 @@ impl App {
             git_status_lines: Vec::new(),
         };
         self.workspace = Some(workspace);
+        self.load_chat_memory();
         if let Some(ws) = &self.workspace {
             self.explorer.reset_for(&ws.tree);
         }
@@ -2251,6 +2325,16 @@ impl App {
     }
 
     fn close_workspace(&mut self) {
+        if let Some(job) = self.chat.job.take() {
+            job.cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.chat.busy = false;
+        self.chat.messages.clear();
+        self.chat.proposals.clear();
+        self.chat.summary.clear();
+        self.chat.memory_notice.clear();
+        self.chat.confirm_new_chat = false;
         self.runner.stop_all();
         self.close_all_docs();
         self.diagnostics.clear();
@@ -6255,6 +6339,7 @@ impl eframe::App for App {
                         ChatUiAction::Dismiss(id) => {
                             self.chat.proposals.retain(|p| p.id != id);
                         }
+                        ChatUiAction::NewConversation => self.new_chat_conversation(),
                     }
                 }
             }
