@@ -7,31 +7,31 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 ## Lo que ya funciona
 
 ### Ventana de inicio
-- La ventana se abre un 30 % más pequeña por defecto (1050×658 px) y recupera el tamaño del IDE (1500×940 px) al abrir un proyecto o continuar sin código.
+- La ventana se abre un 30 % más pequeña por defecto (1050×658 px), **centrada en el monitor** la primera vez, con fondo gris `#222222` (el cuadro de búsqueda es `#181818`); recupera el tamaño del IDE (1500×940 px) al abrir un proyecto o continuar sin código.
 - **Actualizaciones con paquetes precompilados**: la carpeta `updates/` de la raíz guarda los paquetes ya compilados de Windows (`windows-x86_64`) y Linux (`linux-x86_64`) con un `manifest.json` por plataforma (versión, paquete, tamaño y SHA-256). La app comprueba el manifiesto de su sistema al abrir la ventana de inicio, al recuperar el foco, cada 10 minutos mientras está abierta y con **Ayuda → Buscar actualizaciones**, y solo muestra la **barra inferior de ancho completo** con «Nueva actualización · 15,3 MB» y el botón **Instalar** si la versión del manifiesto es mayor que la instalada (`CARGO_PKG_VERSION`). El diálogo de confirmación y la pantalla de actualización muestran la versión nueva y el tamaño del paquete. La descarga directa con `curl` muestra el progreso real por bytes (`X,X MB de Y,Y MB (NN %)`) y la fase de extracción e instalación usa un avance indeterminado hasta completar; si el manifiesto no incluye tamaño o se usa el clon disperso de Git, la barra es indeterminada sin porcentaje falso. Antes de instalar comprueba el tamaño y el SHA-256, extrae el paquete e instala el ejecutable y el sidecar sin compilar nada en el equipo del usuario. Los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup` y el estado se guarda en `%APPDATA%\VisualCodeSharp\update.json`. Para publicar una versión nueva se ejecuta `scripts\publish-update.ps1` en Windows o `./scripts/publish-update.sh` en Linux y se suben los manifiestos a `main` (ver `updates/README.md`).
 - Página **Introducción** de «Visual Code Sharp» con el icono nuevo (`icon.png`, `crates/app/assets/launch_logo.png`) en la cabecera, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
 - Barra de título propia (sin barra nativa de Windows) con Minimizar, Maximizar/Restaurar y Cerrar a la derecha, arrastre desde la barra y doble clic para maximizar/restaurar.
-- Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto.
+- Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto. Cada fila de recientes tiene menú contextual con **Abrir**, **Quitar de la lista** y **Abrir carpeta contenedora**.
 - Acciones laterales: **Crear proyecto**, **Abrir proyecto o solución**, **Abrir carpeta local**, **Abrir área de trabajo** y **Clonar repositorio**.
 - **Crear un proyecto** abre el diálogo en una **ventana independiente** del sistema (con su barra de título, movimiento y cierre propios) y deja la ventana de inicio visible detrás; desde el IDE (**Archivo → Nuevo proyecto**, `Ctrl+Shift+N`) el diálogo sigue abriéndose como modal sobre la vista actual.
 - Botón **Continuar sin código** (abre el IDE vacío) y, solo si hay actualización real, barra inferior «Nueva actualización» con **Instalar**.
 
 ### Ventana principal
-- Paleta de colores derivada del antiguo logotipo, con el morado oscuro `#443479` como color principal (fondos, selección, paneles, editor y resaltado de sintaxis).
+- Paleta de colores derivada del antiguo logotipo, con el morado oscuro `#443479` como color principal (fondos, selección, paneles, editor y resaltado de sintaxis) sobre grises oscuros: `#1C1C1C` el fondo del IDE, `#222222` paneles y modales, `#181818` campos de texto y barra de estado.
 - Icono propio de la aplicación (`crates/app/assets/icon.png`): cuadro blanco redondeado con cintas de colores, recortado a ese cuadro y con las esquinas transparentes, en la ventana, la barra de tareas, el Administrador de tareas y el instalador. El estado vacío del editor usa su variante oscura (`crates/app/assets/empty_logo.png`): cuadro negro redondeado con cintas gris claro, atenuada un 70 % (alfa 77) para que el color sea más sutil.
 - Barra de título personalizada sin barra nativa: controles **Minimizar**, **Maximizar/Restaurar** y **Cerrar** integrados al extremo derecho de la fila de menús (26 px, iconos Segoe Fluent, ayuda emergente en español y hover rojo en Cerrar), arrastre de la ventana desde el hueco libre, doble clic para maximizar/restaurar y redimensionado desde los bordes y esquinas con mínimo 1024×640.
-- Barra de menús completa en español: Archivo, Editar, Ver, Git, Proyecto, Compilar, Depurar, Prueba, Analizar, Herramientas, Extensiones, Ventana y Ayuda.
+- Barra de menús completa en español: Archivo, Editar, Ver, Git, Proyecto, Compilar, Depurar, Prueba, Analizar, Herramientas, Extensiones, Ventana y Ayuda. **Ver** alterna el Explorador (`Ctrl+Alt+L`), la Lista de errores, la Salida, **Limpiar salida** y **Ventana de inicio** (para volver a la pantalla de inicio); **Ventana** agrupa **Ventana de inicio**, **Siguiente documento**/**Documento anterior** (`Ctrl+Tab`) y **Cerrar solución**; **Ayuda** incluye **Buscar actualizaciones**, **Atajos de teclado** (vuelca un resumen de los atajos en el panel **Salida** y lo anuncia en la barra de estado) y **Acerca de Visual Code Sharp**; **Extensiones** es todavía un marcador de posición con las entradas deshabilitadas.
 - **Ayuda → Acerca de Visual Code Sharp** abre un diálogo con la versión instalada, el repositorio en GitHub (`https://github.com/leonardoburgosd/VisualCodeSharp`), el autor **Leonardo Burgos Diaz** enlazado a `https://www.leonardoburgos.site` y una lista de otros proyectos Open Source con enlaces externos (aliceQL → `https://github.com/leonardoburgosd/aliceql`, Auth0rize, Antara y Akamika).
 - Barra de herramientas estilo Visual Studio (navegación, guardar, deshacer/rehacer, buscar, compilar, ejecutar/detener, configuración Debug/Release, búsqueda rápida `Ctrl+Q`).
-- Pestañas de documentos, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter. En el Explorador de soluciones, un clic simple abre el archivo en una pestaña de **vista previa** temporal a la derecha (se reemplaza al hacer clic en otro archivo y se fija sola si tiene cambios sin guardar); el doble clic o el icono de fijar la convierten en pestaña **fijada** a la izquierda.
-- **Explorador de soluciones** construido directamente desde `.sln`, `.slnx` y `.csproj` (soluciones, proyectos, dependencias, propiedades y archivos), con búsqueda y banner de vulnerabilidades NuGet. En la parte inferior del panel hay pestañas **Explorador de soluciones** y **Chat**, con texto recortado con «…» cuando no cabe.
+- Pestañas de documentos **redondeadas estilo VS Code**, ruta de navegación (breadcrumb) y editor con resaltado tree-sitter. El **clic central** cierra una pestaña y su menú contextual ofrece **Fijar pestaña**, **Guardar**, **Guardar como…**, **Cerrar**, **Cerrar las demás** y **Cerrar todas las guardadas**; al pasar el ratón se muestra la ruta del archivo. En el Explorador de soluciones, un clic simple abre el archivo en una pestaña de **vista previa** temporal a la derecha (se reemplaza al hacer clic en otro archivo y se fija sola si tiene cambios sin guardar); el doble clic o el icono de fijar la convierten en pestaña **fijada** a la izquierda.
+- **Explorador de soluciones** construido directamente desde `.sln`, `.slnx` y `.csproj` (soluciones, proyectos, dependencias, propiedades y archivos), con búsqueda, iconos propios por tipo (carpeta, `.cs` en verde, `.razor`, `.xaml`, `.json`, `.xml`, `.sln`, imágenes, configuración y elementos de Git) y banner de vulnerabilidades NuGet; no muestra contador de proyectos ni botón de ejecución. Su menú contextual ofrece, en archivos, **Abrir**, **Abrir carpeta contenedora** y **Copiar ruta de acceso**; en proyectos, **Establecer como proyecto de inicio**, **Compilar** y **Abrir carpeta contenedora**; y en carpetas, **Expandir todo**, **Contraer todo** y **Abrir carpeta contenedora** (en paquetes NuGet aparecen además **Ver vulnerabilidades** y **Administrar paquetes NuGet**); todos los menús incluyen **Actualizar**. En la parte inferior del panel hay pestañas **Explorador de soluciones** y **Chat**, con texto recortado con «…» cuando no cabe.
 - **Chat con IA** en la pestaña del panel derecho: asistente configurable con API compatible con OpenAI (`VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_API_KEY` o la configuración de la app fuera del repositorio). Puede leer/crear archivos y proponer ediciones con vista previa para confirmar, además de compilar y ejecutar pruebas. Las ediciones confirmadas se aplican en un solo paso de deshacer. Recuerda la conversación y su resumen por espacio de trabajo en la carpeta de configuración de la app (se recuperan al volver a abrir el proyecto con el aviso «Conversación recuperada»), muestra el uso con «Contexto: X / Y tokens (Z %)» y «· resumen activo», permite fijar el límite de contexto en Configuración y comprime automáticamente los mensajes antiguos en un resumen (con respaldo local determinista) cuando se supera el 80 % del espacio disponible; **Nueva conversación** borra la memoria del espacio tras confirmar. `Ctrl+Alt+C` enfoca la entrada del chat.
 - Panel inferior con pestañas **Lista de errores** y **Salida** (streaming de compilación, ejecución, NuGet, Git, emuladores y Roslyn). El panel se puede plegar a una fila de pestañas sobre la barra de estado; un clic en **Lista de errores** muestra u oculta su panel.
 - Barra de estado oscura: a la izquierda el icono de la app y **Listo** cuando terminan las comprobaciones en segundo plano; a la derecha solo las acciones de Git: la rama actual (`main`) si el proyecto es un repositorio, o **Agregar al control de código fuente** y **Seleccionar repositorio**.
 - Atajos de flechas en todos los menús, listas, diálogos y el autocompletado.
 
 ### Edición y lenguaje
-- Editor propio: escritura, selección con ratón/teclado, copiar/cortar/pegar, deshacer/rehacer, navegación, guardado y guardar todo.
+- Editor propio: escritura, selección con ratón/teclado, copiar/cortar/pegar, deshacer/rehacer, navegación, guardado y guardar todo. El **caret** parpadea, va pegado al texto (su columna se calcula con el ancho real del prefijo de la línea), mide la altura de la fila y se mantiene visible mientras se escribe; además hay **guías de sangría** alineadas a las columnas de sangría de cada línea.
 - Resaltado de sintaxis C# con tree-sitter (inmediato, local) con colores diferenciados estilo Visual Studio 2026: palabras clave azules, flujo de control lavanda, tipos y atributos verde azulado, métodos y llamadas encadenadas amarillas, variables y parámetros azul claro, propiedades y campos neutros, espacios de nombres de `using`/`namespace` separados, cadenas naranjas, números verdes y comentarios verdes. Las capturas específicas prevalecen siempre sobre el color genérico de variable.
 - **Diagnósticos** de Roslyn (errores/avisos) con subrayado en el editor y listado clicable en la Lista de errores; también se analizan los diagnósticos de compilación (`MSBuild`).
 - **Autocompletado IntelliSense** con Roslyn: se abre al escribir `.` o identificadores, o con `Ctrl+Space`; navegación con flechas, `Enter`/`Tab` para aceptar, `Esc` para cerrar.
@@ -51,7 +51,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 
 ### NuGet, MAUI, Android y Git
 - **NuGet**: administrar paquetes, restaurar, buscar actualizaciones y **auditoría de vulnerabilidades** automática al abrir un espacio con paquetes (`dotnet list ... package --vulnerable --include-transitive --format json`). Las vulnerabilidades se muestran en un banner del Explorador de soluciones y en el diálogo de NuGet.
-- **MAUI / Android**: instalar la carga de trabajo MAUI, listar/crear/iniciar emuladores Android (AVD) y abrir el diálogo de emulador desde Herramientas.
+- **MAUI / Android**: instalar la carga de trabajo MAUI, **instalar las herramientas de Android (SDK)**, listar/crear/iniciar emuladores Android (AVD) y abrir el diálogo de emulador desde Herramientas.
 - **Git**: estado y rama, inicializar repositorio, preparar todo (`git add -A`), confirmar, actualizar (`pull`), insertar (`push`), clonar y diálogo de estado en el menú Git.
 
 ## Requisitos
@@ -77,6 +77,15 @@ Variables de entorno opcionales:
 - `VCS_DOTNET`: ruta al ejecutable `dotnet`.
 - `VCS_SIDECAR`: ruta a `RoslynBridge.dll`.
 - `VCS_AI_API_KEY`, `VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_CONTEXT_LIMIT`: configuración de la IA del chat (alternativa a la pestaña «Configuración» del chat). `VCS_AI_CONTEXT_LIMIT` fija el límite de contexto en tokens (vacío o `0` usa el límite automático según el modelo; mínimo 1 024). La clave se guarda en la carpeta de configuración de la app, nunca en el proyecto.
+- `VCS_UPDATES_BASE_URL`: cambia la base de donde se descargan los manifiestos y paquetes de actualización (para pruebas o espejos); por defecto apunta a la carpeta `updates/` de `main` en GitHub.
+- `VCS_BUILD_COMMIT`: inyecta el identificador del commit en el binario durante la compilación (`crates/app/build.rs`); los scripts de empaquetado la fijan automáticamente.
+
+Verificación del código (misma que usa el flujo SDD):
+
+```powershell
+cargo check --workspace --all-targets   # sin errores ni avisos
+cargo test --workspace                  # pruebas de vcs-core, vcs-csharp y la app
+```
 
 ## Instaladores
 
@@ -213,6 +222,7 @@ y lo instala sin compilar. Para publicar una versión nueva, sube la versión en
 | `Ctrl+G` | Ir a línea |
 | `Ctrl+/` | Comentar o quitar comentario |
 | `Ctrl+D` / `Ctrl+Shift+K` | Duplicar línea / Eliminar línea |
+| `Ctrl+L` | Seleccionar línea |
 | `Alt+↑` / `Alt+↓` | Mover línea o selección |
 | `Ctrl+Space` | Autocompletar (IntelliSense) |
 | `↑` / `↓` / `Enter` / `Tab` / `Esc` | Navegar / aceptar / cerrar el autocompletado |
@@ -232,18 +242,53 @@ y lo instala sin compilar. Para publicar una versión nueva, sube la versión en
 crates/
   core/    Documento (ropey), cursor/selección, undo/redo, posiciones UTF-16, operaciones de línea
   csharp/  Cliente JSON-RPC del sidecar, tipos de protocolo, localización de dotnet/sidecar
-  app/     UI egui: app.rs, launch.rs, explorer.rs, chat.rs, editor.rs, references.rs,
-           highlight.rs, solution.rs, runner.rs, recents.rs, icons.rs, theme.rs,
-           platform.rs, main.rs
+  app/     UI egui:
+             app.rs       ventana principal, menús, diálogos, acciones y atajos
+             launch.rs    ventana de inicio (recientes, acciones, búsqueda)
+             explorer.rs  Explorador de soluciones, búsqueda y menús contextuales
+             editor.rs    texto, selección, caret, guías de sangría, diagnósticos
+             find.rs      buscador/reemplazo flotante
+             references.rs panel de referencias (CodeLens)
+             chat.rs      chat con IA, memoria y compresión del contexto
+             run.rs       ejecución según el tipo de proyecto
+             runner.rs    trabajos en segundo plano (compilar, ejecutar, NuGet, Git)
+             solution.rs  estructura .sln/.slnx/.csproj
+             updater.rs   comprobación, descarga e instalación de actualizaciones
+             about.rs     diálogo «Acerca de» (repositorio, autor, proyectos)
+             recents.rs   soluciones recientes persistentes
+             tabs.rs      pestañas (fijadas/vista previa)
+             highlight.rs resaltado tree-sitter y paleta de sintaxis
+             icons.rs     iconos dibujados (explorador, archivos, marca)
+             json_icon.rs, sln_icon.rs  geometría de los iconos .json y .sln
+             theme.rs     paleta de colores
+             platform.rs  comandos del sistema (abrir, emulador, ejecutable)
+             desktop.rs   integración de escritorio (id de app, icono)
+             main.rs      punto de entrada
 src-dotnet/
   RoslynBridge/  Sidecar .NET: workspace MSBuild, diagnósticos, autocompletado
 samples/
   HelloWorld/    Proyecto C# de ejemplo (net10.0)
-scripts/         build.ps1, run.ps1, publish-update.ps1, publish-update.sh
+scripts/         build.ps1, run.ps1, package-windows.ps1, publish-update.ps1 (Windows)
+                 build.sh, package-linux.sh, publish-update.sh (Linux)
+specs/           Especificaciones SDD (specs/NNN-slug con spec.md, plan.md y tasks.md)
+docs/sdd/        Constitución, flujo SDD y plantillas
+installers/      Instaladores generados (.msi, .run y .tar.gz por versión)
 updates/         Paquetes precompilados por sistema operativo y manifiestos de actualización
+AGENTS.md        Guía para agentes y colaboradores (flujo SDD obligatorio)
 ```
 
 El protocolo entre Rust y el sidecar es JSON-RPC 2.0 con un mensaje JSON por línea a través de stdio. Métodos actuales: `initialize`, `workspace/open`, `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`, `textDocument/completion`, `textDocument/definition`, `textDocument/codeLens`, `textDocument/references`, `textDocument/formatting`, `shutdown`; notificaciones del sidecar: `textDocument/publishDiagnostics`, `window/logMessage`.
+
+## Desarrollo (SDD)
+
+Toda funcionalidad nueva o corrección relevante sigue el flujo de
+**Spec-Driven Development**: leer `docs/sdd/constitution.md`, crear o actualizar
+`specs/NNN-slug/` (`spec.md` con requisitos `FR-xxx` y criterios `AC-xxx`,
+`plan.md` y `tasks.md`), implementar marcando las casillas, verificar con los
+comandos de arriba y, al cerrar, generar los instaladores y paquetes de
+actualización de la versión de `Cargo.toml` antes de marcar la spec como
+`Verificada`. El índice de todas las especificaciones y su estado está en
+`specs/README.md` y la guía completa en `AGENTS.md` y `docs/sdd/README.md`.
 
 ## Limitaciones conocidas
 
@@ -253,6 +298,7 @@ El protocolo entre Rust y el sidecar es JSON-RPC 2.0 con un mensaje JSON por lí
 - Los archivos `.cs` que no pertenecen a ningún proyecto cargado se editan y resaltan, pero no tienen IntelliSense.
 - El autocompletado sustituye el prefijo de palabra actual por el texto de inserción de Roslyn.
 - Las funciones de Git, emuladores Android y cargas de trabajo MAUI requieren las herramientas correspondientes instaladas (`git`, Android SDK, `dotnet workload`).
+- El menú **Extensiones** solo tiene las entradas «Administrar extensiones…» y «Buscar extensiones…» deshabilitadas: todavía no hay sistema de extensiones.
 
 ## Roadmap
 
