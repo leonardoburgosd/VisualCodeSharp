@@ -8388,13 +8388,19 @@ impl App {
                     ),
                 ];
                 if let Some(sol) = sol {
+                    let included = sol
+                        .projects
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     rows.push((
                         "Proyectos incluidos".to_string(),
-                        sol.projects
-                            .iter()
-                            .map(|p| p.name.clone())
-                            .collect::<Vec<_>>()
-                            .join(", "),
+                        if included.is_empty() {
+                            "—".to_string()
+                        } else {
+                            included
+                        },
                     ));
                 }
                 let git = if let Some(branch) = &ws.git_branch {

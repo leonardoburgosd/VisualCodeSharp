@@ -1,6 +1,6 @@
 # Especificación 076 — Menú contextual de la solución y de los proyectos en el Explorador
 
-- **Estado:** Borrador
+- **Estado:** Implementada
 - **Fecha:** 2026-12-26
 - **Ámbito:** `crates/app/src/explorer.rs`, `crates/app/src/app.rs`, `crates/app/src/platform.rs`, `README.md`, `specs/README.md`
 - **Relación con otras especificaciones:** amplía los menús contextuales del Explorador de soluciones introducidos en la spec 002 y ampliados en las specs 073–075; parte de la comparación con la documentación de Visual Studio (`learn.microsoft.com/.../visual-studio-ide`).

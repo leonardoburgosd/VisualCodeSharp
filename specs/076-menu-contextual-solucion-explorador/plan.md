@@ -1,7 +1,7 @@
 # Plan técnico 076 — Menú contextual de la solución y de los proyectos en el Explorador
 
 - **Especificación:** `specs/076-menu-contextual-solucion-explorador/spec.md`
-- **Estado:** Borrador
+- **Estado:** Implementada
 
 ## 1. Resumen del enfoque
 
