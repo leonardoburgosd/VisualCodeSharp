@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instala VisualCodeSharp para el usuario actual en Linux.
-# Uso: installers/linux/install.sh [--prefix ~/.local] [--build-dir DIR]
+# Uso: packaging/linux/install.sh [--prefix ~/.local] [--build-dir DIR]
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +13,7 @@ while [ "$#" -gt 0 ]; do
         --prefix) prefix="$2"; shift 2 ;;
         --build-dir) build_dir="$2"; shift 2 ;;
         -h|--help)
-            echo "Uso: installers/linux/install.sh [--prefix ~/.local] [--build-dir DIR]"
+            echo "Uso: packaging/linux/install.sh [--prefix ~/.local] [--build-dir DIR]"
             echo "Desde el repositorio requiere una compilación Release previa (scripts/build.sh --release)."
             exit 0
             ;;

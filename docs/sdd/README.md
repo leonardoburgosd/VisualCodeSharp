@@ -36,8 +36,8 @@ escrita antes de implementar código.
    ./scripts/publish-update.sh
    ```
 
-   Los instaladores quedan en `installers/` (no se versionan; están en
-   `.gitignore`) y los paquetes de actualización en `updates/`. Confirma y sube
+   Los instaladores quedan en `build/installers/` (dentro de `build/`, ignorada
+   por `.gitignore`) y los paquetes de actualización en `updates/`. Confirma y sube
    `updates/` a `main` y publica los instaladores en el GitHub Release
    `v<versión>`:
 
@@ -81,7 +81,7 @@ En Linux (x86_64):
 cargo check --workspace --all-targets
 cargo test --workspace
 ./scripts/build.sh --release
-./installers/linux/install.sh
+./packaging/linux/install.sh
 ./scripts/package-linux.sh
 ```
 

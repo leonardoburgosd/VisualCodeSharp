@@ -100,7 +100,7 @@ cargo test --workspace                  # pruebas de vcs-core, vcs-csharp y la a
 
 ## Instaladores
 
-La carpeta `updates/` contiene los paquetes de actualización precompilados por sistema operativo (ver `updates/README.md`). Los instaladores para Windows y Linux se publican como assets de GitHub Releases en `https://github.com/leonardoburgosd/VisualCodeSharp/releases` y ya no se guardan en Git: `installers/` solo versiona las fuentes de empaquetado y los instaladores generados localmente quedan ignorados por `.gitignore`.
+La carpeta `updates/` contiene los paquetes de actualización precompilados por sistema operativo (ver `updates/README.md`). Los instaladores para Windows y Linux se publican como assets de GitHub Releases en `https://github.com/leonardoburgosd/VisualCodeSharp/releases` y no se guardan en el repositorio: las fuentes de empaquetado están en `packaging/` y los instaladores generados localmente quedan en `build/installers/`, ignorada por `.gitignore`.
 
 ### Windows (MSI)
 
@@ -110,12 +110,13 @@ completo para Windows sin requerir Rust en el equipo destino:
 
 ```powershell
 .\scripts\package-windows.ps1
-# Resultado: installers\windows\VisualCodeSharp-<versión>-x64.msi
+# Resultado: build\installers\windows\VisualCodeSharp-<versión>-x64.msi
 ```
 
-El instalador se guarda localmente en `installers\windows\` (junto al
-`.wxs` y el icono); esa carpeta no contiene scripts `.ps1` y el MSI está en
-`.gitignore`, así que no se sube a Git. Se publica en GitHub Releases con
+El instalador se guarda localmente en `build\installers\windows\` (ignorada
+por `.gitignore`, así que no se sube a Git); las fuentes de empaquetado
+(`VisualCodeSharp.wxs` e `icon.ico`) están en `packaging\windows\`. Se
+publica en GitHub Releases con
 `scripts\publish-release.ps1` (ver más abajo). El MSI instala la
 app y el sidecar Roslyn en
 `%LOCALAPPDATA%\Programs\Visual Code Sharp`, crea automáticamente accesos
@@ -133,14 +134,14 @@ de estado.
 ### Linux (instalador .run y tar.gz)
 
 En un equipo de compilación con Rust y el SDK de .NET 10 se generan en
-`installers/linux/` un instalador ejecutable y un paquete tar.gz con la app y el
+`build/installers/linux/` un instalador ejecutable y un paquete tar.gz con la app y el
 sidecar Roslyn:
 
 ```bash
 ./scripts/package-linux.sh
 # Resultados:
-#   installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run
-#   installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
+#   build/installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run
+#   build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 ```
 
 En el equipo destino, el instalador `.run` se ejecuta con doble clic (en KDE o
@@ -160,7 +161,7 @@ Garuda, etc.). Se puede cambiar el prefijo con `--prefix` (por ejemplo,
 También se puede instalar desde el tar.gz:
 
 ```bash
-tar -xzf installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
+tar -xzf build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 cd visualcodesharp-<versión>-linux-x86_64
 ./install.sh
 ```
@@ -185,9 +186,9 @@ en Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev`).
 ./scripts/build.sh --release
 
 # Instala por usuario en ~/.local (bin, lib, lanzador .desktop e icono)
-./installers/linux/install.sh
+./packaging/linux/install.sh
 
-# Genera installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
+# Genera build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 ./scripts/package-linux.sh
 ```
 
@@ -200,8 +201,8 @@ Los paquetes de actualización se guardan en `updates/<plataforma>/` con su
 y lo instala sin compilar. Para publicar una versión nueva, sube la versión en
 `Cargo.toml`, ejecuta `scripts\publish-update.ps1` (Windows) y
 `./scripts/publish-update.sh` (Linux), confirma y sube `updates/` a `main`, y
-publica los instaladores en el GitHub Release `v<versión>` (los binarios de
-`installers/` están en `.gitignore` y no se suben a Git):
+publica los instaladores en el GitHub Release `v<versión>` (se generan en
+`build/installers/`, ignorada por `.gitignore`, y no se suben a Git):
 
 ```powershell
 .\scripts\publish-release.ps1
@@ -308,7 +309,8 @@ scripts/         build.ps1, run.ps1, package-windows.ps1, publish-update.ps1, pu
                  build.sh, package-linux.sh, publish-update.sh, publish-release.sh (Linux)
 specs/           Especificaciones SDD (specs/NNN-slug con spec.md, plan.md y tasks.md)
 docs/sdd/        Constitución, flujo SDD y plantillas
-installers/      Fuentes de empaquetado (VisualCodeSharp.wxs, icono, install.sh); los instaladores generados se publican en GitHub Releases
+packaging/       Fuentes de empaquetado (VisualCodeSharp.wxs, icono, install.sh)
+build/           Salidas de compilación y empaquetado (ignorada por Git); los instaladores generados se publican en GitHub Releases
 updates/         Paquetes precompilados por sistema operativo y manifiestos de actualización
 AGENTS.md        Guía para agentes y colaboradores (flujo SDD obligatorio)
 ```

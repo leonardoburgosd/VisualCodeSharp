@@ -3,9 +3,9 @@
 # Requiere: GitHub CLI (gh) autenticado (gh auth login) y los instaladores
 # generados con scripts/package-windows.ps1 y scripts/package-linux.sh.
 # Sube como assets del release v<versión> los instaladores que existan:
-#   installers/windows/VisualCodeSharp-<versión>-x64.msi
-#   installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run
-#   installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
+#   build/installers/windows/VisualCodeSharp-<versión>-x64.msi
+#   build/installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run
+#   build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 # Los paquetes de actualización (updates/) siguen en la rama main.
 param(
     [string]$Version = ""
@@ -55,9 +55,9 @@ if ($authCode -ne 0) {
 }
 
 $candidates = @(
-    (Join-Path $Root "installers\windows\VisualCodeSharp-$Version-x64.msi"),
-    (Join-Path $Root "installers\linux\VisualCodeSharp-$Version-linux-x86_64.run"),
-    (Join-Path $Root "installers\linux\visualcodesharp-$Version-linux-x86_64.tar.gz")
+    (Join-Path $Root "build\installers\windows\VisualCodeSharp-$Version-x64.msi"),
+    (Join-Path $Root "build\installers\linux\VisualCodeSharp-$Version-linux-x86_64.run"),
+    (Join-Path $Root "build\installers\linux\visualcodesharp-$Version-linux-x86_64.tar.gz")
 )
 $assets = @()
 foreach ($c in $candidates) {

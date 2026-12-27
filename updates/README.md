@@ -66,7 +66,7 @@ simulen avance. Antes de instalar comprueba el tamaño y el SHA-256 del paquete.
 4. Confirma los cambios de `updates/` en Git y súbelos a `main`.
 
 5. Publica los instaladores en el GitHub Release `v<versión>` (ya no se suben
-a Git; `installers/` está en `.gitignore`):
+a Git; se generan en `build/installers/`, ignorada por `.gitignore`):
 
    ```powershell
    .\scripts\publish-release.ps1
@@ -77,7 +77,7 @@ a Git; `installers/` está en `.gitignore`):
    ```
 
    El script crea el release `v<versión>` si no existe y sube los instaladores
-de esa versión que encuentre en `installers/` (MSI de Windows, `.run` y tar.gz
+de esa versión que encuentre en `build/installers/` (MSI de Windows, `.run` y tar.gz
 de Linux), reemplazando los assets con el mismo nombre. Requiere GitHub CLI
 (`gh`) autenticado (`gh auth login`). Los instaladores se descargan en
 `https://github.com/leonardoburgosd/VisualCodeSharp/releases`.

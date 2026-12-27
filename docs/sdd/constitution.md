@@ -64,15 +64,17 @@ contra estos principios.
 ## 7. Artefactos de entrega
 
 - Al terminar de implementar cada especificación se generan los instaladores
-  (`installers/windows/VisualCodeSharp-<versión>-x64.msi`,
-  `installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run` y
-  `installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz`) y los
+  (`build/installers/windows/VisualCodeSharp-<versión>-x64.msi`,
+  `build/installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run` y
+  `build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz`) y los
   paquetes precompilados de actualización (`updates/<plataforma>/` con su
   `manifest.json`), usando la versión de `Cargo.toml`.
 - Los paquetes de actualización y sus manifiestos se confirman y suben a
-  `main`. Los instaladores no se versionan (están en `.gitignore`): se
-  publican como assets del GitHub Release `v<versión>` con
-  `scripts/publish-release.ps1` o `scripts/publish-release.sh`.
+  `main`. Los instaladores no se versionan (se generan en `build/installers/`,
+  dentro de `build/`, ignorada por `.gitignore`): se publican como assets del
+  GitHub Release `v<versión>` con `scripts/publish-release.ps1` o
+  `scripts/publish-release.sh`. Las fuentes de empaquetado están en
+  `packaging/` y no existe ninguna carpeta `installers/` en el repositorio.
 - Scripts: `scripts/package-windows.ps1`, `scripts/package-linux.sh`,
   `scripts/publish-update.ps1`, `scripts/publish-update.sh`,
   `scripts/publish-release.ps1` y `scripts/publish-release.sh`.

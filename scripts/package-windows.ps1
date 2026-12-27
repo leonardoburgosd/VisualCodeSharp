@@ -1,4 +1,4 @@
-# Genera installers/windows/VisualCodeSharp-<versión>-x64.msi (spec 051).
+# Genera build/installers/windows/VisualCodeSharp-<versión>-x64.msi (spec 051).
 # Uso: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
 # Requiere: Rust (cargo), .NET SDK y WiX Toolset v5
 # (`dotnet tool install --global wix --version "5.*"`).
@@ -11,9 +11,9 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Payload = Join-Path $Root "build\msi\payload"
 $SidecarOut = Join-Path $Payload "sidecar"
-$OutDir = Join-Path $Root "installers\windows"
-$Wxs = Join-Path $Root "installers\windows\VisualCodeSharp.wxs"
-$Icon = Join-Path $Root "installers\windows\icon.ico"
+$OutDir = Join-Path $Root "build\installers\windows"
+$Wxs = Join-Path $Root "packaging\windows\VisualCodeSharp.wxs"
+$Icon = Join-Path $Root "packaging\windows\icon.ico"
 
 function Find-DotNet {
     $candidates = @()

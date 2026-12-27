@@ -3,8 +3,8 @@
 - **Estado:** Verificada
 - **Fecha:** 2026-12-27
 - **Ámbito:** `scripts/publish-release.ps1`, `scripts/publish-release.sh`,
-  `.gitignore`, `installers/`, `updates/README.md`, `README.md`, `AGENTS.md`,
-  `docs/sdd/`
+  `.gitignore`, `packaging/`, `build/installers/`, `updates/README.md`,
+  `README.md`, `AGENTS.md`, `docs/sdd/`
 - **Relación con otras especificaciones:** complementa la publicación de
   paquetes precompilados (spec 060), el instalador MSI de Windows (spec 051) y
   el instalador ejecutable de Linux (spec 063).
@@ -28,9 +28,10 @@ no usa `installers/` para actualizarse: solo lee `updates/<plataforma>/` desde
 - Añadir al flujo de publicación un script `scripts/publish-release.ps1`
   (Windows) y `scripts/publish-release.sh` (Linux) que crea el release si no
   existe y sube o reemplaza los instaladores de la versión de `Cargo.toml`.
-- Sacar los binarios generados de `installers/` del control de versiones y
-  añadirlos a `.gitignore`. Las fuentes de empaquetado (`VisualCodeSharp.wxs`,
-  `icon.ico`, `installers/linux/install.sh`) siguen versionadas.
+- Eliminar la carpeta `installers/` del repositorio: las fuentes de
+  empaquetado (`VisualCodeSharp.wxs`, `icon.ico`, `install.sh`) se mueven a
+  `packaging/` y los instaladores generados se guardan en `build/installers/`,
+  dentro de `build/` (ignorada por Git).
 - Los paquetes de actualización y sus manifiestos en `updates/` siguen en `main`
   para que la app se actualice igual que antes.
 
@@ -51,8 +52,9 @@ no usa `installers/` para actualizarse: solo lee `updates/<plataforma>/` desde
 - **US-2:** Como mantenedor quiero que el flujo de publicación suba los
   instaladores al release con un comando, para no repetir pasos manuales ni
   engordar el repositorio.
-- **US-3:** Como mantenedor quiero que los binarios generados en `installers/`
-  no se suban a Git por error.
+- **US-3:** Como mantenedor quiero que la carpeta de instaladores no aparezca
+  en el repositorio y que los instaladores generados no se suban a Git por
+  error.
 
 ## 4. Requisitos funcionales
 
@@ -64,9 +66,9 @@ no usa `installers/` para actualizarse: solo lee `updates/<plataforma>/` desde
 - El tag del release es `v<versión>` (por ejemplo `v0.27.0`), con título
   `Visual Code Sharp <versión>`.
 - Recogen los instaladores de esa versión que existan en el equipo:
-  - `installers/windows/VisualCodeSharp-<versión>-x64.msi`
-  - `installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run`
-  - `installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz`
+  - `build/installers/windows/VisualCodeSharp-<versión>-x64.msi`
+  - `build/installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run`
+  - `build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz`
 - Si no existe ningún instalador de esa versión, el script termina con un
   mensaje claro y código de salida distinto de cero, sin tocar GitHub.
 - Si el release `v<versión>` no existe, lo crea con notas en español que
@@ -84,23 +86,26 @@ no usa `installers/` para actualizarse: solo lee `updates/<plataforma>/` desde
   suyo después de generar sus instaladores y subir solo los que existan en ese
   equipo.
 
-### FR-002 — Instaladores fuera de Git
+### FR-002 — Instaladores fuera del repositorio
 
-- Los archivos `installers/windows/*.msi`, `installers/linux/*.run` y
-  `installers/linux/visualcodesharp-*.tar.gz` se eliminan del índice de Git y
-  se añaden a `.gitignore`; los archivos locales se conservan.
-- Siguen versionados `installers/windows/VisualCodeSharp.wxs`,
-  `installers/windows/icon.ico` e `installers/linux/install.sh`.
-- `scripts/package-windows.ps1` y `scripts/package-linux.sh` siguen generando
-  los instaladores en las mismas rutas locales sin cambios.
+- No existe la carpeta `installers/` en el repositorio ni en disco.
+- Las fuentes de empaquetado se mueven a `packaging/`:
+  `packaging/windows/VisualCodeSharp.wxs`, `packaging/windows/icon.ico` y
+  `packaging/linux/install.sh`.
+- `scripts/package-windows.ps1` y `scripts/package-linux.sh` generan los
+  instaladores en `build/installers/windows/` y `build/installers/linux/`,
+  dentro de `build/` (ya ignorada por `.gitignore`).
+- `scripts/publish-release.ps1` y `scripts/publish-release.sh` buscan los
+  instaladores en `build/installers/`.
 
 ### FR-003 — Paquetes de actualización
 
 - `scripts/publish-update.ps1` y `scripts/publish-update.sh` no cambian y
   siguen generando `updates/<plataforma>/manifest.json` y el paquete de
   actualización, que se confirma y se sube a `main`.
-- `specs/README` y la documentación reflejan que `updates/` sigue en Git y
-  `installers/` va a Releases.
+- `specs/README` y la documentación reflejan que `updates/` sigue en Git, que
+  los instaladores se generan en `build/installers/` y que `installers/` ya no
+  existe en el repositorio.
 
 ### FR-004 — Documentación y flujo SDD
 
@@ -142,9 +147,9 @@ no usa `installers/` para actualizarse: solo lee `updates/<plataforma>/` desde
 - **AC-002:** Con los instaladores de la versión generados, el script crea el
   release `v<versión>` si no existe y sube los instaladores como assets;
   repetirlo no duplica assets.
-- **AC-003:** `git ls-files installers` no lista `.msi`, `.run` ni tar.gz; sí
-  lista `VisualCodeSharp.wxs`, `icon.ico` e `install.sh`. `.gitignore` ignora
-  los instaladores generados.
+- **AC-003:** `git ls-files installers` está vacío y la carpeta `installers/`
+  no existe; `git ls-files packaging` lista `VisualCodeSharp.wxs`, `icon.ico` e
+  `install.sh`; `build/` está ignorada por `.gitignore`.
 - **AC-004:** `scripts/publish-release.sh` y `scripts/publish-release.ps1`
   pasan la comprobación de sintaxis (`bash -n` y parseo de PowerShell).
 - **AC-005:** `cargo check --workspace --all-targets` sin errores ni avisos,

@@ -8,8 +8,3 @@
 *.log
 
 .freebuff
-
-# Instaladores generados: se publican en GitHub Releases (spec 081).
-installers/windows/*.msi
-installers/linux/*.run
-installers/linux/visualcodesharp-*.tar.gz

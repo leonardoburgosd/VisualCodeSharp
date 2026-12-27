@@ -2,7 +2,7 @@
 <!--
   Instalador MSI de VisualCodeSharp (spec 051).
   WiX Toolset v5. Se construye con scripts/package-windows.ps1:
-    wix build installers/windows/VisualCodeSharp.wxs -arch x64 ^
+    wix build packaging/windows/VisualCodeSharp.wxs -arch x64 ^
       -d Version=0.1.0 -d PayloadDir=... -d IconFile=... -o VisualCodeSharp.msi
   Nombre visible «Visual Code Sharp». Instalación por usuario en
   %LOCALAPPDATA%\Programs\Visual Code Sharp, con accesos directos automáticos

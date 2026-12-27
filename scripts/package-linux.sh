@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Genera installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz y el
+# Genera build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz y el
 # instalador ejecutable VisualCodeSharp-<versión>-linux-x86_64.run con la app
 # compilada en Release, el sidecar Roslyn, el icono, el lanzador .desktop y
-# installers/linux/install.sh (spec 063).
+# packaging/linux/install.sh (spec 063).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,7 +18,7 @@ fi
 
 name="visualcodesharp-${version}-linux-x86_64"
 run_name="VisualCodeSharp-${version}-linux-x86_64.run"
-out_dir="${root}/installers/linux"
+out_dir="${root}/build/installers/linux"
 stage="${root}/build/linux/${name}"
 rm -rf "$stage"
 mkdir -p "${stage}/bin" "${stage}/lib/visualcodesharp/sidecar" "${stage}/share/applications" "${stage}/share/icons/hicolor/256x256/apps" "$out_dir"
@@ -27,7 +27,7 @@ cat "$app_src" > "${stage}/bin/visualcodesharp"
 cp "${sidecar_src}"/*.dll "${stage}/lib/visualcodesharp/sidecar/"
 cp "${sidecar_src}"/*.json "${stage}/lib/visualcodesharp/sidecar/"
 cp "${root}/crates/app/assets/icon.png" "${stage}/share/icons/hicolor/256x256/apps/visualcodesharp.png"
-cp "${root}/installers/linux/install.sh" "${stage}/install.sh"
+cp "${root}/packaging/linux/install.sh" "${stage}/install.sh"
 chmod +x "${stage}/install.sh" "${stage}/bin/visualcodesharp"
 
 cat > "${stage}/visualcodesharp.desktop" <<'EOF'
@@ -96,5 +96,5 @@ tar -czf - -C "$stage" . >> "$run_path"
 chmod +x "$run_path"
 
 rm -rf "$stage"
-echo "Paquete creado: installers/linux/${name}.tar.gz"
-echo "Instalador creado: installers/linux/${run_name}"
+echo "Paquete creado: build/installers/linux/${name}.tar.gz"
+echo "Instalador creado: build/installers/linux/${run_name}"

@@ -60,12 +60,13 @@ paquetes precompilados de actualización:
 
 Los paquetes de actualización y sus manifiestos quedan en `updates/` y se
 confirman y suben a `main` (la app los lee desde ahí). Los instaladores se
-generan en `installers/`, pero **no se versionan** (están en `.gitignore`): se
-publican como assets de un GitHub Release con `scripts/publish-release.ps1`
-(Windows) o `scripts/publish-release.sh` (Linux), que crea o reutiliza el
-release `v<versión>` tras subir `updates/` a `main`. Las fuentes de
-empaquetado (`VisualCodeSharp.wxs`, `icon.ico`, `installers/linux/install.sh`)
-sí siguen en Git. No se marca la spec como `Verificada` sin los artefactos
+generan en `build/installers/`, dentro de `build/` (ignorada por `.gitignore`),
+y **no se versionan**: se publican como assets de un GitHub Release con
+`scripts/publish-release.ps1` (Windows) o `scripts/publish-release.sh`
+(Linux), que crea o reutiliza el release `v<versión>` tras subir `updates/` a
+`main`. No hay carpeta `installers/` en el repositorio. Las fuentes de
+empaquetado (`packaging/windows/VisualCodeSharp.wxs`,
+`packaging/windows/icon.ico`, `packaging/linux/install.sh`) sí siguen en Git. No se marca la spec como `Verificada` sin los artefactos
 generados. Ver `updates/README.md` para el formato de los paquetes y
 manifiestos.
 
@@ -84,7 +85,7 @@ En Linux (x86_64):
 
 ```bash
 ./scripts/build.sh --release
-./installers/linux/install.sh
+./packaging/linux/install.sh
 ./scripts/package-linux.sh
 cargo check --workspace --all-targets && cargo test --workspace
 ```

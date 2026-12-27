@@ -4,9 +4,9 @@
 # Requiere: GitHub CLI (gh) autenticado (gh auth login) y los instaladores
 # generados con scripts/package-windows.ps1 y scripts/package-linux.sh.
 # Sube como assets del release v<versión> los instaladores que existan:
-#   installers/windows/VisualCodeSharp-<versión>-x64.msi
-#   installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run
-#   installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
+#   build/installers/windows/VisualCodeSharp-<versión>-x64.msi
+#   build/installers/linux/VisualCodeSharp-<versión>-linux-x86_64.run
+#   build/installers/linux/visualcodesharp-<versión>-linux-x86_64.tar.gz
 # Los paquetes de actualización (updates/) siguen en la rama main.
 set -euo pipefail
 
@@ -39,9 +39,9 @@ fi
 
 assets=()
 for f in \
-    "${root}/installers/windows/VisualCodeSharp-${version}-x64.msi" \
-    "${root}/installers/linux/VisualCodeSharp-${version}-linux-x86_64.run" \
-    "${root}/installers/linux/visualcodesharp-${version}-linux-x86_64.tar.gz"; do
+    "${root}/build/installers/windows/VisualCodeSharp-${version}-x64.msi" \
+    "${root}/build/installers/linux/VisualCodeSharp-${version}-linux-x86_64.run" \
+    "${root}/build/installers/linux/visualcodesharp-${version}-linux-x86_64.tar.gz"; do
     if [ -f "$f" ]; then
         assets+=("$f")
     fi
