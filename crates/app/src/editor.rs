@@ -13,6 +13,7 @@ use vcs_core::Document;
 use vcs_csharp::{CodeLens, Diagnostic};
 
 use crate::highlight::{HighlightState, COL_TEXT};
+use crate::icons::{self, Icon};
 use crate::theme;
 
 pub const EDITOR_BG: Color32 = theme::EDITOR_BG;
@@ -29,7 +30,7 @@ pub const FONT_SIZE: f32 = 15.0;
 const TAB_WIDTH: usize = 4;
 const PAD_Y: f32 = 8.0;
 const TEXT_PAD_LEFT: f32 = 6.0;
-const GUTTER_EXTRA: f32 = 34.0;
+const GUTTER_EXTRA: f32 = 48.0;
 /// Color del círculo de punto de interrupción y su fondo tenue (spec 077).
 const BREAKPOINT_COLOR: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 /// Resaltado de la línea detenida por el depurador (spec 077, FR-003).
@@ -81,6 +82,8 @@ pub struct EditorOutput {
     pub lightbulb_clicked: Option<usize>,
     /// Rango plegable alternado mediante los botones `−`/`▶` del canalón (spec 078).
     pub toggle_fold: Option<(usize, usize)>,
+    /// Clic derecho → **Mostrar jerarquía de llamadas** (spec 078, FR-007).
+    pub call_hierarchy_request: bool,
 }
 
 /// Estado de depuración y plegado que `editor::show` necesita pintar
@@ -537,6 +540,7 @@ pub fn show(
             let mut add_watch: Option<String> = None;
             let mut lightbulb_clicked: Option<usize> = None;
             let mut toggle_fold: Option<(usize, usize)> = None;
+            let mut call_hierarchy_request = false;
             let gutter_right = rect.min.x + gutter_w;
             let gutter_line_at = |pos: Pos2| -> Option<usize> {
                 if pos.x >= rect.min.x && pos.x <= gutter_right {
@@ -597,20 +601,15 @@ pub fn show(
             } else if response.clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
                     if let Some(bp_line) = gutter_line_at(pos) {
-                        if pos.x >= gutter_right - 12.0 {
-                            if let Some(range) = fold_starts.get(&bp_line) {
-                                toggle_fold = Some((range.start_line, range.end_line));
-                            } else if debug_state.diagnostic_lines.contains(&bp_line) {
-                                lightbulb_clicked = Some(bp_line);
-                            } else {
-                                toggle_breakpoint = Some(bp_line);
-                            }
-                        } else if debug_state.diagnostic_lines.contains(&bp_line)
-                            && pos.x >= rect.min.x + 16.0
-                            && pos.x < gutter_right - 12.0
-                            && !debug_state.breakpoints.contains(&bp_line)
-                            && fold_starts.contains_key(&bp_line)
-                        {
+                        let has_fold = fold_starts.get(&bp_line).copied();
+                        let has_diag = debug_state.diagnostic_lines.contains(&bp_line);
+                        let right_zone = pos.x >= gutter_right - 14.0;
+                        let bulb_zone = pos.x >= rect.min.x + 14.0
+                            && pos.x < rect.min.x + 36.0;
+                        if right_zone && has_fold.is_some() {
+                            let range = has_fold.unwrap();
+                            toggle_fold = Some((range.start_line, range.end_line));
+                        } else if has_diag && (right_zone || bulb_zone) {
                             lightbulb_clicked = Some(bp_line);
                         } else {
                             toggle_breakpoint = Some(bp_line);
@@ -625,7 +624,28 @@ pub fn show(
                         }
                     } else {
                         let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
-                        if ctrl {
+                        let clicked_line = doc.char_to_line_col(idx).0;
+                        let folded_here = fold_starts
+                            .get(&clicked_line)
+                            .copied()
+                            .filter(|range| {
+                                debug_state
+                                    .folded
+                                    .contains(&(range.start_line, range.end_line))
+                            });
+                        let on_ellipsis = folded_here
+                            .map(|range| {
+                                let end_x = text_x
+                                    + doc.line_text(range.start_line).chars().count() as f32
+                                        * char_w;
+                                pos.x >= end_x && pos.x <= end_x + 24.0
+                            })
+                            .unwrap_or(false);
+                        if on_ellipsis {
+                            if let Some(range) = folded_here {
+                                toggle_fold = Some((range.start_line, range.end_line));
+                            }
+                        } else if ctrl {
                             if let Some((start, _)) = word_at(doc, idx) {
                                 response.request_focus();
                                 doc.set_cursor(start, false);
@@ -671,13 +691,19 @@ pub fn show(
                             ui.close_menu();
                         }
                         shown = true;
-                    } else if debug_state.is_stopped && pos.x >= text_x - 2.0 {
+                    } else if pos.x >= text_x - 2.0 {
                         let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
                         if let Some((start, end)) = word_at(doc, idx) {
                             let word: String = doc.rope().slice(start..end).chars().collect();
                             if !word.is_empty() {
-                                if ui.button(format!("Agregar inspección: {word}")).clicked() {
+                                if debug_state.is_stopped
+                                    && ui.button(format!("Agregar inspección: {word}")).clicked()
+                                {
                                     add_watch = Some(word);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Mostrar jerarquía de llamadas").clicked() {
+                                    call_hierarchy_request = true;
                                     ui.close_menu();
                                 }
                                 shown = true;
@@ -1222,11 +1248,19 @@ pub fn show(
                         DEBUG_STOPPED_ARROW,
                         Stroke::NONE,
                     ));
-                } else if debug_state.diagnostic_lines.contains(&line) {
-                    painter.circle_stroke(
-                        Pos2::new(cx + 8.0, cy),
-                        3.5,
-                        Stroke::new(1.3_f32, theme::WARNING),
+                }
+                // Bombilla de acciones rápidas (spec 078, FR-001).
+                if debug_state.diagnostic_lines.contains(&line) {
+                    let bulb_x = if fold_starts.contains_key(&line) {
+                        rect.min.x + gutter_w - 24.0
+                    } else {
+                        rect.min.x + gutter_w - 9.0
+                    };
+                    icons::paint(
+                        &painter,
+                        Rect::from_center_size(Pos2::new(bulb_x, cy), Vec2::splat(11.0)),
+                        Icon::Lightbulb,
+                        theme::WARNING,
                     );
                 }
                 if let Some(range) = fold_starts.get(&line) {
@@ -1235,7 +1269,7 @@ pub fn show(
                         .contains(&(range.start_line, range.end_line));
                     let glyph = if is_folded { "▶" } else { "−" };
                     painter.text(
-                        Pos2::new(rect.min.x + gutter_w - 6.0, cy),
+                        Pos2::new(rect.min.x + gutter_w - 7.0, cy),
                         Align2::CENTER_CENTER,
                         glyph,
                         FontId::proportional(10.0),
@@ -1252,12 +1286,41 @@ pub fn show(
                     GUTTER_TEXT
                 };
                 painter.text(
-                    Pos2::new(rect.min.x + gutter_w - 8.0 - number_w, y),
+                    Pos2::new(rect.min.x + gutter_w - 16.0 - number_w, y),
                     Align2::LEFT_TOP,
                     number,
                     font_id.clone(),
                     number_color,
                 );
+            }
+
+            // Guías discontinuas verticales entre las llaves de los bloques
+            // plegables (spec 078, FR-008).
+            for range in debug_state.fold_ranges {
+                if range.end_line >= total_lines || range.end_line <= range.start_line {
+                    continue;
+                }
+                let start_row = row_map.line_row(range.start_line);
+                let end_row = row_map.line_row(range.end_line);
+                if end_row < first_row || start_row >= last_row {
+                    continue;
+                }
+                let indent = indent_columns(&doc.line_text(range.start_line));
+                let x = text_x + indent as f32 * char_w + char_w * 0.5;
+                let y0 = text_y + row_map.y_of_line(range.start_line, row_h) + row_h * 0.6;
+                let y1 = text_y + row_map.y_of_line(range.end_line, row_h) + row_h * 0.4;
+                if y1 <= y0 {
+                    continue;
+                }
+                let mut y = y0;
+                while y < y1 {
+                    let seg_end = (y + 4.0).min(y1);
+                    painter.line_segment(
+                        [Pos2::new(x, y), Pos2::new(x, seg_end)],
+                        Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                    );
+                    y += 8.0;
+                }
             }
 
             // CodeLens: una fila fina encima de cada declaración visible.
@@ -1412,6 +1475,7 @@ pub fn show(
             out.add_watch = add_watch;
             out.lightbulb_clicked = lightbulb_clicked;
             out.toggle_fold = toggle_fold;
+            out.call_hierarchy_request = call_hierarchy_request;
 
             // Ayuda emergente con el valor evaluado al pasar el puntero sobre
             // un identificador mientras el depurador está detenido (FR-005).

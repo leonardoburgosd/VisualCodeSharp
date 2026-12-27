@@ -329,7 +329,9 @@ struct PeekState {
     title: String,
     path: PathBuf,
     line: usize,
-    snippet: String,
+    first_line: usize,
+    lines: Vec<String>,
+    highlight: Option<HighlightState>,
 }
 
 /// Estado del panel de jerarquía de llamadas (spec 078, FR-007).
@@ -432,6 +434,8 @@ pub struct App {
     rename_symbol: Option<RenameSymbolState>,
     peek: Option<PeekState>,
     call_hierarchy: CallHierarchyState,
+    call_hierarchy_anchor: Option<(PathBuf, usize, usize)>,
+    call_hierarchy_refresh_at: Option<Instant>,
     folds_cache: std::collections::HashMap<String, (u64, Vec<editor::FoldRange>)>,
     folded_ranges: std::collections::HashMap<String, std::collections::BTreeSet<(usize, usize)>>,
 
@@ -579,6 +583,8 @@ impl App {
             rename_symbol: None,
             peek: None,
             call_hierarchy: CallHierarchyState::default(),
+            call_hierarchy_anchor: None,
+            call_hierarchy_refresh_at: None,
             folds_cache: std::collections::HashMap::new(),
             folded_ranges: std::collections::HashMap::new(),
             nuget_tab: 0,
@@ -2473,6 +2479,12 @@ impl App {
         self.lenses.clear();
         self.lens_latest.clear();
         self.lens_refresh_at = None;
+        self.call_hierarchy_anchor = None;
+        self.call_hierarchy_refresh_at = None;
+        self.call_hierarchy = CallHierarchyState::default();
+        self.peek = None;
+        self.code_actions_menu = None;
+        self.rename_symbol = None;
         self.references = None;
         self.references_seq += 1;
         self.workspace = None;
@@ -2589,6 +2601,10 @@ impl App {
         self.synced.insert(key);
         if method == "textDocument/didChange" {
             self.lens_refresh_at = Some(Instant::now() + Duration::from_millis(500));
+            if self.call_hierarchy_anchor.is_some() {
+                self.call_hierarchy_refresh_at =
+                    Some(Instant::now() + Duration::from_millis(500));
+            }
         }
     }
 
@@ -5558,16 +5574,35 @@ impl App {
                             let parsed = definition_result(&value);
                             if let Some(location) = parsed.locations.first() {
                                 let path = PathBuf::from(&location.path);
-                                let snippet = read_peek_snippet(&path, location.line, 18);
                                 let name = path
                                     .file_name()
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_else(|| location.path.clone());
+                                let content = std::fs::read_to_string(&path).unwrap_or_default();
+                                let source_lines: Vec<&str> = content.lines().collect();
+                                let first = location.line.saturating_sub(2).min(source_lines.len());
+                                let end = (location.line + 18).min(source_lines.len());
+                                let lines: Vec<String> = if first < end {
+                                    source_lines[first..end]
+                                        .iter()
+                                        .map(|line| (*line).to_string())
+                                        .collect()
+                                } else {
+                                    vec![String::new()]
+                                };
+                                let highlight = if content.is_empty() {
+                                    None
+                                } else {
+                                    let doc = Document::from_text(path.clone(), &content);
+                                    Some(self.highlighter.highlight(&doc))
+                                };
                                 self.peek = Some(PeekState {
                                     title: format!("{name}:{}", location.line + 1),
                                     path,
                                     line: location.line,
-                                    snippet,
+                                    first_line: first,
+                                    lines,
+                                    highlight,
                                 });
                             } else if parsed.metadata {
                                 let sym = parsed.symbol.unwrap_or_else(|| "El símbolo".into());
@@ -6503,6 +6538,9 @@ impl App {
                     if icons::button(ui, Icon::SaveAll, "Guardar todo (Ctrl+Shift+S)", !self.docs.is_empty()).clicked() {
                         actions.push(UiAction::SaveAll);
                     }
+                    if icons::button(ui, Icon::Lightbulb, "Limpieza de código", doc_open).clicked() {
+                        actions.push(UiAction::CleanupDocument);
+                    }
                     toolbar_sep(ui);
                     if icons::button(ui, Icon::Build, "Compilar solución (Ctrl+Shift+B)", workspace_open).clicked() {
                         actions.push(UiAction::Build);
@@ -6652,6 +6690,30 @@ impl eframe::App for App {
             if now >= at {
                 self.lens_refresh_at = None;
                 self.request_code_lens();
+            } else {
+                ctx.request_repaint_after(at - now);
+            }
+        }
+
+        // 1c. Refresco de la jerarquía de llamadas tras la pausa de edición
+        // (spec 078, FR-007).
+        if let Some(at) = self.call_hierarchy_refresh_at {
+            let now = Instant::now();
+            if now >= at {
+                self.call_hierarchy_refresh_at = None;
+                if let Some((path, line, character)) = self.call_hierarchy_anchor.clone() {
+                    let is_active = self
+                        .active
+                        .filter(|&i| i < self.docs.len())
+                        .map(|i| {
+                            solution::path_key(&self.docs[i].path)
+                                == solution::path_key(&path)
+                        })
+                        .unwrap_or(false);
+                    if is_active {
+                        self.request_call_hierarchy_at(path, line, character);
+                    }
+                }
             } else {
                 ctx.request_repaint_after(at - now);
             }
@@ -7281,6 +7343,13 @@ impl App {
     }
 
     fn show_bottom_panel(&mut self, ctx: &egui::Context) {
+        // `Esc` cierra el panel de jerarquía de llamadas (spec 078, FR-007).
+        if self.bottom_tab == BottomTab::CallHierarchy
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.bottom_visible = false;
+            return;
+        }
         let rows = self.collect_error_rows();
         let mut clicked_error: Option<ErrorRow> = None;
         let mut hide_panel = false;
@@ -8010,20 +8079,28 @@ impl App {
                         s.hover_cache.get(word).map(|val| (word, val.as_str()))
                     });
                     let doc_version = self.docs[idx].revision;
-                    let fold_ranges = self
+                    let needs_recalc = self
                         .folds_cache
-                        .entry(doc_key.clone())
-                        .or_insert_with(|| {
-                            (
-                                doc_version,
-                                editor::compute_fold_ranges(&self.docs[idx].text()),
-                            )
-                        });
-                    if fold_ranges.0 != doc_version {
-                        fold_ranges.0 = doc_version;
-                        fold_ranges.1 = editor::compute_fold_ranges(&self.docs[idx].text());
+                        .get(&doc_key)
+                        .map(|(version, _)| *version != doc_version)
+                        .unwrap_or(true);
+                    if needs_recalc {
+                        let ranges = editor::compute_fold_ranges(&self.docs[idx].text());
+                        // Descarta plegados cuyo rango ya no existe tras la edición.
+                        if let Some(set) = self.folded_ranges.get_mut(&doc_key) {
+                            let valid: std::collections::BTreeSet<(usize, usize)> = ranges
+                                .iter()
+                                .map(|r| (r.start_line, r.end_line))
+                                .collect();
+                            set.retain(|r| valid.contains(r));
+                        }
+                        self.folds_cache.insert(doc_key.clone(), (doc_version, ranges));
                     }
-                    let fold_ranges_slice = fold_ranges.1.clone();
+                    let fold_ranges_slice = self
+                        .folds_cache
+                        .get(&doc_key)
+                        .map(|(_, ranges)| ranges.clone())
+                        .unwrap_or_default();
                     let empty_folds = std::collections::BTreeSet::new();
                     let folded = self.folded_ranges.get(&doc_key).unwrap_or(&empty_folds);
                     let diag_lines: std::collections::BTreeSet<usize> = diags
@@ -8078,6 +8155,9 @@ impl App {
         }
         if let Some(line) = out.lightbulb_clicked {
             self.request_code_actions(Some(line));
+        }
+        if out.call_hierarchy_request {
+            self.request_call_hierarchy();
         }
         let key = solution::path_key(&self.docs[idx].path);
         if let Some(range) = out.toggle_fold {
@@ -12691,7 +12771,17 @@ impl App {
         }
         let path = solution::normalize(&self.docs[idx].path);
         let (line, character) = self.docs[idx].char_to_roslyn_pos(self.docs[idx].cursor);
+        self.request_call_hierarchy_at(path, line, character);
+    }
+
+    fn request_call_hierarchy_at(&mut self, path: PathBuf, line: usize, character: usize) {
+        if self.sidecar.is_none() {
+            return;
+        }
+        // Evita programar otra actualización diferida por el `didChange` interno.
+        self.call_hierarchy_anchor = None;
         self.send_document(path.clone());
+        self.call_hierarchy_anchor = Some((path.clone(), line, character));
         let Some(sidecar) = self.sidecar.as_mut() else {
             return;
         };
@@ -12954,14 +13044,61 @@ impl App {
                     .id_salt("vcs_peek_scroll")
                     .max_height(320.0)
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&peek.snippet)
-                                    .font(FontId::monospace(12.5))
-                                    .color(theme::TEXT),
-                            )
-                            .selectable(true),
-                        );
+                        let font_id = FontId::monospace(12.5);
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = f32::INFINITY;
+                        let push = |job: &mut egui::text::LayoutJob, text: &str, color: Color32| {
+                            job.append(
+                                text,
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: font_id.clone(),
+                                    color,
+                                    ..Default::default()
+                                },
+                            );
+                        };
+                        for (offset, line) in peek.lines.iter().enumerate() {
+                            let line_no = peek.first_line + offset;
+                            push(
+                                &mut job,
+                                &format!("{:>4} | ", line_no + 1),
+                                theme::TEXT_DIM,
+                            );
+                            let chars: Vec<char> = line.chars().collect();
+                            if let Some(runs) = peek
+                                .highlight
+                                .as_ref()
+                                .and_then(|hl| hl.lines.get(line_no))
+                            {
+                                let mut col = 0usize;
+                                for run in runs {
+                                    let start = run.start.min(chars.len());
+                                    let end = run.end.min(chars.len());
+                                    if end <= col {
+                                        continue;
+                                    }
+                                    if start > col {
+                                        let gap: String = chars[col..start].iter().collect();
+                                        push(&mut job, &gap, COL_TEXT);
+                                    }
+                                    let s = start.max(col);
+                                    if end > s {
+                                        let text: String = chars[s..end].iter().collect();
+                                        push(&mut job, &text, run.color);
+                                        col = end;
+                                    }
+                                }
+                                if col < chars.len() {
+                                    let rest: String = chars[col..].iter().collect();
+                                    push(&mut job, &rest, COL_TEXT);
+                                }
+                            } else if !chars.is_empty() {
+                                push(&mut job, line, COL_TEXT);
+                            }
+                            push(&mut job, "\n", COL_TEXT);
+                        }
+                        ui.add(egui::Label::new(job).selectable(true));
                     });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -13040,41 +13177,48 @@ impl App {
                     ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_FAINT));
                     return;
                 }
+                let mut groups: std::collections::BTreeMap<
+                    String,
+                    Vec<&vcs_csharp::CallHierarchyItem>,
+                > = std::collections::BTreeMap::new();
                 for item in items {
-                    let label = format!(
-                        "{} — {}:{}  {}",
-                        item.symbol,
-                        item.relative_path,
-                        item.line + 1,
-                        item.line_text
-                    );
-                    if ui.selectable_label(false, label).clicked() {
-                        jump = Some((PathBuf::from(&item.path), item.line));
-                    }
+                    let group = if item.relative_path.is_empty() {
+                        item.path.clone()
+                    } else {
+                        item.relative_path.clone()
+                    };
+                    groups.entry(group).or_default().push(item);
+                }
+                for (file, list) in groups {
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!("{file} ({})", list.len()))
+                            .size(11.5)
+                            .color(theme::TEXT_DIM),
+                    )
+                    .id_salt(format!(
+                        "vcs_hier_{}_{}",
+                        self.call_hierarchy.show_outgoing, file
+                    ))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for item in list {
+                            let label = format!(
+                                "{} — L{}  {}",
+                                item.symbol,
+                                item.line + 1,
+                                item.line_text
+                            );
+                            if ui.selectable_label(false, label).clicked() {
+                                jump = Some((PathBuf::from(&item.path), item.line));
+                            }
+                        }
+                    });
                 }
             });
         if let Some((path, line)) = jump {
             self.jump_to_debug_frame(path, line, ctx);
         }
     }
-}
-
-fn read_peek_snippet(path: &Path, target_line: usize, context_lines: usize) -> String {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return "No se pudo leer el archivo.".to_string();
-    };
-    let lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    let start = target_line.saturating_sub(2);
-    let end = (target_line + context_lines).min(lines.len());
-    lines[start..end]
-        .iter()
-        .enumerate()
-        .map(|(offset, text)| format!("{:>4} | {}", start + offset + 1, text))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 impl Drop for App {

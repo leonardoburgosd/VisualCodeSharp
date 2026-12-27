@@ -1,6 +1,6 @@
 # Especificación 078 — Acciones rápidas, limpieza de código, refactorización, Peek Definition, jerarquía de llamadas y plegado
 
-- **Estado:** Implementada
+- **Estado:** Implementada (pendiente de smoke de UI)
 - **Fecha:** 2026-12-26
 - **Ámbito:** `src-dotnet/RoslynBridge/BridgeService.cs`, `crates/csharp`, `crates/app/src/{app,editor,references,find}.rs`, `README.md`, `specs/README.md`
 - **Relación con otras especificaciones:** responde a las «características populares de productividad» de la documentación de Visual Studio (bombilla/acciones rápidas, limpieza de código, refactorización, Peek Definition, jerarquía de llamadas, esquematización de código); amplía el CodeLens de la spec 061 y el buscador de la 062.
@@ -70,101 +70,108 @@ un método ni de plegar bloques.
 
 ### FR-001 — Acciones rápidas (bombilla)
 
-- Sobre cada línea con diagnósticos se dibuja una bombilla en el canalón;
-  al pulsarla (o `Ctrl+.` en la línea con error) se abre un menú con las
-  correcciones disponibles para ese rango.
-- Las correcciones provienen de `textDocument/codeAction` en el sidecar
-  (diagnostic-based + refactorizaciones sugeridas por Roslyn), con sus
-  títulos en el idioma que devuelva Roslyn (se muestran tal cual).
-- Seleccionar una corrección la aplica y la convierte en **un solo paso de
-  deshacer**; si modifica otros archivos se avisa en la barra de estado.
-- El menú se cierra con `Esc`; sin correcciones disponibles no se dibuja
-  bombilla.
+- Sobre cada línea con diagnósticos se dibuja una bombilla en el canalón
+  (a la izquierda de los botones de plegado); al pulsarla (o `Ctrl+.` en
+  la línea o con una selección) se abre un diálogo con las correcciones
+  disponibles para esa línea o rango. El resto del canalón sigue
+  alternando puntos de interrupción.
+- Las correcciones provienen de `textDocument/codeAction` en el sidecar:
+  añadir `;` faltante (`CS1002`), quitar `using` sin usar (`CS8019`),
+  **Inline temporary variable** y **Extract method…**. Los títulos se
+  muestran tal cual los devuelve el sidecar.
+- Seleccionar una corrección la aplica en **un solo paso de deshacer** en
+  cada archivo abierto; los archivos cerrados se escriben en disco con
+  aviso en **Salida** y los archivos abiertos con cambios sin guardar se
+  omiten avisando en la barra de estado.
+- El diálogo se cierra con `Esc` o su botón; si no hay correcciones se
+  avisa en la barra de estado.
 
 ### FR-002 — Limpieza de código
 
-- **Editar → Limpieza de código** (y botón en la barra de herramientas)
-  ejecuta en el sidecar `textDocument/cleanup`, que aplica el formato
-  (`FormatDocumentAsync`) más las correcciones automáticas de severidad
-  «sugerencia/información» configuradas por defecto de Roslyn, y devuelve
-  el texto final.
+- **Editar → Limpieza de código** (y botón de la bombilla en la barra de
+  herramientas) ejecuta en el sidecar `textDocument/cleanup`, que elimina
+  las directivas `using` sin usar reportadas por Roslyn (`CS8019`) y
+  aplica el formato (`Formatter.FormatAsync`), devolviendo el texto final.
 - La aplicación es **un solo paso de deshacer** en el editor.
 - Si no hay cambios, se anuncia «Sin cambios que aplicar» en la barra de
   estado.
 
 ### FR-003 — Cambiar nombre
 
-- `F2` sobre un símbolo (o bombilla → **Cambiar nombre**) abre un campo
-  en línea con el nombre actual seleccionado.
-- Envía `textDocument/prepareRename` y `textDocument/rename` al sidecar
-  (Roslyn renombra en toda la solución, incluidos otros documentos
-  abiertos).
-- Los cambios en el documento activo se aplican como **un solo paso de
-  deshacer**; los demás archivos se escriben en disco con su propio estado
-  de deshacer por archivo (cada archivo no activo se guarda con una
-  operación única).
-- Si Roslyn indica que el símbolo no se puede renombrar, se muestra el
-  motivo en la barra de estado.
-- Renombrar un identificador que no sea símbolo (palabra simple) solo
-  afecta al documento actual.
+- `F2` sobre un símbolo (o **Editar → Cambiar nombre…**) valida el
+  símbolo con `textDocument/prepareRename` y abre un diálogo con el
+  nombre actual seleccionado; al confirmar envía `textDocument/rename`.
+- Roslyn renombra el símbolo en toda la solución (`Renamer.RenameSymbolAsync`),
+  incluidos otros documentos abiertos.
+- Los cambios en cada archivo abierto se aplican como **un solo paso de
+  deshacer** por archivo; los archivos cerrados se escriben en disco con
+  aviso en **Salida**; los archivos abiertos con cambios sin guardar se
+  omiten para no perder trabajo.
+- Si el cursor no está sobre un símbolo renombrable (o está en
+  metadatos), se muestra el motivo en la barra de estado y no se abre el
+  diálogo.
 
 ### FR-004 — Extraer método
 
-- Con **selección** activa, la bombilla/**Ctrl+.** ofrece **Extraer
-  método** (título de Roslyn `Extract method…`).
-- Aplica el código action de Roslyn: crea el método nuevo en la clase y
-  reemplaza la selección por la llamada, en un solo paso de deshacer.
-- No se ofrece si la selección no es extraíble (Roslyn no devuelve la
-  acción).
+- Con **selección** de una o más sentencias dentro de un bloque, la
+  bombilla/**Ctrl+.** ofrece **Extract method…**.
+- El sidecar crea un método `private (static) void ExtractedMethod()`
+  dentro de la clase y reemplaza la selección por la llamada, en un solo
+  paso de deshacer. Limitación: no deduce parámetros ni valor de retorno.
+- No se ofrece si la selección no son sentencias de un mismo bloque.
 
 ### FR-005 — Variable temporal en línea
 
 - Con el cursor sobre una variable declarada con `var x = …;` y usada una
-  sola vez, la bombilla ofrece **Variable temporal en línea** (título de
-  Roslyn `Inline temporary variable`).
-- Aplica el código action en un solo paso de deshacer.
+  sola vez en el mismo bloque, la bombilla ofrece **Inline temporary
+  variable**.
+- Aplica la edición en un solo paso de deshacer: sustituye el uso por la
+  expresión y elimina la declaración.
 
 ### FR-006 — Peek Definition
 
-- `Alt+F12` (y entrada **Editar → Ver definición**) sobre un símbolo
-  abre un panel incrustado debajo de la línea con el código de la
+- `Alt+F12` (y entrada **Editar → Ver definición (Peek)**) sobre un
+  símbolo abre un panel modal flotante con la vista previa de la
   definición (reutiliza `textDocument/definition`).
-- El panel tiene scroll propio, resaltado de sintaxis y se cierra con
-  `Esc` o su botón; no cambia de pestaña ni mueve el caret del documento
-  principal.
+- El panel tiene scroll propio, números de línea y resaltado de sintaxis
+  (reutiliza el resaltador tree-sitter), botón **Ir a la definición** y se
+  cierra con `Esc`, su botón o al pulsar fuera; no cambia de pestaña ni
+  mueve el caret del documento principal.
 - Si la definición está en metadatos o no existe, se muestra el aviso
   existente de «Ir a definición».
 - Solo un Peek a la vez (abrir otro reemplaza el anterior).
 
 ### FR-007 — Jerarquía de llamadas
 
-- **Editar → Jerarquía de llamadas** (atajo `Ctrl+K, Ctrl+T`) o clic
-  derecho → **Mostrar jerarquía de llamadas** abre un panel (patrón del
-  panel de referencias de la spec 061) con dos pestañas: **Llamadas
-  entrantes** (quién llama) y **Llamadas salientes** (a quién llama).
+- **Editar → Jerarquía de llamadas** (atajo `Ctrl+K, Ctrl+T`), clic
+  derecho en el editor → **Mostrar jerarquía de llamadas** o la pestaña
+  **Jerarquía** del panel inferior abre el panel con dos pestañas:
+  **Llamadas entrantes** (quién llama) y **Llamadas salientes** (a quién
+  llama).
 - Los datos vienen del sidecar: `textDocument/incomingCalls` y
-  `textDocument/outgoingCalls` (Roslyn `FindCallers`/`FindImplementation`
-  o su equivalente), agrupados por archivo con las líneas de código.
-- Clic en una fila → salta a esa referencia; grupos plegables; el panel se
-  cierra con `Esc` o el botón.
-- Se refresca 500 ms después de editar, como el CodeLens.
+  `textDocument/outgoingCalls` (Roslyn `SymbolFinder.FindCallersAsync` y
+  recorrido de invocaciones/creaciones de la declaración), agrupados por
+  archivo en grupos plegables con el símbolo y la línea de código.
+- Clic en una fila → salta a esa referencia; el panel se cierra con `Esc`
+  o pulsando de nuevo la pestaña.
+- Se refresca 500 ms después de editar el documento activo, como el
+  CodeLens.
 
 ### FR-008 — Plegado de código
 
-- El editor detecta los rangos plegables con tree-sitter (bloques de
-  llaves: métodos, `if`, `for`, `while`, `foreach`, `try`, clases,
-  espacios de nombres) — misma gramática ya usada para el resaltado.
-- En el canalón se muestran botones **+**/**−** al pasar el puntero sobre
-  un rango plegable; las líneas plegables se unen visualmente con líneas
-  discontinuas verticales entre llaves coincidentes.
-- Al plegar: las líneas del bloque no se pintan, no responden a clics ni
-  al scroll de caret, y en su lugar se dibuja una línea con `…` (y el
-  símbolo `▶` en el canalón). El texto completo sigue en el `Document`
-  (no se modifica el buffer).
-- Clic en `…` o en `−` vuelve a desplegar; **Ver → Plegar todo** /
+- El editor detecta los rangos plegables con un escáner de llaves
+  multilínea propio (`compute_fold_ranges`) que ignora cadenas y
+  comentarios (el parser tree-sitter sigue usándose para el resaltado).
+- En el canalón se muestran los botones **−** (plegado) y **▶**
+  (desplegado) en la línea de apertura; las llaves coincidentes se unen
+  visualmente con líneas discontinuas verticales.
+- Al plegar: las líneas interiores del bloque no se pintan, no responden
+  a clics ni al scroll de caret, y en la línea de apertura se dibuja `…`.
+  El texto completo sigue en el `Document` (no se modifica el buffer).
+- Clic en `…`, en `−` o en `▶` vuelve a desplegar; **Ver → Plegar todo** /
   **Desplegar todo** actúan sobre todos los rangos del documento.
-- El plegado se recalcula al cambiar el documento; los rangos que
-  desaparecen se pliegan automáticamente.
+- El plegado se recalcula al cambiar el documento; los rangos que ya no
+  existen se descartan del conjunto plegado.
 
 ### FR-009 — Documentación, versión y artefactos
 

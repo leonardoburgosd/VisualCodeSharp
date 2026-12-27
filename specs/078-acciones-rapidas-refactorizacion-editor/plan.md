@@ -1,167 +1,175 @@
 # Plan técnico 078 — Acciones rápidas, limpieza de código, refactorización, Peek Definition, jerarquía de llamadas y plegado
 
 - **Especificación:** `specs/078-acciones-rapidas-refactorizacion-editor/spec.md`
-- **Estado:** Implementada
+- **Estado:** Implementada (pendiente de smoke de UI)
 
 ## 1. Resumen del enfoque
 
 Se amplía el sidecar `RoslynBridge` con cuatro métodos nuevos
-(`textDocument/codeAction`, `textDocument/cleanup`, `textDocument/rename` +
-`textDocument/prepareRename`, `textDocument/incomingCalls` /
+(`textDocument/codeAction`, `textDocument/cleanup`, `textDocument/prepareRename` /
+`textDocument/rename`, `textDocument/incomingCalls` /
 `textDocument/outgoingCalls`), todos sobre la `Solution` ya mantenida en
-`BridgeService`. En Rust, `app.rs` añade los manejadores de UI (bombilla,
-menú de correcciones, rename en línea, Peek, panel de jerarquía) y
-`editor.rs` el pintado del canalón (bombilla), el resaltado del Peek y el
-plegado basado en tree-sitter.
+`BridgeService`. En Rust, `app.rs` añade los manejadores de UI (diálogo de
+correcciones, rename, Peek, panel de jerarquía) y `editor.rs` el pintado del
+canalón (bombilla, plegado y guías discontinuas), el hit-testing asociado y
+la aplicación de ediciones en un paso de deshacer.
 
-Las refactorizaciones «Extraer método» y «Variable temporal en línea» no
-son métodos propios: llegan como `codeAction` de refactorización en el
-mismo `textDocument/codeAction`, por lo que comparten el camino de las
-acciones rápidas.
+Las refactorizaciones «Extraer método» y «Variable temporal en línea» no son
+métodos propios del protocolo: el sidecar las detecta en
+`textDocument/codeAction` y las devuelve junto con las correcciones
+(`CS1002`, `CS8019`) como ediciones por archivo, por lo que comparten el
+camino de las acciones rápidas.
 
 ## 2. Decisiones técnicas
 
 | Decisión | Alternativas | Motivo |
 |---|---|---|
-| Un único `textDocument/codeAction` con `context.diagnostics` del rango | Métodos separados por tipo | Es el flujo LSP estándar; Roslyn (a través de un adaptador ligero en el sidecar) devuelve diagnostic-based y refactor actions juntos |
-| `textDocument/cleanup` propio en el sidecar | Componer formato + code actions en Rust | El «code cleanup» de Roslyn (FixAll de severidad sugerencia + formato) es una operación interna de Roslyn; exponerla como un método evita N idas y vueltas |
-| Rename vía `prepareRename` + `rename` en el sidecar | Rename solo en el documento activo | Requisito: renombrar en toda la solución |
-| Archivos no abiertos modificados por rename/cleanup se escriben con `fs::write` y aviso | Dejarlos en memoria | El usuario no los tiene abiertos; avisar en **Salida** mantiene la transparencia |
-| Conflictos con archivos abiertos sin guardar: no sobrescribir, abrir con aviso | Forzar la escritura | Evita pérdida de trabajo (constitución §4/§5) |
-| Peek Definition = panel `egui` con `TextEdit` de solo lectura + resaltado propio | Reutilizar el editor completo | Un editor embebido con estado propio es mucho más simple y acotado; el resaltado tree-sitter ya es una función pura reutilizable |
-| Plegado por rangos de tree-sitter (`block`/`declaration`), recalculado en cada parse | Mantener estado incremental entre ediciones | Los parses ya son por línea visible; recalcular es simple y correcto |
-| Texto plegado: no pintar + línea `…` (buffer intacto) | Borrar/insertar en el buffer | Requisito de no romper offsets, deshacer ni sincronización con Roslyn (constitución §5) |
-| Jerarquía de llamadas como panel lateral con pestañas (patrón de referencias) | Ventana nueva | Consistencia con el panel de referencias de la spec 061 |
-| Títulos de code action tal cual (Q-001) | Traducirlos | Mantenible; Roslyn ya localiza parcialmente |
+| Un único `textDocument/codeAction` que devuelve acciones con `files: [{ path, edits }]` | Métodos separados por tipo de acción | Un solo flujo para la UI; la aplicación de ediciones es genérica y sirve también para rename |
+| Correcciones `CS1002`/`CS8019` y refactorizaciones detectadas en el sidecar | Invocar `CodeAction.GetOperationsAsync` para todas las acciones de Roslyn | Evita ejecutar operaciones C# en Rust y mantiene acotado y predecible el conjunto de acciones ofrecidas |
+| `textDocument/cleanup` = eliminar `using` sin usar (`CS8019`) + `Formatter.FormatAsync` | Code Cleanup completo de Roslyn con analizadores | No hay API de Code Cleanup sin UI; este camino cubre formato y limpieza de `using` en un solo texto |
+| Rename vía `prepareRename` + `rename` con `Renamer.RenameSymbolAsync` y cambios multi-archivo | Rename solo en el documento activo | Requisito: renombrar en toda la solución |
+| Archivos no abiertos modificados por rename/codeAction se escriben con `fs::write` y aviso en **Salida** | Dejarlos en memoria | El usuario no los tiene abiertos; avisar mantiene la transparencia |
+| Conflictos con archivos abiertos sin guardar: no sobrescribir, omitir y avisar | Forzar la escritura | Evita pérdida de trabajo (constitución §4/§5) |
+| Rename mediante diálogo con `prepareRename`/`rename` | Campo de edición en línea sobre el símbolo | Reutiliza el patrón de modales y muestra el motivo cuando el cursor no está sobre un símbolo |
+| Peek Definition = panel modal con `LayoutJob` resaltado (tree-sitter) y scroll propio | Editor embebido bajo la línea | Un panel de solo lectura reutiliza el resaltador y no toca pestañas ni caret |
+| Plegado con `compute_fold_ranges` (escáner de llaves que ignora cadenas y comentarios), recalculado por revisión del documento | Rangos de tree-sitter | Simple, puro y testeable; el parser tree-sitter se mantiene para el resaltado |
+| Texto plegado: no pintar + línea `…` (buffer intacto) | Borrar/insertar en el buffer | No rompe offsets, deshacer ni sincronización con Roslyn (constitución §5) |
+| Jerarquía de llamadas como pestaña **Jerarquía** del panel inferior con grupos plegables por archivo | Panel lateral anclado | Reutiliza la infraestructura de pestañas del panel inferior (spec 067) |
+| Títulos de code action tal cual (Q-001) | Traducirlos | Mantenible; se muestran en el idioma que devuelve el sidecar |
 
 ## 3. Cambios por componente
 
 ### `src-dotnet/RoslynBridge/BridgeService.cs`
 
 - `HandleRequestAsync` añade:
-  - `textDocument/codeAction { path, range, diagnostics }` → lista de
-    `{ title, edit?, kind, command? }` resolviendo
-    `CodeActionContext` con `GetCodeActionsAsync` + `GetOperationsAsync`
-    para las acciones elegibles; devuelve los `TextEdit`s agrupados por
-    archivo (evita aplicar operaciones C# en Rust).
-  - `textDocument/cleanup { path }` → `{ text }` con formato + FixAll de
-    sugerencias (o el camino equivalente de `CodeCleanUp` sin UI).
+  - `textDocument/codeAction { path, line, character, endLine, endCharacter }`
+    → `{ actions: [{ title, kind, files: [{ path, edits }] }], reason }`:
+    `Add missing ';'` (`CS1002`), `Remove unnecessary using` (`CS8019`),
+    `Inline temporary variable` (variable local usada una sola vez) y
+    `Extract method…` (sentencias seleccionadas de un mismo bloque).
+  - `textDocument/cleanup { path }` → `{ ok, changed, text, reason }` con
+    eliminación de `using` sin usar y formato.
   - `textDocument/prepareRename { path, line, character }` y
     `textDocument/rename { path, line, character, newName }` →
-    `{ changes: { archivo: [TextEdit…] } }` con `Renamer.RenameSymbolAsync`.
+    `{ ok, files, reason }` con `Renamer.RenameSymbolAsync`.
   - `textDocument/incomingCalls` / `textDocument/outgoingCalls` →
-    `FindCallers`/`FindImplementations` con `{ target, references: [{ file,
-    line, col, span }] }`.
-- Reutiliza el patrón de snapshot fuera del `_gate` de `codeLens`/
-  `references` para las búsquedas largas (rename, call hierarchy).
+    `{ symbol, kind, calls: [{ symbol, path, relativePath, line, col,
+    endLine, endCol, lineText }], reason }` con `SymbolFinder.FindCallersAsync`
+    y recorrido de invocaciones/creaciones de la declaración.
+- `prepareRename`, `rename` e `incoming/outgoingCalls` toman un snapshot
+  fuera del `_gate` (patrón de `codeLens`/`references`).
 
 ### `crates/csharp`
 
-- Métodos del cliente `request("textDocument/codeAction", …)`, etc. (son
-  genéricos ya: se añaden helpers tipados y sus tipos `serde`).
+- Tipos `serde` para `CodeAction`, `FileEdits`, `TextEdit`,
+  `CodeActionsResult`, `PrepareRenameResult`, `RenameResult`,
+  `CallHierarchyItem` y `CallHierarchyResult`.
 
 ### `crates/app/src/editor.rs`
 
-- `CodeAction`/`Diagnostic` ya pintados: añadir detección de líneas con
-  diagnóstico → pintar bombilla en el canalón (icono `Lightbulb` que ya
-  existe en `icons.rs`).
-- Hit-testing del canalón ampliado: bombilla (clic → abre menú en
-  `app.rs`), puntos de interrupción (spec 077, coexisten) y botones
-  +/− de plegado.
-- Estado de plegado por documento: `folded: HashSet<(inicio, fin)>`,
-  rangos del parse actual, pintado de líneas `…` y líneas discontinuas;
-  exclusión de líneas plegadas del mapeo caret↔línea (`row_map`).
-- Resaltado del panel Peek (el pintado del Peek vive en `app.rs`, pero
-  reutiliza `highlight::` para colorear).
+- Bombilla (`Icon::Lightbulb`) en el canalón sobre líneas con diagnósticos,
+  hit-testing por zonas: botón de plegado a la derecha, bombilla en su zona
+  y punto de interrupción en el resto del canalón.
+- `compute_fold_ranges`, `hidden_lines_for_folds`, `FoldRange`,
+  `apply_text_edits_single_undo` (un paso de deshacer), ampliación de
+  `RowMap::build_with_folds` para excluir líneas plegadas.
+- Pintado de `−`/`▶`, marcador `…`, guías discontinuas verticales entre
+  llaves coincidentes y clic en `…` para desplegar.
+- Menú contextual del editor con **Mostrar jerarquía de llamadas**.
+- Parque de pruebas unitarias existente: plegado, `row_map`, `gutter_hit`,
+  aplicación de ediciones y deshacer.
 
 ### `crates/app/src/app.rs`
 
-- `UiAction::CodeActions` (`Ctrl+.`), `UiAction::Cleanup`,
-  `UiAction::RenameSymbol` (`F2`), `UiAction::PeekDefinition`
-  (`Alt+F12`), `UiAction::CallHierarchy` (`Ctrl+K, Ctrl+T`), `FoldAll`,
-  `UnfoldAll`.
-- Menú **Editar**: **Limpieza de código**, **Cambiar nombre**,
-  **Extraer método** (habilitado con selección), **Ver definición**,
-  **Jerarquía de llamadas**.
-- Popup de correcciones: anclado a la bombilla, lista de títulos, aplica
-  los `TextEdit` devueltos (escritura multi-archivo + un paso de deshacer
-  por archivo abierto; archivos cerrados con `fs::write` + aviso).
-- Rename en línea: campo de texto flotante sobre el símbolo (patrón del
-  buscador), `prepareRename` al abrir, `rename` al confirmar.
-- Peek: struct `PeekState { anchor_line, path, range, scroll }` + panel
-  dibujado debajo de la línea; `Esc` cierra.
-- Panel **Jerarquía de llamadas** en el panel lateral (pestañas junto a
-  Explorador/Chat), con el patrón de grupos del panel de referencias.
-- Refresco diferido 500 ms del CodeLens/jerarquía tras editar (ya
-  existente para CodeLens).
+- `UiAction::CleanupDocument`, `CodeActions`, `RenameSymbol`,
+  `PeekDefinition`, `CallHierarchy`, `FoldAll`, `UnfoldAll`.
+- Atajos: `Ctrl+.`, `F2`, `Alt+F12`, `Ctrl+K, Ctrl+T`; menú **Editar** y
+  **Ver** con las entradas correspondientes; botón de limpieza en la barra
+  de herramientas.
+- Diálogo de correcciones que aplica `files` con
+  `apply_file_edits_batch` (deshacer único por archivo abierto, escritura en
+  disco con aviso para cerrados, omisión de abiertos sin guardar).
+- Diálogo de renombrar con `prepareRename`/`rename`.
+- Peek: `PeekState { title, path, line, first_line, lines, highlight }` y
+  panel modal con resaltado tree-sitter y botón **Ir a la definición**.
+- Pestaña **Jerarquía** del panel inferior con **Llamadas entrantes** y
+  **Llamadas salientes**, grupos plegables por archivo y salto al código;
+  cierre con `Esc`; refresco 500 ms después de editar el documento activo.
+- Al recalcular el plegado se descartan los rangos plegados que ya no
+  existen.
 
 ### `crates/app/src/references.rs`
-- Se extrae a función común el pintado de grupos plegables para
-  reutilizarlo en la jerarquía de llamadas (o se duplica mínimamente).
+
+- Sin cambios: la jerarquía usa `CollapsingHeader` de egui para los grupos.
 
 ### Documentación y versión
-- `README.md`: secciones nuevas + tabla de atajos + limitaciones.
+
+- `README.md`: funcionalidades, atajos y limitaciones.
 - `specs/README.md`: fila 078.
-- `Cargo.toml`/`Cargo.lock`: subir versión al verificar.
+- `Cargo.toml`/`Cargo.lock`: versión de la verificación (pendiente de
+  regenerar instaladores tras el commit).
 
 ## 4. Contratos e interfaces
 
 ### JSON-RPC (sidecar)
 
 ```jsonc
-// request
-{ "method": "textDocument/codeAction", "params": { "path": "…", "range": { "start": {"line":0,"character":0}, "end": {…} }, "diagnostics": [ … ] } }
-// response
-[ { "title": "Rename 'name' to 'username'", "changes": { "C:\\…\\A.cs": [ { "range": {…}, "newText": "username" } ] } } ]
+{ "method": "textDocument/codeAction", "params": { "path": "…", "line": 1, "character": 0, "endLine": 1, "endCharacter": 15 } }
+// → { "actions": [ { "title": "Remove unnecessary using", "kind": "quickfix", "files": [ { "path": "…", "edits": [ { "startLine": 1, "startCol": 0, "endLine": 1, "endCol": 15, "newText": "" } ] } ] } ], "reason": null }
 
-{ "method": "textDocument/cleanup", "params": { "path": "…" } } → { "text": "…" }
+{ "method": "textDocument/cleanup", "params": { "path": "…" } }
+// → { "ok": true, "changed": true, "text": "…", "reason": null }
 
-{ "method": "textDocument/prepareRename", "params": { "path", "line", "character" } }
-  → { "range": {…}, "placeholder": "name" } | { "error": "…" }
-{ "method": "textDocument/rename", "params": { "path", "line", "character", "newName": "…" } }
-  → { "changes": { "<archivo>": [ { "range", "newText" } ] } }
+{ "method": "textDocument/prepareRename", "params": { "path": "…", "line": 14, "character": 30 } }
+// → { "ok": true, "startLine": 14, "startCol": 27, "endLine": 14, "endCol": 33, "placeholder": "Helper", "reason": null }
+{ "method": "textDocument/rename", "params": { "path": "…", "line": 14, "character": 30, "newName": "Helper2" } }
+// → { "ok": true, "files": [ { "path": "…", "edits": [ { "range": "…", "newText": "…" } ] } ], "reason": null }
 
-{ "method": "textDocument/incomingCalls", "params": { "path", "line", "character" } }
-  → { "target": { "file", "line", "character" }, "calls": [ { "file", "line", "character", "text" } ] }
-{ "method": "textDocument/outgoingCalls", "params": { … } } → forma análoga
+{ "method": "textDocument/incomingCalls", "params": { "path": "…", "line": 14, "character": 30 } }
+// → { "symbol": "Helper", "kind": "method", "calls": [ { "symbol": "Main", "path": "…", "relativePath": "Program.cs", "line": 11, "col": 12, "endLine": 11, "endCol": 18, "lineText": "Helper();" } ], "reason": null }
+{ "method": "textDocument/outgoingCalls", "params": { "path": "…", "line": 7, "character": 27 } }
+// → forma análoga con los llamados
 ```
 
 ### Tipos Rust
 
 ```rust
-pub struct CodeAction { pub title: String, pub changes: HashMap<String, Vec<TextEdit>> }
-pub struct TextEdit { pub range: LspRange, pub new_text: String }
+pub struct CodeAction { pub title: String, pub kind: String, pub files: Vec<FileEdits> }
+pub struct FileEdits { pub path: String, pub edits: Vec<TextEdit> }
+pub struct TextEdit { pub start_line: usize, pub start_col: usize, pub end_line: usize, pub end_col: usize, pub new_text: String }
 
 // editor.rs
-pub fn fold_ranges(tree: &Tree, source: &str) -> Vec<FoldRange>;   // puro, testeable
-pub fn gutter_hit(...) -> GutterHit;  // None | Breakpoint | Lightbulb | FoldToggle(range)
+pub fn compute_fold_ranges(text: &str) -> Vec<FoldRange>;
+pub fn hidden_lines_for_folds(folded: &BTreeSet<(usize, usize)>) -> BTreeSet<usize>;
+pub fn apply_text_edits_single_undo(doc: &mut Document, edits: &[TextEdit]) -> bool;
+pub fn gutter_hit(y: f32, text_y: f32, row_h: f32, row_map: &RowMap) -> Option<usize>;
 ```
 
 ## 5. Riesgos y mitigaciones
 
 | Riesgo | Mitigación |
 |---|---|
-| Roslyn no expone `CodeCleanUp` sin UI | Implementar en el sidecar: formato + `FixAllProvider` de las diagnostic-based de severidad sugerencia; si algo no está disponible, degradar a formato + acciones individuales |
-| Rename toca archivos abiertos con cambios sin guardar | Excluir esos archivos del `fs::write`, abrirlos con aviso y no aplicar sobre ellos |
-| Coste de `rename` en soluciones grandes | Snapshot fuera del gate (patrón `codeLens`) + petición en segundo plano con estado «Renombrando…» |
-| Plegado rompe offsets/caret | El buffer no se toca; el `row_map` deja de pintar/mapear las líneas plegadas |
-| Code actions en archivos con errores de compilación | Roslyn sigue devolviendo actions parciales; se muestran las disponibles |
-| `Ctrl+.` colisiona con autocompletado | `Ctrl+Space` sigue siendo IntelliSense; `Ctrl+.` es solo el menú de correcciones |
+| `cleanup`/`codeAction` no cubren todas las correcciones de Roslyn | Se documentan las acciones soportadas (`CS1002`, `CS8019`, inline temporal y extraer método); el resto queda fuera de alcance |
+| Rename toca archivos abiertos con cambios sin guardar | Se excluyen del `fs::write` y del cambio en memoria; se avisa y se omiten |
+| Coste de `rename` en soluciones grandes | Snapshot fuera del gate + petición en segundo plano con estado «Renombrando…» |
+| Plegado rompe offsets/caret | El buffer no se toca; `row_map` deja de pintar/mapear las líneas plegadas y se descartan rangos obsoletos |
+| Peek en símbolo de metadatos | Mensaje existente en la barra de estado, sin panel |
+| Jerarquía sin símbolo bajo el cursor | El motivo devuelto por el sidecar se muestra en el panel |
 
 ## 6. Estrategia de pruebas y verificación
 
-- Sidecar (pruebas C# si existe proyecto de tests; si no, smoke con el
-  sidecar enlazado): codeAction de un error conocido, cleanup con cambio
-  medible, rename entre dos archivos, incoming/outgoing de un método con
-  llamadas conocidas.
-- Rust unitarias: `fold_ranges` sobre snippets C# (método, if anidado,
-  clase), exclusión de líneas plegadas del `row_map`, `gutter_hit`,
-  aplicar `Vec<TextEdit>` sobre un `Document` y deshacer en un paso.
-- `cargo check --workspace --all-targets`, `cargo test --workspace`,
+- Smoke del sidecar (ejecutado el 2026-12-27 con un proyecto de prueba de dos
+  archivos): `codeAction` devuelve `Remove unnecessary using`,
+  `Add missing ';'`, `Inline temporary variable` y `Extract method…`;
+  `cleanup` elimina `using System.Text;`; `prepareRename`/`rename` renombran
+  `Helper` en `Program.cs` y `Other.cs`; `incomingCalls` devuelve `Main` y
+  `Run`; `outgoingCalls` de `Main` devuelve `WriteLine` y `Helper`.
+- Pruebas unitarias Rust: `compute_fold_ranges`, exclusión de plegado en
+  `row_map`, `gutter_hit`, aplicación de `TextEdit` y deshacer único.
+- `cargo check --workspace --all-targets`, `cargo test --workspace` y
   `scripts\build.ps1 -Configuration Debug`.
-- Smoke de UI: provocar un error (falta `;`) → bombilla → corregir;
-  limpieza de código; rename de un símbolo con dos usos en dos archivos;
-  extraer método; `Alt+F12`; `Ctrl+K, Ctrl+T`; plegar/desplegar.
+- Smoke de UI manual: pendiente (bombilla, limpieza, rename, extraer
+  método, inline, Peek, jerarquía y plegado).
 
 ## 7. Documentación a actualizar
 

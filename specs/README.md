@@ -78,7 +78,7 @@
 | 075 | [`075-memoria-y-compresion-contexto-chat`](075-memoria-y-compresion-contexto-chat/spec.md) | Memoria persistente y compresión adaptable del contexto del chat de IA | Verificada | 2026-12-26 |
 | 076 | [`076-menu-contextual-solucion-explorador`](076-menu-contextual-solucion-explorador/spec.md) | Menú contextual de la solución y de los proyectos en el Explorador | Implementada | 2026-12-26 |
 | 077 | [`077-depuracion-dap-hot-reload`](077-depuracion-dap-hot-reload/spec.md) | Depuración con DAP (puntos de interrupción, inspección) y Hot Reload | Implementada | 2026-12-26 |
-| 078 | [`078-acciones-rapidas-refactorizacion-editor`](078-acciones-rapidas-refactorizacion-editor/spec.md) | Acciones rápidas, limpieza de código, refactorización, Peek, jerarquía de llamadas y plegado | Implementada | 2026-12-26 |
+| 078 | [`078-acciones-rapidas-refactorizacion-editor`](078-acciones-rapidas-refactorizacion-editor/spec.md) | Acciones rápidas, limpieza de código, refactorización, Peek, jerarquía de llamadas y plegado | Implementada (pendiente de smoke de UI) | 2026-12-27 |
 | 079 | [`079-tema-claro-oscuro-y-publicar`](079-tema-claro-oscuro-y-publicar/spec.md) | Tema claro/oscuro y publicación simple de la aplicación | Borrador | 2026-12-26 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
