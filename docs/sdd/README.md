@@ -36,8 +36,20 @@ escrita antes de implementar código.
    ./scripts/publish-update.sh
    ```
 
-   Los instaladores quedan en `installers/` y los paquetes de actualización en
-   `updates/`. Anota el resultado en `tasks.md`.
+   Los instaladores quedan en `installers/` (no se versionan; están en
+   `.gitignore`) y los paquetes de actualización en `updates/`. Confirma y sube
+   `updates/` a `main` y publica los instaladores en el GitHub Release
+   `v<versión>`:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-release.ps1
+   ```
+
+   ```bash
+   ./scripts/publish-release.sh
+   ```
+
+   Anota el resultado en `tasks.md`.
 8. **Cerrar** — cambia el estado de la especificación a `Implementada` o
    `Verificada` y añade una fila al índice de `specs/README.md`. No marques
    `Verificada` sin los artefactos del paso anterior.

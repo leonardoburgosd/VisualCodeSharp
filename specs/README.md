@@ -81,6 +81,7 @@
 | 078 | [`078-acciones-rapidas-refactorizacion-editor`](078-acciones-rapidas-refactorizacion-editor/spec.md) | Acciones rápidas, limpieza de código, refactorización, Peek, jerarquía de llamadas y plegado | Implementada (pendiente de smoke de UI) | 2026-12-27 |
 | 079 | [`079-tema-claro-oscuro-y-publicar`](079-tema-claro-oscuro-y-publicar/spec.md) | Tema claro/oscuro y publicación simple de la aplicación | Implementada (pendiente de smoke de UI) | 2026-12-27 |
 | 080 | [`080-color-naranja-ejecucion`](080-color-naranja-ejecucion/spec.md) | Color naranja en el editor y la barra de estado al ejecutar el proyecto | Implementada (pendiente de smoke de UI) | 2026-12-27 |
+| 081 | [`081-instaladores-en-github-releases`](081-instaladores-en-github-releases/spec.md) | Instaladores en GitHub Releases y fuera de Git | Implementada (pendiente de publicar la versión) | 2026-12-27 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001

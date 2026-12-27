@@ -2,13 +2,13 @@
 
 IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
-Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.26.0**.
+Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.27.0**.
 
 ## Lo que ya funciona
 
 ### Ventana de inicio
 - La ventana se abre un 30 % más pequeña por defecto (1050×658 px), **centrada en el monitor** la primera vez, con fondo gris `#222222` (el cuadro de búsqueda es `#181818`); recupera el tamaño del IDE (1500×940 px) al abrir un proyecto o continuar sin código.
-- **Actualizaciones con paquetes precompilados**: la carpeta `updates/` de la raíz guarda los paquetes ya compilados de Windows (`windows-x86_64`) y Linux (`linux-x86_64`) con un `manifest.json` por plataforma (versión, paquete, tamaño y SHA-256). La app comprueba el manifiesto de su sistema al abrir la ventana de inicio, al recuperar el foco, cada 10 minutos mientras está abierta y con **Ayuda → Buscar actualizaciones**, y solo muestra la **barra inferior de ancho completo** con «Nueva actualización · 15,3 MB» y el botón **Instalar** si la versión del manifiesto es mayor que la instalada (`CARGO_PKG_VERSION`). El diálogo de confirmación y la pantalla de actualización muestran la versión nueva y el tamaño del paquete. La descarga directa con `curl` muestra el progreso real por bytes (`X,X MB de Y,Y MB (NN %)`) y la fase de extracción e instalación usa un avance indeterminado hasta completar; si el manifiesto no incluye tamaño o se usa el clon disperso de Git, la barra es indeterminada sin porcentaje falso. Antes de instalar comprueba el tamaño y el SHA-256, extrae el paquete e instala el ejecutable y el sidecar sin compilar nada en el equipo del usuario. Los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup` y el estado se guarda en `%APPDATA%\VisualCodeSharp\update.json`. Para publicar una versión nueva se ejecuta `scripts\publish-update.ps1` en Windows o `./scripts/publish-update.sh` en Linux y se suben los manifiestos a `main` (ver `updates/README.md`).
+- **Actualizaciones con paquetes precompilados**: la carpeta `updates/` de la raíz guarda los paquetes ya compilados de Windows (`windows-x86_64`) y Linux (`linux-x86_64`) con un `manifest.json` por plataforma (versión, paquete, tamaño y SHA-256). La app comprueba el manifiesto de su sistema al abrir la ventana de inicio, al recuperar el foco, cada 10 minutos mientras está abierta y con **Ayuda → Buscar actualizaciones**, y solo muestra la **barra inferior de ancho completo** con «Nueva actualización · 15,3 MB» y el botón **Instalar** si la versión del manifiesto es mayor que la instalada (`CARGO_PKG_VERSION`). El diálogo de confirmación y la pantalla de actualización muestran la versión nueva y el tamaño del paquete. La descarga directa con `curl` muestra el progreso real por bytes (`X,X MB de Y,Y MB (NN %)`) y la fase de extracción e instalación usa un avance indeterminado hasta completar; si el manifiesto no incluye tamaño o se usa el clon disperso de Git, la barra es indeterminada sin porcentaje falso. Antes de instalar comprueba el tamaño y el SHA-256, extrae el paquete e instala el ejecutable y el sidecar sin compilar nada en el equipo del usuario. Los binarios anteriores se respaldan en `%LOCALAPPDATA%\VisualCodeSharp\backup` y el estado se guarda en `%APPDATA%\VisualCodeSharp\update.json`. Para publicar una versión nueva se ejecuta `scripts\publish-update.ps1` en Windows o `./scripts/publish-update.sh` en Linux, se suben los manifiestos y paquetes a `main` y se publican los instaladores en GitHub Releases con `scripts\publish-release.ps1` o `./scripts/publish-release.sh` (ver `updates/README.md`).
 - Página **Introducción** de «Visual Code Sharp» con el icono nuevo (`icon.png`, `crates/app/assets/launch_logo.png`) en la cabecera, la versión de la compilación junto a «Vista previa» y soluciones recientes agrupadas por fecha (persistentes en `%APPDATA%\VisualCodeSharp\recent.json`).
 - Barra de título propia (sin barra nativa de Windows) con Minimizar, Maximizar/Restaurar y Cerrar a la derecha, arrastre desde la barra y doble clic para maximizar/restaurar.
 - Búsqueda de recientes con **Alt+U**, navegación con flechas y `Enter`; `Ctrl+N` abre el diálogo de nuevo proyecto. Cada fila de recientes tiene menú contextual con **Abrir**, **Quitar de la lista** y **Abrir carpeta contenedora**.
@@ -100,7 +100,7 @@ cargo test --workspace                  # pruebas de vcs-core, vcs-csharp y la a
 
 ## Instaladores
 
-La carpeta `installers/` contiene los instaladores para Windows y Linux y la carpeta `updates/` contiene los paquetes de actualización precompilados por sistema operativo (ver `updates/README.md`).
+La carpeta `updates/` contiene los paquetes de actualización precompilados por sistema operativo (ver `updates/README.md`). Los instaladores para Windows y Linux se publican como assets de GitHub Releases en `https://github.com/leonardoburgosd/VisualCodeSharp/releases` y ya no se guardan en Git: `installers/` solo versiona las fuentes de empaquetado y los instaladores generados localmente quedan ignorados por `.gitignore`.
 
 ### Windows (MSI)
 
@@ -113,8 +113,10 @@ completo para Windows sin requerir Rust en el equipo destino:
 # Resultado: installers\windows\VisualCodeSharp-<versión>-x64.msi
 ```
 
-El instalador se guarda directamente en `installers\windows\` (junto al
-`.wxs` y el icono); esa carpeta no contiene scripts `.ps1`. El MSI instala la
+El instalador se guarda localmente en `installers\windows\` (junto al
+`.wxs` y el icono); esa carpeta no contiene scripts `.ps1` y el MSI está en
+`.gitignore`, así que no se sube a Git. Se publica en GitHub Releases con
+`scripts\publish-release.ps1` (ver más abajo). El MSI instala la
 app y el sidecar Roslyn en
 `%LOCALAPPDATA%\Programs\Visual Code Sharp`, crea automáticamente accesos
 directos «Visual Code Sharp» en el menú Inicio y el escritorio (ese también es
@@ -196,9 +198,24 @@ La actualización desde la app descarga el paquete de `updates/linux-x86_64/` y 
 Los paquetes de actualización se guardan en `updates/<plataforma>/` con su
 `manifest.json`. La app descarga el paquete de su sistema, comprueba el SHA-256
 y lo instala sin compilar. Para publicar una versión nueva, sube la versión en
-`Cargo.toml` y ejecuta `scripts\publish-update.ps1` (Windows) y
-`./scripts/publish-update.sh` (Linux); después confirma y sube los cambios a
-`main`. Más detalles en `updates/README.md`.
+`Cargo.toml`, ejecuta `scripts\publish-update.ps1` (Windows) y
+`./scripts/publish-update.sh` (Linux), confirma y sube `updates/` a `main`, y
+publica los instaladores en el GitHub Release `v<versión>` (los binarios de
+`installers/` están en `.gitignore` y no se suben a Git):
+
+```powershell
+.\scripts\publish-release.ps1
+```
+
+```bash
+./scripts/publish-release.sh
+```
+
+El script crea el release si no existe y reemplaza los assets con el mismo
+nombre; requiere GitHub CLI (`gh`) autenticado (`gh auth login`). Los
+instaladores se descargan en
+`https://github.com/leonardoburgosd/VisualCodeSharp/releases`. Más detalles en
+`updates/README.md`.
 
 ### Primeros pasos en la app
 
@@ -287,11 +304,11 @@ src-dotnet/
   RoslynBridge/  Sidecar .NET: workspace MSBuild, diagnósticos, autocompletado
 samples/
   HelloWorld/    Proyecto C# de ejemplo (net10.0)
-scripts/         build.ps1, run.ps1, package-windows.ps1, publish-update.ps1 (Windows)
-                 build.sh, package-linux.sh, publish-update.sh (Linux)
+scripts/         build.ps1, run.ps1, package-windows.ps1, publish-update.ps1, publish-release.ps1 (Windows)
+                 build.sh, package-linux.sh, publish-update.sh, publish-release.sh (Linux)
 specs/           Especificaciones SDD (specs/NNN-slug con spec.md, plan.md y tasks.md)
 docs/sdd/        Constitución, flujo SDD y plantillas
-installers/      Instaladores generados (.msi, .run y .tar.gz por versión)
+installers/      Fuentes de empaquetado (VisualCodeSharp.wxs, icono, install.sh); los instaladores generados se publican en GitHub Releases
 updates/         Paquetes precompilados por sistema operativo y manifiestos de actualización
 AGENTS.md        Guía para agentes y colaboradores (flujo SDD obligatorio)
 ```

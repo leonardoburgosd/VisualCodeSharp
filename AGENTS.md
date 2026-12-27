@@ -58,9 +58,16 @@ paquetes precompilados de actualización:
 - Linux: `scripts/package-linux.sh` (tar.gz) y `scripts/publish-update.sh`
   (paquete de actualización y `manifest.json`).
 
-Los artefactos quedan en `installers/` y `updates/`. No se marca la spec como
-`Verificada` sin ellos. Ver `updates/README.md` para el formato de los
-paquetes y manifiestos.
+Los paquetes de actualización y sus manifiestos quedan en `updates/` y se
+confirman y suben a `main` (la app los lee desde ahí). Los instaladores se
+generan en `installers/`, pero **no se versionan** (están en `.gitignore`): se
+publican como assets de un GitHub Release con `scripts/publish-release.ps1`
+(Windows) o `scripts/publish-release.sh` (Linux), que crea o reutiliza el
+release `v<versión>` tras subir `updates/` a `main`. Las fuentes de
+empaquetado (`VisualCodeSharp.wxs`, `icon.ico`, `installers/linux/install.sh`)
+sí siguen en Git. No se marca la spec como `Verificada` sin los artefactos
+generados. Ver `updates/README.md` para el formato de los paquetes y
+manifiestos.
 
 ## Comandos
 
