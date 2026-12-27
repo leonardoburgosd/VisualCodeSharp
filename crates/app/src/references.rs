@@ -62,10 +62,10 @@ fn utf16_col_to_char(line: &str, utf16_col: usize) -> usize {
 fn icon_button(ui: &mut egui::Ui, icon: Icon, tint: Color32) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 3.0, theme::current().hover);
     }
     let color = if response.hovered() {
-        theme::TEXT_BRIGHT
+        theme::current().text_bright
     } else {
         tint
     };
@@ -87,7 +87,7 @@ fn reference_location(group: &ReferenceGroup, item: &ReferenceItem) -> Definitio
 fn reference_row(ui: &mut egui::Ui, item: &ReferenceItem, width: f32) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 3.0, theme::current().hover);
     }
     let font = FontId::monospace(12.0);
     let mut job = egui::text::LayoutJob::default();
@@ -99,7 +99,7 @@ fn reference_row(ui: &mut egui::Ui, item: &ReferenceItem, width: f32) -> bool {
         0.0,
         TextFormat {
             font_id: font.clone(),
-            color: theme::TEXT_FAINT,
+            color: theme::current().text_faint,
             ..Default::default()
         },
     );
@@ -131,15 +131,15 @@ fn reference_row(ui: &mut egui::Ui, item: &ReferenceItem, width: f32) -> bool {
     let before: String = chars[..start].iter().collect();
     let matched: String = chars[start..end].iter().collect();
     let after: String = chars[end..].iter().collect();
-    append(&mut job, &before, theme::TEXT, normal_bg);
-    append(&mut job, &matched, theme::TEXT_BRIGHT, theme::REFERENCE_MATCH_BG);
-    append(&mut job, &after, theme::TEXT, normal_bg);
+    append(&mut job, &before, theme::current().text, normal_bg);
+    append(&mut job, &matched, theme::current().text_bright, theme::current().reference_match_bg);
+    append(&mut job, &after, theme::current().text, normal_bg);
 
     let galley = ui.fonts(|f| f.layout_job(job));
     let clip = rect.intersect(ui.clip_rect());
     ui.painter()
         .with_clip_rect(clip)
-        .galley(Pos2::new(rect.min.x + 4.0, rect.min.y + 1.0), galley, theme::TEXT);
+        .galley(Pos2::new(rect.min.x + 4.0, rect.min.y + 1.0), galley, theme::current().text);
     response.clicked()
 }
 
@@ -177,8 +177,8 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
         .fixed_pos(pos)
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme::PANEL_BG)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .fill(theme::current().panel_bg)
+                .stroke(Stroke::new(1.0_f32, theme::current().border))
                 .corner_radius(6)
                 .inner_margin(10.0)
                 .show(ui, |ui| {
@@ -188,10 +188,10 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                         ui.label(
                             RichText::new(format!("{} referencias", state.total))
                                 .font(theme::semibold(13.0))
-                                .color(theme::TEXT_LINK),
+                                .color(theme::current().text_link),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button(ui, Icon::Close, theme::TEXT_DIM) {
+                            if icon_button(ui, Icon::Close, theme::current().text_dim) {
                                 close_clicked = true;
                             }
                             if let Some(symbol) = &state.symbol {
@@ -199,7 +199,7 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                                     RichText::new(symbol)
                                         .monospace()
                                         .size(11.0)
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::current().text_dim),
                                 );
                             }
                         });
@@ -213,7 +213,7 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                             RichText::new(state.declaration_text.trim_start())
                                 .monospace()
                                 .size(12.0)
-                                .color(theme::TEXT_BRIGHT),
+                                .color(theme::current().text_bright),
                         );
                     }
                     ui.separator();
@@ -238,7 +238,7 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                                     } else {
                                         Icon::ChevronDown
                                     };
-                                    if icon_button(ui, arrow, theme::TEXT_DIM) {
+                                    if icon_button(ui, arrow, theme::current().text_dim) {
                                         if collapsed {
                                             state.collapsed.remove(&key);
                                         } else {
@@ -248,7 +248,7 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                                     let label = format!("{} ({})", relative, group.references.len());
                                     let text = RichText::new(label)
                                         .size(12.0)
-                                        .color(theme::TEXT);
+                                        .color(theme::current().text);
                                     if ui
                                         .add(egui::Label::new(text).sense(Sense::click()))
                                         .clicked()
@@ -260,7 +260,7 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                                         }
                                     }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if icon_button(ui, Icon::OpenFile, theme::TEXT_LINK) {
+                                        if icon_button(ui, Icon::OpenFile, theme::current().text_link) {
                                             if let Some(first) = group.references.first() {
                                                 outcome.action =
                                                     Some(ReferencesAction::GoTo(reference_location(
@@ -289,7 +289,7 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                         ui.label(
                             RichText::new("Se muestran las primeras 500 referencias")
                                 .size(11.0)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
                     }
                     if state.groups.len() > 1 {
@@ -301,7 +301,7 @@ pub fn show(ctx: &egui::Context, state: &mut ReferencesState) -> ReferencesOutco
                         if ui
                             .add(
                                 egui::Label::new(
-                                    RichText::new(text).size(11.5).color(theme::TEXT_LINK),
+                                    RichText::new(text).size(11.5).color(theme::current().text_link),
                                 )
                                 .sense(Sense::click()),
                             )

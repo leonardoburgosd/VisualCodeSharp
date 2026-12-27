@@ -1,6 +1,6 @@
 # Especificación 079 — Tema claro/oscuro y publicación simple de la aplicación
 
-- **Estado:** Borrador
+- **Estado:** Implementada (pendiente de smoke de UI)
 - **Fecha:** 2026-12-26
 - **Ámbito:** `crates/app/src/{theme.rs,app.rs,platform.rs}`, `README.md`, `specs/README.md`
 - **Relación con otras especificaciones:** implementa lo decidido con el usuario en la comparación con la documentación de Visual Studio («temas configurables» acotado a oscuro/claro y «publicar la aplicación» acotado a `dotnet publish` simple); el menú **Opciones del entorno** quedó fuera de alcance.

@@ -562,7 +562,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
         ui.label(
             RichText::new("Chat con IA")
                 .font(theme::semibold(12.0))
-                .color(theme::TEXT_BRIGHT),
+                .color(theme::current().text_bright),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = if state.show_config {
@@ -572,8 +572,8 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
             };
             if ui
                 .add(
-                    egui::Button::new(RichText::new(label).size(10.5).color(theme::TEXT_DIM))
-                        .fill(theme::HOVER)
+                    egui::Button::new(RichText::new(label).size(10.5).color(theme::current().text_dim))
+                        .fill(theme::current().hover)
                         .corner_radius(4.0),
                 )
                 .clicked()
@@ -587,9 +587,9 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                     egui::Button::new(
                         RichText::new("Nueva conversación")
                             .size(10.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                     )
-                    .fill(theme::HOVER)
+                    .fill(theme::current().hover)
                     .corner_radius(4.0),
                 )
                 .clicked()
@@ -613,9 +613,9 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
         0
     };
     let context_color = if percent >= 80 {
-        theme::WARN_BANNER_TEXT
+        theme::current().warn_banner_text
     } else {
-        theme::TEXT_FAINT
+        theme::current().text_faint
     };
     ui.label(
         RichText::new(format_context_indicator(
@@ -629,7 +629,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
 
     if !state.memory_notice.is_empty() {
         egui::Frame::NONE
-            .fill(theme::TAB_IDLE_BG)
+            .fill(theme::current().tab_idle_bg)
             .corner_radius(4.0)
             .inner_margin(egui::Margin::same(5))
             .show(ui, |ui| {
@@ -638,15 +638,15 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                     ui.label(
                         RichText::new(state.memory_notice.as_str())
                             .size(10.0)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Ocultar").size(10.0).color(theme::TEXT_FAINT),
+                                    RichText::new("Ocultar").size(10.0).color(theme::current().text_faint),
                                 )
-                                .fill(theme::HOVER)
+                                .fill(theme::current().hover)
                                 .corner_radius(4.0),
                             )
                             .clicked()
@@ -661,8 +661,8 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
 
     if state.confirm_new_chat {
         egui::Frame::NONE
-            .fill(theme::WARN_BANNER_BG)
-            .stroke(egui::Stroke::new(1.0_f32, theme::WARN_BANNER_BORDER))
+            .fill(theme::current().warn_banner_bg)
+            .stroke(egui::Stroke::new(1.0_f32, theme::current().warn_banner_border))
             .corner_radius(4.0)
             .inner_margin(egui::Margin::same(6))
             .show(ui, |ui| {
@@ -670,7 +670,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                 ui.label(
                     RichText::new("¿Borrar la conversación actual y su memoria guardada?")
                         .size(10.5)
-                        .color(theme::WARN_BANNER_TEXT),
+                        .color(theme::current().warn_banner_text),
                 );
                 ui.horizontal(|ui| {
                     if ui
@@ -678,7 +678,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                             egui::Button::new(
                                 RichText::new("Borrar").size(10.5).color(Color32::WHITE),
                             )
-                            .fill(theme::ERROR)
+                            .fill(theme::current().error)
                             .corner_radius(4.0),
                         )
                         .clicked()
@@ -689,9 +689,9 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Cancelar").size(10.5).color(theme::TEXT_DIM),
+                                RichText::new("Cancelar").size(10.5).color(theme::current().text_dim),
                             )
-                            .fill(theme::HOVER)
+                            .fill(theme::current().hover)
                             .corner_radius(4.0),
                         )
                         .clicked()
@@ -705,7 +705,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
 
     if state.show_config {
         egui::Frame::NONE
-            .fill(theme::IDE_BG)
+            .fill(theme::current().ide_bg)
             .corner_radius(4.0)
             .inner_margin(egui::Margin::same(6))
             .show(ui, |ui| {
@@ -713,15 +713,15 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                 ui.label(
                     RichText::new("API compatible con OpenAI")
                         .size(10.0)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                 );
-                ui.label(RichText::new("URL base").size(10.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new("URL base").size(10.0).color(theme::current().text_dim));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.config.base_url)
                         .desired_width(f32::INFINITY)
                         .font(FontId::proportional(11.0)),
                 );
-                ui.label(RichText::new("Modelo").size(10.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Modelo").size(10.0).color(theme::current().text_dim));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.config.model)
                         .desired_width(f32::INFINITY)
@@ -730,19 +730,19 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                 ui.label(
                     RichText::new("Límite de contexto (tokens)")
                         .size(10.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::current().text_dim),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut state.context_limit_input)
                         .hint_text(
                             RichText::new("Automático (vacío o 0)")
                                 .size(10.5)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         )
                         .desired_width(f32::INFINITY)
                         .font(FontId::proportional(11.0)),
                 );
-                ui.label(RichText::new("Clave de API").size(10.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Clave de API").size(10.0).color(theme::current().text_dim));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.config.api_key)
                         .password(true)
@@ -757,7 +757,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                                 .size(10.5)
                                 .color(Color32::WHITE),
                         )
-                        .fill(theme::ACCENT)
+                        .fill(theme::current().accent)
                         .corner_radius(4.0),
                     )
                     .clicked()
@@ -805,7 +805,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                         "Límite de contexto: vacío o 0 elige el automático según el modelo (mínimo 1 024 tokens); también puedes usar VCS_AI_CONTEXT_LIMIT. La clave se guarda fuera del proyecto (carpeta de configuración de la app). También puedes usar VCS_AI_API_KEY.",
                     )
                     .size(9.5)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::current().text_faint),
                 );
             });
         ui.add_space(4.0);
@@ -813,8 +813,8 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
 
     if !state.config.is_configured() {
         egui::Frame::NONE
-            .fill(theme::WARN_BANNER_BG)
-            .stroke(egui::Stroke::new(1.0_f32, theme::WARN_BANNER_BORDER))
+            .fill(theme::current().warn_banner_bg)
+            .stroke(egui::Stroke::new(1.0_f32, theme::current().warn_banner_border))
             .corner_radius(4.0)
             .inner_margin(egui::Margin::same(6))
             .show(ui, |ui| {
@@ -824,14 +824,14 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                         "Falta configurar la IA. Escribe la URL, el modelo y la clave de API para usar el chat.",
                     )
                     .size(10.5)
-                    .color(theme::WARN_BANNER_TEXT),
+                    .color(theme::current().warn_banner_text),
                 );
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Configurar IA").size(10.5).color(theme::TEXT_BRIGHT),
+                            RichText::new("Configurar IA").size(10.5).color(theme::current().text_bright),
                         )
-                        .fill(theme::HOVER)
+                        .fill(theme::current().hover)
                         .corner_radius(4.0),
                     )
                     .clicked()
@@ -866,7 +866,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
             ui.set_width(width);
             if !state.summary.trim().is_empty() {
                 egui::Frame::NONE
-                    .fill(theme::IDE_BG)
+                    .fill(theme::current().ide_bg)
                     .corner_radius(4.0)
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
@@ -874,13 +874,13 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                         ui.label(
                             RichText::new("Resumen de la conversación anterior")
                                 .font(theme::semibold(10.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
                         ui.add(
                             egui::Label::new(
                                 RichText::new(state.summary.trim())
                                     .size(10.5)
-                                    .color(theme::TEXT),
+                                    .color(theme::current().text),
                             )
                             .wrap(),
                         );
@@ -897,19 +897,19 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                         "Pide a la IA que cree archivos, corrija errores, compile o ejecute pruebas. Las ediciones sobre archivos existentes se muestran como propuesta para que las confirmes.",
                     )
                     .size(10.8)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::current().text_faint),
                 );
             }
             for message in &state.messages {
                 let (title, color, body_color) = match message.role {
-                    ChatRole::User => ("Tú", theme::ACCENT, theme::TEXT_BRIGHT),
-                    ChatRole::Assistant => ("IA", theme::SUCCESS, theme::TEXT),
+                    ChatRole::User => ("Tú", theme::current().accent, theme::current().text_bright),
+                    ChatRole::Assistant => ("IA", theme::current().success, theme::current().text),
                 };
                 egui::Frame::NONE
                     .fill(if message.role == ChatRole::User {
-                        theme::TAB_IDLE_BG
+                        theme::current().tab_idle_bg
                     } else {
-                        theme::IDE_BG
+                        theme::current().ide_bg
                     })
                     .corner_radius(4.0)
                     .inner_margin(egui::Margin::same(6))
@@ -934,8 +934,8 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
             let mut apply: Option<u64> = None;
             for proposal in &state.proposals {
                 egui::Frame::NONE
-                    .fill(theme::TAB_IDLE_BG)
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                    .fill(theme::current().tab_idle_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::current().border))
                     .corner_radius(4.0)
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
@@ -943,22 +943,22 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                         ui.label(
                             RichText::new(format!("Propuesta: {}", proposal.display_path))
                                 .font(theme::semibold(10.5))
-                                .color(theme::TEXT_BRIGHT),
+                                .color(theme::current().text_bright),
                         );
                         ui.label(
                             RichText::new(&proposal.summary)
                                 .size(10.0)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
-                        preview_block(ui, "Antes", &proposal.old_text, theme::ERROR);
-                        preview_block(ui, "Después", &proposal.new_text, theme::SUCCESS);
+                        preview_block(ui, "Antes", &proposal.old_text, theme::current().error);
+                        preview_block(ui, "Después", &proposal.new_text, theme::current().success);
                         ui.horizontal(|ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
                                         RichText::new("Aplicar").size(10.5).color(Color32::WHITE),
                                     )
-                                    .fill(theme::ACCENT)
+                                    .fill(theme::current().accent)
                                     .corner_radius(4.0),
                                 )
                                 .clicked()
@@ -970,9 +970,9 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                                     egui::Button::new(
                                         RichText::new("Descartar")
                                             .size(10.5)
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::current().text_dim),
                                     )
-                                    .fill(theme::HOVER)
+                                    .fill(theme::current().hover)
                                     .corner_radius(4.0),
                                 )
                                 .clicked()
@@ -999,7 +999,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                             state.status.as_str()
                         })
                         .size(10.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::current().text_dim),
                     );
                 });
                 ui.add_space(4.0);
@@ -1015,7 +1015,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
             .hint_text(
                 RichText::new("Escribe qué quieres crear, corregir o compilar…")
                     .size(10.8)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::current().text_faint),
             )
             .desired_rows(3)
             .desired_width(f32::INFINITY)
@@ -1029,9 +1029,9 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                     can_send,
                     egui::Button::new(RichText::new("Enviar").size(11.0).color(Color32::WHITE))
                         .fill(if can_send {
-                            theme::ACCENT
+                            theme::current().accent
                         } else {
-                            theme::HOVER
+                            theme::current().hover
                         })
                         .corner_radius(4.0),
                 )
@@ -1040,9 +1040,9 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Detener").size(11.0).color(theme::ERROR),
+                            RichText::new("Detener").size(11.0).color(theme::current().error),
                         )
-                        .fill(theme::HOVER)
+                        .fill(theme::current().hover)
                         .corner_radius(4.0),
                     )
                     .clicked()
@@ -1053,7 +1053,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
                 ui.label(
                     RichText::new("Enter envía · Shift+Enter salto de línea")
                         .size(9.5)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                 );
             }
             send
@@ -1074,7 +1074,7 @@ pub fn show_chat(ui: &mut egui::Ui, state: &mut ChatState) -> Vec<ChatUiAction> 
 fn preview_block(ui: &mut egui::Ui, title: &str, text: &str, color: Color32) {
     let preview = ellipsize_lines(text, 6);
     egui::Frame::NONE
-        .fill(theme::EDITOR_BG)
+        .fill(theme::current().editor_bg)
         .corner_radius(3.0)
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
@@ -1088,7 +1088,7 @@ fn preview_block(ui: &mut egui::Ui, title: &str, text: &str, color: Color32) {
                 egui::Label::new(
                     RichText::new(preview)
                         .font(FontId::monospace(9.5))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::current().text_dim),
                 )
                 .wrap(),
             );

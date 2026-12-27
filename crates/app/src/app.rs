@@ -36,7 +36,7 @@ use crate::runner::{
 };
 use crate::solution::{self, ExplorerNode, NodeKind, ProjectInfo, SolutionInfo};
 use crate::tabs;
-use crate::theme::{self, ERROR, INFO, SUCCESS, WARNING};
+use crate::theme;
 use crate::updater::{self, UpdateManifest, UpdateState};
 
 // ---------------------------------------------------------------------- state types
@@ -93,6 +93,7 @@ impl LogSource {
     fn for_job(kind: JobKind) -> Self {
         match kind {
             JobKind::Build
+            | JobKind::Publish
             | JobKind::Rebuild
             | JobKind::Clean
             | JobKind::Test
@@ -125,6 +126,47 @@ struct LogLine {
     source: LogSource,
     color: Color32,
     text: String,
+}
+
+/// Ajustes persistentes de la aplicación (spec 079, FR-001). Se guardan en
+/// `settings.json` dentro de la carpeta de configuración.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Settings {
+    #[serde(default)]
+    theme: String,
+}
+
+fn load_settings() -> Settings {
+    load_settings_from(&crate::platform::settings_path())
+}
+
+fn load_settings_from(path: &Path) -> Settings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(settings: &Settings) {
+    let _ = save_settings_to(&crate::platform::settings_path(), settings);
+}
+
+fn save_settings_to(path: &Path, settings: &Settings) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(settings)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,6 +292,7 @@ enum UiAction {
     ToggleOutput,
     ClearOutput,
     Build,
+    Publish,
     Rebuild,
     Clean,
     Run,
@@ -282,6 +325,8 @@ enum UiAction {
     ShowAbout,
     ShowShortcuts,
     CheckUpdates,
+    ThemeDark,
+    ThemeLight,
 }
 
 enum Pending {
@@ -494,10 +539,18 @@ pub struct App {
     // Comprobación de .NET para Roslyn/depuración/pruebas.
     dotnet_status: DotnetStatus,
     dotnet_check_job: Option<std::thread::JoinHandle<DotnetStatus>>,
+    // Tema y publicación (spec 079).
+    theme: theme::Theme,
+    publish_project_dir: Option<PathBuf>,
+    publish_buffer: String,
+    publish_output: Option<PathBuf>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
+        let settings = load_settings();
+        let initial_theme = theme::theme_from_str(&settings.theme);
+        theme::set_theme(initial_theme);
         theme::configure(&cc.egui_ctx);
         let recents = Recents::load();
         let load_texture = |name: &str, png: &[u8]| {
@@ -557,7 +610,7 @@ impl App {
             status_until: None,
             logs: vec![LogLine {
                 source: LogSource::App,
-                color: theme::TEXT_DIM,
+                color: theme::current().text_dim,
                 text: "Visual Code Sharp".into(),
             }],
             bottom_tab: BottomTab::Errors,
@@ -633,6 +686,10 @@ impl App {
             update_error: None,
             dotnet_status: DotnetStatus::Checking,
             dotnet_check_job: None,
+            theme: initial_theme,
+            publish_project_dir: None,
+            publish_buffer: String::new(),
+            publish_output: None,
         };
         app.start_update_check(&cc.egui_ctx, false);
         app.start_dotnet_check(&cc.egui_ctx);
@@ -722,13 +779,13 @@ impl App {
                         self.sidecar_status = format!("Roslyn: .NET {version} disponible");
                         self.log(
                             LogSource::Roslyn,
-                            theme::TEXT_DIM,
+                            theme::current().text_dim,
                             format!("Se encontró .NET {version} en {path}."),
                         );
                     }
                     DotnetStatus::Missing { reason } => {
                         self.sidecar_status = "Roslyn: falta .NET 10".into();
-                        self.log(LogSource::Roslyn, WARNING, reason.clone());
+                        self.log(LogSource::Roslyn, theme::current().warning, reason.clone());
                     }
                     DotnetStatus::Checking => {}
                 }
@@ -782,7 +839,7 @@ impl App {
             if manual {
                 self.log(
                     LogSource::App,
-                    WARNING,
+                    theme::current().warning,
                     "Este sistema operativo no tiene paquetes de actualización disponibles",
                 );
                 self.set_status("Actualizaciones no disponibles en este sistema");
@@ -795,7 +852,7 @@ impl App {
         if manual {
             self.log(
                 LogSource::App,
-                theme::TEXT_DIM,
+                theme::current().text_dim,
                 "Buscando actualizaciones en GitHub…",
             );
         }
@@ -807,7 +864,7 @@ impl App {
             if manual {
                 self.log(
                     LogSource::App,
-                    WARNING,
+                    theme::current().warning,
                     format!("No se pudo preparar la carpeta de comprobación: {err}"),
                 );
                 self.set_status("No se pudo comprobar si hay actualizaciones");
@@ -888,7 +945,7 @@ impl App {
                 if self.update_check_manual {
                     self.log(
                         LogSource::App,
-                        WARNING,
+                        theme::current().warning,
                         format!("No se pudo comprobar si hay actualizaciones: {err}"),
                     );
                     self.set_status("No se pudo comprobar si hay actualizaciones");
@@ -926,7 +983,7 @@ impl App {
                 if self.update_check_manual {
                     self.log(
                         LogSource::App,
-                        WARNING,
+                        theme::current().warning,
                         format!("No se pudo comprobar si hay actualizaciones: {err}"),
                     );
                     self.set_status("No se pudo comprobar si hay actualizaciones");
@@ -980,7 +1037,7 @@ impl App {
                     if manual {
                         self.log(
                             LogSource::App,
-                            WARNING,
+                            theme::current().warning,
                             "No se pudo comprobar si hay actualizaciones en GitHub",
                         );
                         self.set_status("No se pudo comprobar si hay actualizaciones");
@@ -1002,7 +1059,7 @@ impl App {
         if manual {
             self.log(
                 LogSource::App,
-                WARNING,
+                theme::current().warning,
                 "No se pudo comprobar si hay actualizaciones en GitHub",
             );
             self.set_status("No se pudo comprobar si hay actualizaciones");
@@ -1021,7 +1078,7 @@ impl App {
                 .unwrap_or_default();
             self.log(
                 LogSource::App,
-                INFO,
+                theme::current().info,
                 format!("Nueva versión disponible: v{}{}", manifest.version, size_text),
             );
             if manual {
@@ -1036,7 +1093,7 @@ impl App {
             if manual {
                 self.log(
                     LogSource::App,
-                    SUCCESS,
+                    theme::current().success,
                     format!("Ya tienes la última versión (v{installed})"),
                 );
                 self.set_status("Ya tienes la última versión");
@@ -1049,7 +1106,7 @@ impl App {
         self.update_fetch_stage = 0;
         self.update_fetch_job = None;
         self.update_error = Some(message.to_string());
-        self.log(LogSource::App, ERROR, message);
+        self.log(LogSource::App, theme::current().error, message);
         self.set_status("No se pudo actualizar la aplicación");
     }
 
@@ -1107,7 +1164,7 @@ impl App {
             .unwrap_or_default();
         self.log(
             LogSource::App,
-            theme::TEXT_DIM,
+            theme::current().text_dim,
             format!(
                 "Descargando la versión {} de Visual Code Sharp{}…",
                 manifest.version, size_text
@@ -1146,7 +1203,7 @@ impl App {
         }
         self.log(
             LogSource::App,
-            theme::TEXT_DIM,
+            theme::current().text_dim,
             "Descargando el paquete de la actualización con Git…",
         );
         self.update_fetch_stage = 2;
@@ -1195,7 +1252,7 @@ impl App {
                 Some("Actualización cancelada. Se conserva la versión actual.".to_string());
             self.log(
                 LogSource::App,
-                WARNING,
+                theme::current().warning,
                 "Actualización cancelada. Se conserva la versión actual.",
             );
             self.set_status("Actualización cancelada");
@@ -1311,7 +1368,7 @@ impl App {
                         self.update_restart_ready = true;
                         self.log(
                             LogSource::App,
-                            SUCCESS,
+                            theme::current().success,
                             format!(
                                 "Versión {} instalada correctamente. Reinicia la aplicación para aplicar las nuevas funciones.",
                                 manifest.version
@@ -1348,7 +1405,7 @@ impl App {
         }
         self.log(
             LogSource::App,
-            theme::TEXT_DIM,
+            theme::current().text_dim,
             "Extrayendo e instalando el paquete de la actualización…",
         );
         self.update_fetch_stage = 4;
@@ -1435,7 +1492,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::LAUNCH_BG)
+                    .fill(theme::current().launch_bg)
                     .inner_margin(egui::Margin::symmetric(40, 26)),
             )
             .show(ctx, |ui| {
@@ -1444,16 +1501,16 @@ impl App {
                     ui.label(
                         RichText::new("Actualizando Visual Code Sharp")
                             .font(theme::semibold(24.0))
-                            .color(theme::LAUNCH_TEXT),
+                            .color(theme::current().launch_text),
                     );
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(&subtitle)
                             .size(11.5)
                             .color(if error.is_some() {
-                                theme::ERROR
+                                theme::current().error
                             } else {
-                                theme::LAUNCH_DIM
+                                theme::current().launch_dim
                             }),
                     );
                     ui.add_space(30.0);
@@ -1466,10 +1523,10 @@ impl App {
                             ui.label(
                                 RichText::new("Descargando actualización")
                                     .font(theme::semibold(13.0))
-                                    .color(theme::LAUNCH_TEXT),
+                                    .color(theme::current().launch_text),
                             );
                             ui.add_space(6.0);
-                            progress_bar(ui, download, theme::LAUNCH_ACCENT);
+                            progress_bar(ui, download, theme::current().launch_accent);
                             ui.add_space(4.0);
                             let download_text = if download == Some(1.0) {
                                 if finished || download_phase == 4 {
@@ -1507,16 +1564,16 @@ impl App {
                             ui.label(
                                 RichText::new(download_text)
                                     .size(11.0)
-                                    .color(theme::LAUNCH_DIM),
+                                    .color(theme::current().launch_dim),
                             );
                             ui.add_space(22.0);
                             ui.label(
                                 RichText::new("Instalando actualización")
                                     .font(theme::semibold(13.0))
-                                    .color(theme::LAUNCH_TEXT),
+                                    .color(theme::current().launch_text),
                             );
                             ui.add_space(6.0);
-                            progress_bar(ui, install, theme::SUCCESS);
+                            progress_bar(ui, install, theme::current().success);
                             ui.add_space(4.0);
                             let install_text = if finished {
                                 "Instalación completada".to_string()
@@ -1528,7 +1585,7 @@ impl App {
                             ui.label(
                                 RichText::new(install_text)
                                     .size(11.0)
-                                    .color(theme::LAUNCH_DIM),
+                                    .color(theme::current().launch_dim),
                             );
                         },
                     );
@@ -1539,7 +1596,7 @@ impl App {
                                 "La nueva versión ya está instalada. Reinicia para aplicar las nuevas funciones.",
                             )
                             .size(12.0)
-                            .color(theme::LAUNCH_TEXT),
+                            .color(theme::current().launch_text),
                         );
                         ui.add_space(12.0);
                         ui.allocate_ui_with_layout(
@@ -1553,7 +1610,7 @@ impl App {
                                                 .font(theme::semibold(12.0))
                                                 .color(Color32::WHITE),
                                         )
-                                        .fill(theme::ACCENT)
+                                        .fill(theme::current().accent)
                                         .corner_radius(4.0)
                                         .min_size(Vec2::new(130.0, 30.0)),
                                     )
@@ -1566,9 +1623,9 @@ impl App {
                                         egui::Button::new(
                                             RichText::new("Más tarde")
                                                 .size(12.0)
-                                                .color(theme::LAUNCH_TEXT),
+                                                .color(theme::current().launch_text),
                                         )
-                                        .fill(theme::LAUNCH_PANEL)
+                                        .fill(theme::current().launch_panel)
                                         .corner_radius(4.0)
                                         .min_size(Vec2::new(110.0, 30.0)),
                                     )
@@ -1584,7 +1641,7 @@ impl App {
                                 "La actualización no se pudo completar. Se conserva la versión actual.",
                             )
                             .size(12.0)
-                            .color(theme::LAUNCH_TEXT),
+                            .color(theme::current().launch_text),
                         );
                         ui.add_space(12.0);
                         if ui
@@ -1594,7 +1651,7 @@ impl App {
                                         .font(theme::semibold(12.0))
                                         .color(Color32::WHITE),
                                 )
-                                .fill(theme::ACCENT)
+                                .fill(theme::current().accent)
                                 .corner_radius(4.0)
                                 .min_size(Vec2::new(130.0, 30.0)),
                             )
@@ -1608,7 +1665,7 @@ impl App {
                                 "Los proyectos abiertos se cerraron durante la actualización. No cierres este programa.",
                             )
                             .size(11.0)
-                            .color(theme::LAUNCH_DIM),
+                            .color(theme::current().launch_dim),
                         );
                         ui.add_space(12.0);
                         if ui
@@ -1616,9 +1673,9 @@ impl App {
                                 egui::Button::new(
                                     RichText::new("Cancelar actualización")
                                         .size(11.5)
-                                        .color(theme::LAUNCH_TEXT),
+                                        .color(theme::current().launch_text),
                                 )
-                                .fill(theme::LAUNCH_PANEL)
+                                .fill(theme::current().launch_panel)
                                 .corner_radius(4.0),
                             )
                             .clicked()
@@ -1674,7 +1731,7 @@ impl App {
                 ui.label(
                     RichText::new("Actualizar Visual Code Sharp")
                         .font(theme::semibold(15.0))
-                        .color(theme::TEXT_BRIGHT),
+                        .color(theme::current().text_bright),
                 );
                 ui.add_space(8.0);
                 ui.label(
@@ -1685,7 +1742,7 @@ impl App {
                         None => format!("Se descargará la {message}"),
                     })
                     .size(12.5)
-                    .color(theme::TEXT),
+                    .color(theme::current().text),
                 );
                 ui.add_space(6.0);
                 ui.label(
@@ -1693,7 +1750,7 @@ impl App {
                         "La app descargará el paquete de tu sistema, comprobará su integridad (SHA-256) e instalará los binarios nuevos. Tus soluciones recientes no se tocan.",
                     )
                     .size(11.0)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::current().text_dim),
                 );
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
@@ -1719,7 +1776,7 @@ impl App {
         let Ok(exe) = std::env::current_exe() else {
             self.log(
                 LogSource::App,
-                ERROR,
+                theme::current().error,
                 "No se pudo localizar el ejecutable para reiniciar la aplicación",
             );
             return;
@@ -1729,7 +1786,7 @@ impl App {
             Err(err) => {
                 self.log(
                     LogSource::App,
-                    ERROR,
+                    theme::current().error,
                     format!("No se pudo reiniciar la aplicación: {err}"),
                 );
                 self.set_status("No se pudo reiniciar la aplicación");
@@ -1987,7 +2044,7 @@ impl App {
             for path in created {
                 self.log(
                     LogSource::App,
-                    SUCCESS,
+                    theme::current().success,
                     format!("Chat: archivo creado {}", path.display()),
                 );
                 self.open_file(path, ctx);
@@ -2090,7 +2147,7 @@ impl App {
         });
         self.log(
             LogSource::App,
-            SUCCESS,
+            theme::current().success,
             format!("Chat: cambio aplicado en {}", proposal.display_path),
         );
         self.refresh_workspace(ctx);
@@ -2239,7 +2296,7 @@ impl App {
                 } else {
                     self.log(
                         LogSource::App,
-                        ERROR,
+                        theme::current().error,
                         format!("La ruta reciente ya no existe: {}", path.display()),
                     );
                     self.view = View::Ide;
@@ -2280,6 +2337,7 @@ impl App {
                     self.update_confirm = true;
                 }
             }
+            LaunchAction::ToggleTheme => self.toggle_theme(ctx),
             LaunchAction::DownloadDotnet => {
                 open_external_url("https://dotnet.microsoft.com/es-es/download/dotnet/10.0");
             }
@@ -2294,7 +2352,7 @@ impl App {
         if !path.exists() {
             self.log(
                 LogSource::App,
-                ERROR,
+                theme::current().error,
                 format!("No se encontró la ruta: {}", path.display()),
             );
             self.view = View::Ide;
@@ -2322,7 +2380,7 @@ impl App {
         if !path.exists() {
             self.log(
                 LogSource::App,
-                ERROR,
+                theme::current().error,
                 format!("No se encontró la ruta: {}", path.display()),
             );
             self.set_status(format!("No se encontró {}", path.display()));
@@ -2395,7 +2453,7 @@ impl App {
         self.recents.save();
         self.log(
             LogSource::App,
-            theme::TEXT,
+            theme::current().text,
             format!("Abriendo espacio de trabajo: {}", path.display()),
         );
         let solution_log = self
@@ -2416,7 +2474,7 @@ impl App {
                 )
             });
         if let Some(message) = solution_log {
-            self.log(LogSource::App, theme::TEXT_DIM, message);
+            self.log(LogSource::App, theme::current().text_dim, message);
         }
         self.set_status(format!("Abriendo {}…", recents::display_name(&path)));
 
@@ -2495,6 +2553,9 @@ impl App {
         self.build_project = None;
         self.build_diags.clear();
         self.build_then_run = false;
+        self.publish_project_dir = None;
+        self.publish_buffer.clear();
+        self.publish_output = None;
         self.audit_job = None;
         self.audit_buffer.clear();
         self.explorer = ExplorerState::default();
@@ -2521,7 +2582,7 @@ impl App {
             let reason = reason.clone();
             self.sidecar_status = "Roslyn: falta .NET 10".into();
             self.set_status("Falta .NET 10: Roslyn, depuración y pruebas no disponibles.");
-            self.log(LogSource::Roslyn, WARNING, reason);
+            self.log(LogSource::Roslyn, theme::current().warning, reason);
             self.show_output();
             return;
         }
@@ -2536,7 +2597,7 @@ impl App {
             self.sidecar_status = "Roslyn: sidecar no encontrado".into();
             self.log(
                 LogSource::Roslyn,
-                WARNING,
+                theme::current().warning,
                 "No se encontró RoslynBridge.dll. Compila src-dotnet/RoslynBridge o define VCS_SIDECAR.",
             );
             return;
@@ -2553,7 +2614,7 @@ impl App {
                 self.sidecar_status = "Roslyn: iniciando...".into();
                 self.log(
                     LogSource::Roslyn,
-                    theme::TEXT_DIM,
+                    theme::current().text_dim,
                     format!(
                         "Sidecar iniciado: {} (dotnet: {})",
                         dll.display(),
@@ -2567,7 +2628,7 @@ impl App {
                 self.sidecar_status = "Roslyn: error de arranque".into();
                 self.log(
                     LogSource::Roslyn,
-                    ERROR,
+                    theme::current().error,
                     format!("No se pudo iniciar el sidecar: {err}"),
                 );
             }
@@ -2730,7 +2791,7 @@ impl App {
                 }
                 self.log(
                     LogSource::App,
-                    theme::TEXT_DIM,
+                    theme::current().text_dim,
                     format!("Abierto: {}", norm.display()),
                 );
                 self.docs.push(doc);
@@ -2746,7 +2807,7 @@ impl App {
             Err(err) => {
                 self.log(
                     LogSource::App,
-                    ERROR,
+                    theme::current().error,
                     format!("No se pudo abrir {}: {err}", norm.display()),
                 );
                 self.set_status(format!("Error al abrir {}", norm.display()));
@@ -2791,7 +2852,7 @@ impl App {
                 self.pin_dirty_preview();
                 self.log(
                     LogSource::App,
-                    theme::TEXT_DIM,
+                    theme::current().text_dim,
                     format!("Abierto: {}", norm.display()),
                 );
                 let insert_at = tabs::pinned_insert_index(
@@ -2811,7 +2872,7 @@ impl App {
             Err(err) => {
                 self.log(
                     LogSource::App,
-                    ERROR,
+                    theme::current().error,
                     format!("No se pudo abrir {}: {err}", norm.display()),
                 );
                 self.set_status(format!("Error al abrir {}", norm.display()));
@@ -2870,7 +2931,7 @@ impl App {
         match self.docs[idx].save() {
             Ok(()) => {
                 let message = format!("Guardado: {}", path.display());
-                self.log(LogSource::App, theme::TEXT_DIM, message);
+                self.log(LogSource::App, theme::current().text_dim, message);
                 self.set_status(format!("Guardado {}", path.display()));
                 if let Some(root) = self.workspace_root() {
                     self.spawn_git_status(root);
@@ -2878,7 +2939,7 @@ impl App {
             }
             Err(err) => {
                 let message = format!("Error al guardar {}: {err}", path.display());
-                self.log(LogSource::App, ERROR, message);
+                self.log(LogSource::App, theme::current().error, message);
                 self.set_status(format!("Error al guardar {}", path.display()));
             }
         }
@@ -2891,11 +2952,11 @@ impl App {
                 match self.docs[idx].save() {
                     Ok(()) => {
                         let message = format!("Guardado: {}", path.display());
-                        self.log(LogSource::App, theme::TEXT_DIM, message);
+                        self.log(LogSource::App, theme::current().text_dim, message);
                     }
                     Err(err) => {
                         let message = format!("Error al guardar {}: {err}", path.display());
-                        self.log(LogSource::App, ERROR, message);
+                        self.log(LogSource::App, theme::current().error, message);
                     }
                 }
             }
@@ -2938,7 +2999,7 @@ impl App {
                 self.completion_seq += 1;
                 self.log(
                     LogSource::App,
-                    theme::TEXT,
+                    theme::current().text,
                     format!("Guardado como: {}", target.display()),
                 );
                 self.set_status(format!("Guardado como {}", target.display()));
@@ -2951,7 +3012,7 @@ impl App {
             Err(err) => {
                 self.log(
                     LogSource::App,
-                    ERROR,
+                    theme::current().error,
                     format!("Error al guardar como {}: {err}", target.display()),
                 );
             }
@@ -3966,6 +4027,9 @@ impl App {
             }
             UiAction::ClearOutput => self.logs.clear(),
             UiAction::Build => self.start_build(JobKind::Build, None, false),
+            UiAction::Publish => self.start_publish(),
+            UiAction::ThemeDark => self.apply_theme(theme::Theme::Dark, ctx),
+            UiAction::ThemeLight => self.apply_theme(theme::Theme::Light, ctx),
             UiAction::Rebuild => self.start_build(JobKind::Rebuild, None, false),
             UiAction::Clean => self.start_build(JobKind::Clean, None, false),
             UiAction::Run => self.run_project(),
@@ -4053,8 +4117,8 @@ impl App {
             UiAction::ShowShortcuts => {
                 self.log(
                     LogSource::App,
-                    theme::TEXT_DIM,
-                    "Atajos: Ctrl+O abrir archivo · Ctrl+Shift+O abrir solución · Ctrl+Alt+O abrir carpeta · Ctrl+S guardar · Ctrl+Shift+S guardar todo · Ctrl+Z/Ctrl+Y deshacer/rehacer · Ctrl+F buscar · Ctrl+H reemplazar · F3 buscar siguiente · F12 ir a definición · Shift+F12 buscar todas las referencias · Ctrl+K, Ctrl+D dar formato al documento · Ctrl+G ir a línea · Ctrl+Space IntelliSense · Ctrl+Shift+B compilar · F5 ejecutar · Shift+F5 detener · Ctrl+Alt+L explorador · Ctrl+Tab siguiente documento",
+                    theme::current().text_dim,
+                    "Atajos: Ctrl+O abrir archivo · Ctrl+Shift+O abrir solución · Ctrl+Alt+O abrir carpeta · Ctrl+S guardar · Ctrl+Shift+S guardar todo · Ctrl+Z/Ctrl+Y deshacer/rehacer · Ctrl+F buscar · Ctrl+H reemplazar · F3 buscar siguiente · F12 ir a definición · Shift+F12 buscar todas las referencias · Ctrl+K, Ctrl+D dar formato al documento · Ctrl+G ir a línea · Ctrl+Space IntelliSense · Ctrl+Shift+B compilar · Ctrl+Shift+P publicar · F5 ejecutar · Shift+F5 detener · Ctrl+Alt+L explorador · Ctrl+Tab siguiente documento",
                 );
                 self.show_output();
                 self.set_status("Atajos de teclado mostrados en Salida");
@@ -4069,7 +4133,7 @@ impl App {
                 ConfirmKind::CloseTab(idx) => {
                     if let Some(doc) = self.docs.get_mut(idx) {
                         if let Err(err) = doc.save() {
-                            self.log(LogSource::App, ERROR, format!("Error al guardar: {err}"));
+                            self.log(LogSource::App, theme::current().error, format!("Error al guardar: {err}"));
                             return;
                         }
                     }
@@ -4107,7 +4171,7 @@ impl App {
             } else {
                 format!("{} {}", program.display(), args.join(" "))
             };
-            self.log(source, theme::ACCENT_BLUE, format!("> {command}"));
+            self.log(source, theme::current().accent_blue, format!("> {command}"));
         }
         match self
             .runner
@@ -4122,7 +4186,7 @@ impl App {
             Err(err) => {
                 self.log(
                     source,
-                    ERROR,
+                    theme::current().error,
                     format!("No se pudo iniciar «{label}»: {err}"),
                 );
                 if !background {
@@ -4157,6 +4221,104 @@ impl App {
         sol.projects.first().map(|p| p.path.clone())
     }
 
+    /// Aplica y guarda el tema elegido (spec 079, FR-001). Repinta toda la UI
+    /// al instante, incluida la ventana de inicio.
+    fn apply_theme(&mut self, theme: theme::Theme, ctx: &egui::Context) {
+        self.theme = theme;
+        theme::set_theme(theme);
+        theme::apply_visuals(ctx);
+        save_settings(&Settings {
+            theme: theme.as_str().to_string(),
+        });
+        ctx.request_repaint();
+        self.notify_status(match theme {
+            theme::Theme::Light => "Tema claro aplicado",
+            theme::Theme::Dark => "Tema oscuro aplicado",
+        });
+    }
+
+    fn toggle_theme(&mut self, ctx: &egui::Context) {
+        let next = if self.theme == theme::Theme::Light {
+            theme::Theme::Dark
+        } else {
+            theme::Theme::Light
+        };
+        self.apply_theme(next, ctx);
+    }
+
+    /// Argumentos de `dotnet publish` para publicar el proyecto de inicio
+    /// (spec 079, FR-002).
+    fn publish_args(target: &Path) -> Vec<String> {
+        vec![
+            "publish".to_string(),
+            target.to_string_lossy().to_string(),
+            "-c".to_string(),
+            "Release".to_string(),
+            "--nologo".to_string(),
+        ]
+    }
+
+    /// **Compilar -> Publicar solución** (spec 079, FR-002).
+    fn start_publish(&mut self) {
+        if self.workspace.is_none() {
+            self.set_status("Abre una solución o proyecto para publicar");
+            return;
+        }
+        let Some(project) = self.startup_project_info() else {
+            self.log(
+                LogSource::Build,
+                theme::current().warning,
+                "No hay proyecto de inicio para publicar",
+            );
+            self.set_status("No hay proyecto de inicio para publicar");
+            return;
+        };
+        self.publish_output = None;
+        self.publish_buffer.clear();
+        self.publish_project_dir = Some(project.directory.clone());
+        self.build_diags.clear();
+        self.show_output();
+        let args = Self::publish_args(&project.path);
+        let cwd = self.workspace_root();
+        if self
+            .spawn_dotnet(JobKind::Publish, "Publicar", args, cwd, None)
+            .is_none()
+        {
+            self.publish_project_dir = None;
+        }
+    }
+
+    /// Resultado de la publicación: guarda la carpeta de salida y la muestra
+    /// en Salida y en la barra de estado (spec 079, FR-002).
+    fn finish_publish(&mut self, success: bool, cancelled: bool) {
+        if cancelled {
+            self.set_status("Publicación cancelada");
+            return;
+        }
+        if !success {
+            self.show_errors();
+            self.set_status("Publicación con errores");
+            return;
+        }
+        let dir = extract_publish_dir(&self.publish_buffer)
+            .or_else(|| fallback_publish_dir(self.publish_project_dir.as_deref()));
+        match dir {
+            Some(dir) => {
+                self.log(
+                    LogSource::Build,
+                    theme::current().success,
+                    format!("Carpeta de publicación: {}", dir.display()),
+                );
+                self.show_output();
+                self.publish_output = Some(dir.clone());
+                self.notify_status(format!("Publicación completada: {}", dir.display()));
+            }
+            None => {
+                self.notify_status("Publicación completada");
+            }
+        }
+    }
+
     fn start_build(&mut self, kind: JobKind, target_override: Option<PathBuf>, then_run: bool) {
         if self.workspace.is_none() {
             self.set_status("Abre una solución o carpeta para compilar");
@@ -4166,7 +4328,7 @@ impl App {
         let Some(target) = target else {
             self.log(
                 LogSource::Build,
-                WARNING,
+                theme::current().warning,
                 "No hay ningún proyecto C# en el espacio de trabajo",
             );
             self.set_status("No hay proyectos para compilar");
@@ -4226,7 +4388,7 @@ impl App {
         let Some(project) = self.startup_project_info() else {
             self.log(
                 LogSource::Run,
-                WARNING,
+                theme::current().warning,
                 "No hay ningún proyecto de inicio ejecutable",
             );
             self.set_status("No hay proyecto de inicio");
@@ -4236,7 +4398,7 @@ impl App {
         if project.use_maui && project.is_android_capable() {
             self.log(
                 LogSource::Run,
-                INFO,
+                theme::current().info,
                 "Proyecto MAUI Android detectado: para ejecutarlo en un emulador abre Herramientas > Emulador de Android.",
             );
         }
@@ -4256,7 +4418,7 @@ impl App {
                     Some(run::RunBrowser::start(path, fallback, Instant::now()));
                 self.log(
                     LogSource::Run,
-                    INFO,
+                    theme::current().info,
                     format!(
                         "Ejecutando {} (aplicación web); el navegador se abrirá cuando el servidor esté listo.",
                         project.name
@@ -4266,7 +4428,7 @@ impl App {
             run::RunMode::Desktop => {
                 self.log(
                     LogSource::Run,
-                    INFO,
+                    theme::current().info,
                     format!("Iniciando {} (aplicación de escritorio)…", project.name),
                 );
             }
@@ -4300,12 +4462,12 @@ impl App {
         {
             self.log(
                 LogSource::Run,
-                INFO,
+                theme::current().info,
                 format!("Ejecutando {} en una consola del sistema…", project.name),
             );
             self.log(
                 LogSource::Run,
-                theme::ACCENT_BLUE,
+                theme::current().accent_blue,
                 format!("> cmd.exe /k {}", rel.display()),
             );
             let args = vec!["/k".to_string(), rel.to_string_lossy().to_string()];
@@ -4324,7 +4486,7 @@ impl App {
                 Err(err) => {
                     self.log(
                         LogSource::Run,
-                        WARNING,
+                        theme::current().warning,
                         format!("No se pudo abrir la consola del sistema: {err}"),
                     );
                     false
@@ -4373,7 +4535,7 @@ impl App {
                 {
                     self.log(
                         LogSource::Run,
-                        INFO,
+                        theme::current().info,
                         format!("Ejecutando {} en una terminal del sistema…", project.name),
                     );
                     self.set_status(format!("Ejecutando {}…", project.name));
@@ -4415,7 +4577,7 @@ impl App {
         browser.opened = true;
         self.log(
             LogSource::Run,
-            INFO,
+            theme::current().info,
             format!("Abriendo en el navegador: {url}"),
         );
         open_external_url(&url);
@@ -4430,7 +4592,7 @@ impl App {
         if self.startup_project_info().is_none() {
             self.log(
                 LogSource::Run,
-                WARNING,
+                theme::current().warning,
                 "No se encontró un proyecto de inicio ejecutable",
             );
             self.set_status("No hay proyecto de inicio");
@@ -4485,7 +4647,7 @@ impl App {
             self.status = previous_status;
             self.log(
                 LogSource::Audit,
-                theme::TEXT_DIM,
+                theme::current().text_dim,
                 "Analizando paquetes NuGet en busca de vulnerabilidades conocidas…",
             );
         }
@@ -4532,7 +4694,7 @@ impl App {
         let Some(path) = self.project_for_name(project) else {
             self.log(
                 LogSource::Audit,
-                ERROR,
+                theme::current().error,
                 format!("No se encontró el proyecto {project}"),
             );
             return;
@@ -4558,7 +4720,7 @@ impl App {
         self.show_output();
         self.log(
             LogSource::Android,
-            INFO,
+            theme::current().info,
             "Instalando la carga de trabajo .NET MAUI (puede requerir permisos de administrador)…",
         );
         let args = vec![
@@ -4695,7 +4857,7 @@ impl App {
         let Some(refresh_bat) = sdk_tool(&sdk, "avdmanager") else {
             self.log(
                 LogSource::Android,
-                ERROR,
+                theme::current().error,
                 "avdmanager no está instalado. Instala las herramientas de línea de comandos de Android.",
             );
             self.set_status("Faltan las herramientas de Android");
@@ -4749,7 +4911,7 @@ impl App {
         let Some(sdk) = self.emulator_sdk.clone() else {
             self.log(
                 LogSource::Android,
-                ERROR,
+                theme::current().error,
                 "No se encontró el SDK de Android. Instala las herramientas de línea de comandos y define ANDROID_HOME.",
             );
             self.set_status("SDK de Android no encontrado");
@@ -4758,7 +4920,7 @@ impl App {
         let Some(bat) = sdk_tool(&sdk, "sdkmanager") else {
             self.log(
                 LogSource::Android,
-                ERROR,
+                theme::current().error,
                 "sdkmanager no está instalado. Instala las herramientas de línea de comandos de Android.",
             );
             self.set_status("Faltan las herramientas de Android");
@@ -4811,7 +4973,7 @@ impl App {
         }
         self.log(
             LogSource::App,
-            theme::TEXT,
+            theme::current().text,
             format!(
                 "Creando proyecto '{}' ({}) en {}",
                 request.name,
@@ -4822,7 +4984,7 @@ impl App {
         if request.template.requires_maui_workload() {
             self.log(
                 LogSource::Android,
-                INFO,
+                theme::current().info,
                 "La plantilla MAUI requiere la carga de trabajo 'maui'. Si la compilación falla, instálala desde Herramientas > Emulador de Android.",
             );
         }
@@ -4865,7 +5027,7 @@ impl App {
                 1 => format!("No se pudo crear la solución para {name}"),
                 _ => format!("No se pudo agregar el proyecto {name} a la solución"),
             };
-            self.log(LogSource::App, ERROR, message);
+            self.log(LogSource::App, theme::current().error, message);
             self.set_status("Error al crear el proyecto");
             self.show_output();
             return;
@@ -4880,7 +5042,7 @@ impl App {
                 if !chain.project_file.exists() {
                     self.log(
                         LogSource::App,
-                        ERROR,
+                        theme::current().error,
                         format!(
                             "No se encontró el archivo de proyecto en {}",
                             chain.project_dir.display()
@@ -4916,7 +5078,7 @@ impl App {
                 let Some(sln) = sln else {
                     self.log(
                         LogSource::App,
-                        ERROR,
+                        theme::current().error,
                         format!(
                             "No se encontró el archivo de solución en {}",
                             chain.solution_dir.display()
@@ -4949,7 +5111,7 @@ impl App {
                 let name = chain.request.name.clone();
                 self.log(
                     LogSource::App,
-                    SUCCESS,
+                    theme::current().success,
                     format!("Proyecto '{name}' creado correctamente"),
                 );
                 if chain.open_in_new_instance {
@@ -4966,7 +5128,7 @@ impl App {
                                 Err(err) => {
                                     self.log(
                                         LogSource::App,
-                                        ERROR,
+                                        theme::current().error,
                                         format!("No se pudo abrir la nueva ventana: {err}"),
                                     );
                                     self.set_status("No se pudo abrir el proyecto nuevo");
@@ -4976,7 +5138,7 @@ impl App {
                         Err(err) => {
                             self.log(
                                 LogSource::App,
-                                ERROR,
+                                theme::current().error,
                                 format!("No se pudo localizar el ejecutable: {err}"),
                             );
                             self.set_status("No se pudo abrir el proyecto nuevo");
@@ -5001,7 +5163,7 @@ impl App {
         self.show_output();
         self.log(
             LogSource::Git,
-            theme::TEXT,
+            theme::current().text,
             format!("Clonando {} en {}", request.url, request.path.display()),
         );
         let id = self.spawn_job(
@@ -5033,7 +5195,7 @@ impl App {
             self.open_workspace(path, ctx, None);
             self.log(
                 LogSource::Git,
-                SUCCESS,
+                theme::current().success,
                 "Repositorio clonado y abierto en el IDE",
             );
         } else {
@@ -5063,10 +5225,10 @@ impl App {
                     Pending::Initialize => match result {
                         Ok(_) => {
                             self.sidecar_status = "Roslyn: listo".into();
-                            self.log(LogSource::Roslyn, theme::TEXT_DIM, "Sidecar inicializado");
+                            self.log(LogSource::Roslyn, theme::current().text_dim, "Sidecar inicializado");
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, ERROR, format!("initialize: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().error, format!("initialize: {err}"));
                         }
                     },
                     Pending::OpenWorkspace { root } => {
@@ -5085,13 +5247,13 @@ impl App {
                                     if let Some(message) = &info.message {
                                         self.log(
                                             LogSource::Roslyn,
-                                            theme::TEXT_DIM,
+                                            theme::current().text_dim,
                                             format!("Workspace: {message}"),
                                         );
                                     }
                                     self.log(
                                         LogSource::Roslyn,
-                                        theme::TEXT_DIM,
+                                        theme::current().text_dim,
                                         format!(
                                             "Workspace cargado: {} proyecto(s) [{}], {} documento(s)",
                                             info.projects.len(),
@@ -5120,7 +5282,7 @@ impl App {
                                 self.sidecar_status = "Roslyn: error".into();
                                 self.log(
                                     LogSource::Roslyn,
-                                    ERROR,
+                                    theme::current().error,
                                     format!("workspace/open: {err}"),
                                 );
                                 if !self.runner.is_active() {
@@ -5133,7 +5295,7 @@ impl App {
                         if let Err(err) = result {
                             self.log(
                                 LogSource::Roslyn,
-                                WARNING,
+                                theme::current().warning,
                                 format!("didOpen {}: {err}", path.display()),
                             );
                         } else {
@@ -5173,7 +5335,7 @@ impl App {
                             Err(err) => {
                                 self.log(
                                     LogSource::Roslyn,
-                                    WARNING,
+                                    theme::current().warning,
                                     format!("completion: {err}"),
                                 );
                                 self.completion = None;
@@ -5203,7 +5365,7 @@ impl App {
                                 if parsed.locations.len() > 1 {
                                     self.log(
                                         LogSource::Roslyn,
-                                        theme::TEXT_DIM,
+                                        theme::current().text_dim,
                                         format!(
                                             "Definición con {} ubicaciones; se muestra la primera",
                                             parsed.locations.len()
@@ -5218,7 +5380,7 @@ impl App {
                                 let message = format!(
                                     "«{symbol}» está definido en metadatos; no hay un archivo fuente en la solución"
                                 );
-                                self.log(LogSource::Roslyn, theme::TEXT_DIM, message.clone());
+                                self.log(LogSource::Roslyn, theme::current().text_dim, message.clone());
                                 self.set_status(message);
                             } else {
                                 let message = match parsed.reason.as_deref() {
@@ -5243,7 +5405,7 @@ impl App {
                         Err(err) => {
                             self.log(
                                 LogSource::Roslyn,
-                                WARNING,
+                                theme::current().warning,
                                 format!("definition: {err}"),
                             );
                             self.set_status("No se pudo obtener la definición del símbolo");
@@ -5268,7 +5430,7 @@ impl App {
                                     if self.lens_logged.insert(key.clone()) {
                                         self.log(
                                             LogSource::Roslyn,
-                                            theme::TEXT_DIM,
+                                            theme::current().text_dim,
                                             format!(
                                                 "Sin CodeLens para {}: {reason}",
                                                 path.display()
@@ -5286,7 +5448,7 @@ impl App {
                                 if self.lens_logged.insert(key.clone()) {
                                     self.log(
                                         LogSource::Roslyn,
-                                        WARNING,
+                                        theme::current().warning,
                                         format!(
                                             "codeLens {}: {err}",
                                             path.display()
@@ -5346,7 +5508,7 @@ impl App {
                                     };
                                     self.log(
                                         LogSource::Roslyn,
-                                        theme::TEXT_DIM,
+                                        theme::current().text_dim,
                                         message.clone(),
                                     );
                                     self.set_status(message);
@@ -5386,7 +5548,7 @@ impl App {
                             Err(err) => {
                                 self.log(
                                     LogSource::Roslyn,
-                                    WARNING,
+                                    theme::current().warning,
                                     format!("references: {err}"),
                                 );
                                 self.set_status("No se pudieron obtener las referencias");
@@ -5457,7 +5619,7 @@ impl App {
                         Err(err) => {
                             self.log(
                                 LogSource::Roslyn,
-                                WARNING,
+                                theme::current().warning,
                                 format!("formatting: {err}"),
                             );
                             self.set_status("No se pudo dar formato al documento");
@@ -5501,7 +5663,7 @@ impl App {
                             }
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, WARNING, format!("cleanup: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().warning, format!("cleanup: {err}"));
                             self.notify_status("No se pudo limpiar el documento");
                         }
                     },
@@ -5517,7 +5679,7 @@ impl App {
                             }
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, WARNING, format!("codeAction: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().warning, format!("codeAction: {err}"));
                             self.notify_status("No se pudieron obtener acciones rápidas");
                         }
                     },
@@ -5547,7 +5709,7 @@ impl App {
                             self.open_dialog(Dialog::RenameSymbol);
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, WARNING, format!("prepareRename: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().warning, format!("prepareRename: {err}"));
                             self.notify_status("No se pudo preparar el renombrado");
                         }
                     },
@@ -5565,7 +5727,7 @@ impl App {
                             self.apply_file_edits_batch(&parsed.files, "Renombrado de símbolo", ctx);
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, WARNING, format!("rename: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().warning, format!("rename: {err}"));
                             self.notify_status("No se pudo renombrar el símbolo");
                         }
                     },
@@ -5612,7 +5774,7 @@ impl App {
                             }
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, WARNING, format!("peek definition: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().warning, format!("peek definition: {err}"));
                             self.notify_status("No se pudo obtener la definición");
                         }
                     },
@@ -5627,7 +5789,7 @@ impl App {
                             self.bottom_visible = true;
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, WARNING, format!("incomingCalls: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().warning, format!("incomingCalls: {err}"));
                         }
                     },
                     Pending::OutgoingCalls => match result {
@@ -5640,7 +5802,7 @@ impl App {
                             self.call_hierarchy.outgoing = parsed.calls;
                         }
                         Err(err) => {
-                            self.log(LogSource::Roslyn, WARNING, format!("outgoingCalls: {err}"));
+                            self.log(LogSource::Roslyn, theme::current().warning, format!("outgoingCalls: {err}"));
                         }
                     },
                 }
@@ -5668,7 +5830,7 @@ impl App {
                         .unwrap_or_default();
                     self.log(
                         LogSource::Roslyn,
-                        theme::TEXT_DIM,
+                        theme::current().text_dim,
                         format!("[roslyn/{level}] {message}"),
                     );
                 }
@@ -5680,7 +5842,7 @@ impl App {
                 self.sidecar = None;
                 self.log(
                     LogSource::Roslyn,
-                    WARNING,
+                    theme::current().warning,
                     "El sidecar Roslyn terminó inesperadamente",
                 );
             }
@@ -5711,7 +5873,7 @@ impl App {
                 self.audit_buffer.push_str(&line);
                 self.audit_buffer.push('\n');
                 if stderr {
-                    self.log_process_line(source, WARNING, &line);
+                    self.log_process_line(source, theme::current().warning, &line);
                 }
                 return;
             }
@@ -5736,12 +5898,19 @@ impl App {
                 return;
             }
             JobKind::Run => self.observe_run_output(&line),
+            JobKind::Publish => {
+                self.publish_buffer.push_str(&line);
+                self.publish_buffer.push('\n');
+            }
             _ => {}
         }
         if line.trim().is_empty() {
             return;
         }
-        if matches!(kind, JobKind::Build | JobKind::Rebuild | JobKind::Test) {
+        if matches!(
+            kind,
+            JobKind::Build | JobKind::Rebuild | JobKind::Test | JobKind::Publish
+        ) {
             if let Some(diag) = runner::parse_build_line(&line) {
                 self.build_diags.push(diag);
                 if self.build_diags.len() > 500 {
@@ -5775,16 +5944,16 @@ impl App {
         );
         if !quiet {
             if cancelled {
-                self.log(source, WARNING, format!("{label}: cancelado"));
+                self.log(source, theme::current().warning, format!("{label}: cancelado"));
             } else if success {
-                self.log(source, SUCCESS, format!("{label}: completado correctamente"));
+                self.log(source, theme::current().success, format!("{label}: completado correctamente"));
             } else if !git_not_repo {
                 let code_text = code
                     .map(|c| format!(" (código {c})"))
                     .unwrap_or_default();
                 self.log(
                     source,
-                    ERROR,
+                    theme::current().error,
                     format!("{label}: finalizó con errores{code_text}"),
                 );
             }
@@ -5808,6 +5977,7 @@ impl App {
                     self.set_status("Compilación correcta");
                 }
             }
+            JobKind::Publish => self.finish_publish(success, cancelled),
             JobKind::Rebuild => {
                 if success {
                     self.set_status("Recompilación correcta");
@@ -5863,7 +6033,7 @@ impl App {
                     self.refresh_after_audit = true;
                     self.log(
                         LogSource::Audit,
-                        theme::TEXT_DIM,
+                        theme::current().text_dim,
                         "Paquete actualizado. Volviendo a analizar las vulnerabilidades…",
                     );
                     self.spawn_audit();
@@ -5916,8 +6086,8 @@ impl App {
                     .filter(|line| {
                         !line.is_empty()
                             && !line.starts_with('[')
-                            && !line.starts_with("INFO")
-                            && !line.starts_with("WARNING")
+                            && !line.starts_with("theme::current().info")
+                            && !line.starts_with("theme::current().warning")
                     })
                     .map(str::to_string)
                     .collect();
@@ -5981,7 +6151,7 @@ impl App {
         if !success && !has_json && packages.is_empty() {
             self.log(
                 LogSource::Audit,
-                ERROR,
+                theme::current().error,
                 "No se pudo completar la auditoría de paquetes NuGet",
             );
             self.set_status("Error en la auditoría NuGet");
@@ -6003,14 +6173,14 @@ impl App {
         if unique_count == 0 {
             self.log(
                 LogSource::Audit,
-                SUCCESS,
+                theme::current().success,
                 "Auditoría NuGet: no se encontraron paquetes vulnerables conocidos",
             );
             self.set_status("Auditoría NuGet completada: sin vulnerabilidades conocidas");
         } else {
             self.log(
                 LogSource::Audit,
-                WARNING,
+                theme::current().warning,
                 format!(
                     "Auditoría NuGet: {unique_count} paquete(s) con vulnerabilidades conocidas. Revisa Herramientas > Administrar paquetes NuGet."
                 ),
@@ -6057,7 +6227,7 @@ impl App {
             .as_ref()
             .map(|ws| format!("Explorador actualizado: {}", ws.root.display()));
         if let Some(message) = message {
-            self.log(LogSource::App, theme::TEXT_DIM, message);
+            self.log(LogSource::App, theme::current().text_dim, message);
         }
         if let Some(root) = self.workspace_root() {
             self.spawn_git_status(root);
@@ -6131,6 +6301,7 @@ impl App {
             check(cmd, egui::Key::G, UiAction::GoToLine);
             check(cmd, egui::Key::Space, UiAction::RequestCompletion);
             check(cmd_shift, egui::Key::B, UiAction::Build);
+            check(cmd_shift, egui::Key::P, UiAction::Publish);
             let debug_stopped = self
                 .debugger
                 .as_ref()
@@ -6206,7 +6377,7 @@ impl App {
         egui::TopBottomPanel::top("vcs_menu")
             .exact_height(MENU_BAR_HEIGHT)
             .frame(
-                egui::Frame::NONE.fill(theme::MENU_BG).inner_margin(egui::Margin {
+                egui::Frame::NONE.fill(theme::current().menu_bg).inner_margin(egui::Margin {
                     left: 6,
                     right: 0,
                     top: 0,
@@ -6244,17 +6415,17 @@ impl App {
                     visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
                     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
                     visuals.widgets.inactive.fg_stroke =
-                        Stroke::new(1.0_f32, theme::MENU_TEXT);
-                    visuals.widgets.hovered.weak_bg_fill = theme::MENU_ITEM_HOVER;
-                    visuals.widgets.hovered.bg_fill = theme::MENU_ITEM_HOVER;
+                        Stroke::new(1.0_f32, theme::current().menu_text);
+                    visuals.widgets.hovered.weak_bg_fill = theme::current().menu_item_hover;
+                    visuals.widgets.hovered.bg_fill = theme::current().menu_item_hover;
                     visuals.widgets.hovered.bg_stroke = Stroke::NONE;
                     visuals.widgets.hovered.fg_stroke =
-                        Stroke::new(1.0_f32, theme::TEXT_BRIGHT);
+                        Stroke::new(1.0_f32, theme::current().text_bright);
                     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(5);
-                    visuals.widgets.open.weak_bg_fill = theme::MENU_ITEM_HOVER;
+                    visuals.widgets.open.weak_bg_fill = theme::current().menu_item_hover;
                     visuals.widgets.open.bg_stroke = Stroke::NONE;
                     visuals.widgets.open.fg_stroke =
-                        Stroke::new(1.0_f32, theme::TEXT_BRIGHT);
+                        Stroke::new(1.0_f32, theme::current().text_bright);
                     visuals.widgets.open.corner_radius = egui::CornerRadius::same(5);
                 }
 
@@ -6295,7 +6466,7 @@ impl App {
                             Color32::WHITE,
                         );
                     } else {
-                        icons::paint(ui.painter(), image_rect, Icon::VSLogo, theme::ACCENT);
+                        icons::paint(ui.painter(), image_rect, Icon::VSLogo, theme::current().accent);
                     }
                     tracked_menu_button(ui, RichText::new("Archivo").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(290.0);
@@ -6396,6 +6567,8 @@ impl App {
                         menu_action(ui, "Recompilar solución", "", UiAction::Rebuild, actions);
                         menu_action(ui, "Limpiar solución", "", UiAction::Clean, actions);
                         ui.separator();
+                        menu_action(ui, "Publicar solución", "Ctrl+Shift+P", UiAction::Publish, actions);
+                        ui.separator();
                         menu_action(ui, "Ejecutar pruebas", "", UiAction::Test, actions);
                     });
                     tracked_menu_button(ui, RichText::new("Depurar").size(12.5), &mut menus_right, |ui| {
@@ -6463,6 +6636,22 @@ impl App {
                                 ui.close_menu();
                             }
                         });
+                        ui.menu_button("Tema", |ui| {
+                            if ui
+                                .selectable_label(self.theme == theme::Theme::Dark, "Oscuro")
+                                .clicked()
+                            {
+                                actions.push(UiAction::ThemeDark);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .selectable_label(self.theme == theme::Theme::Light, "Claro")
+                                .clicked()
+                            {
+                                actions.push(UiAction::ThemeLight);
+                                ui.close_menu();
+                            }
+                        });
                         menu_action(ui, "Cambios de Git...", "", UiAction::OpenGit, actions);
                     });
                     tracked_menu_button(ui, RichText::new("Extensiones").size(12.5), &mut menus_right, |ui| {
@@ -6515,9 +6704,9 @@ impl App {
             .exact_height(36.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::TOOLBAR_BG)
+                    .fill(theme::current().toolbar_bg)
                     .inner_margin(egui::Margin::symmetric(6, 4))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
+                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -6550,6 +6739,16 @@ impl App {
                     }
                     if icons::button(ui, Icon::Clean, "Limpiar solución", workspace_open).clicked() {
                         actions.push(UiAction::Clean);
+                    }
+                    if icons::button(
+                        ui,
+                        Icon::Upload,
+                        "Publicar solución (Ctrl+Shift+P)",
+                        workspace_open,
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::Publish);
                     }
                     toolbar_sep(ui);
                     if icons::button(ui, Icon::Play, "Iniciar depuración (F5)", workspace_open).clicked() {
@@ -6606,7 +6805,7 @@ impl App {
                     toolbar_sep(ui);
                     egui::ComboBox::from_id_salt("vcs_config_combo")
                         .width(82.0)
-                        .selected_text(RichText::new(&self.config).size(11.5).color(theme::TEXT))
+                        .selected_text(RichText::new(&self.config).size(11.5).color(theme::current().text))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.config, "Debug".into(), "Debug");
                             ui.selectable_value(&mut self.config, "Release".into(), "Release");
@@ -6632,11 +6831,11 @@ impl App {
                                 .hint_text(
                                     RichText::new("Buscar (Ctrl+Q)")
                                         .size(11.0)
-                                        .color(theme::TEXT_FAINT),
+                                        .color(theme::current().text_faint),
                                 )
                                 .font(FontId::proportional(11.5))
-                                .text_color(theme::TEXT)
-                                .background_color(theme::IDE_BG)
+                                .text_color(theme::current().text)
+                                .background_color(theme::current().ide_bg)
                                 .margin(egui::Margin::symmetric(6, 3)),
                         );
                         if response.lost_focus()
@@ -6802,7 +7001,7 @@ impl eframe::App for App {
                     .width_range(190.0..=560.0)
                     .frame(
                         egui::Frame::NONE
-                            .fill(theme::PANEL_BG)
+                            .fill(theme::current().panel_bg)
                             .inner_margin(egui::Margin::symmetric(6, 6)),
                     )
                     .show(ctx, |ui| {
@@ -6810,12 +7009,12 @@ impl eframe::App for App {
                         egui::TopBottomPanel::bottom("vcs_panel_tabs")
                             .exact_height(26.0)
                             .show_separator_line(false)
-                            .frame(egui::Frame::NONE.fill(theme::TAB_INACTIVE_BG))
+                            .frame(egui::Frame::NONE.fill(theme::current().tab_inactive_bg))
                             .show_inside(ui, |ui| {
                                 explorer::show_tabs(ui, &mut self.explorer);
                             });
                         egui::CentralPanel::default()
-                            .frame(egui::Frame::NONE.fill(theme::PANEL_BG))
+                            .frame(egui::Frame::NONE.fill(theme::current().panel_bg))
                             .show_inside(ui, |ui| {
                                 let tab = self.explorer.active_tab;
                                 match tab {
@@ -6877,7 +7076,7 @@ impl eframe::App for App {
                     self.startup_project = Some(path);
                     self.log(
                         LogSource::App,
-                        theme::TEXT_DIM,
+                        theme::current().text_dim,
                         format!("Proyecto de inicio establecido: {name}"),
                     );
                     self.set_status(format!("Proyecto de inicio: {name}"));
@@ -7200,9 +7399,9 @@ impl App {
             .exact_height(26.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::STATUS_BG)
+                    .fill(theme::current().status_bg)
                     .inner_margin(egui::Margin::symmetric(10, 3))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
+                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -7219,16 +7418,33 @@ impl App {
                     ui.label(
                         RichText::new(&status_text)
                             .size(11.5)
-                            .color(theme::TEXT),
+                            .color(theme::current().text),
                     );
                     for (id, _kind, label) in &jobs {
                         ui.label(
                             RichText::new(format!("● {label}"))
                                 .size(11.0)
-                                .color(theme::ACCENT_YELLOW),
+                                .color(theme::current().accent_yellow),
                         );
                         if icons::small_button(ui, Icon::Close, "Cancelar proceso", true).clicked() {
                             stop_job = Some(*id);
+                        }
+                    }
+                    if let Some(dir) = self.publish_output.clone() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Abrir carpeta")
+                                        .size(11.0)
+                                        .color(theme::current().text_dim),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text(dir.display().to_string())
+                            .clicked()
+                        {
+                            let (program, args) = crate::platform::reveal_command(&dir, false);
+                            let _ = std::process::Command::new(program).args(args).spawn();
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -7245,7 +7461,7 @@ impl App {
                                         egui::Label::new(
                                             RichText::new(text)
                                                 .size(11.0)
-                                                .color(theme::TEXT),
+                                                .color(theme::current().text),
                                         )
                                         .sense(Sense::click()),
                                     )
@@ -7313,9 +7529,9 @@ impl App {
             .exact_height(24.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::PANEL_BG)
+                    .fill(theme::current().panel_bg)
                     .inner_margin(egui::Margin::symmetric(10, 2))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
+                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -7362,9 +7578,9 @@ impl App {
             .height_range(90.0..=560.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::PANEL_BG)
+                    .fill(theme::current().panel_bg)
                     .inner_margin(egui::Margin::symmetric(10, 6))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT)),
+                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -7426,7 +7642,7 @@ impl App {
                                             .unwrap_or("Todo"),
                                     )
                                     .size(11.0)
-                                    .color(theme::TEXT),
+                                    .color(theme::current().text),
                                 )
                                 .show_ui(ui, |ui| {
                                     let mut current = self.output_filter;
@@ -7451,7 +7667,7 @@ impl App {
                             ui.label(
                                 RichText::new("Mostrar salida de:")
                                     .size(11.0)
-                                    .color(theme::TEXT_FAINT),
+                                    .color(theme::current().text_faint),
                             );
                         }
                     });
@@ -7471,7 +7687,7 @@ impl App {
                                     ui.label(
                                         RichText::new("No se detectaron errores ni advertencias.")
                                             .size(12.0)
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::current().text_dim),
                                     );
                                     return;
                                 }
@@ -7482,12 +7698,12 @@ impl App {
                                     let (rect, response) =
                                         ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
                                     if response.hovered() {
-                                        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+                                        ui.painter().rect_filled(rect, 3.0, theme::current().hover);
                                     }
                                     let (sev_color, icon) = match row.severity {
-                                        ErrSeverity::Error => (ERROR, Icon::Error),
-                                        ErrSeverity::Warning => (WARNING, Icon::Warning),
-                                        ErrSeverity::Info => (INFO, Icon::Info),
+                                        ErrSeverity::Error => (theme::current().error, Icon::Error),
+                                        ErrSeverity::Warning => (theme::current().warning, Icon::Warning),
+                                        ErrSeverity::Info => (theme::current().info, Icon::Info),
                                     };
                                     icons::paint(
                                         ui.painter(),
@@ -7507,7 +7723,7 @@ impl App {
                                         Align2::LEFT_CENTER,
                                         code_text,
                                         mono_font.clone(),
-                                        theme::TEXT_DIM,
+                                        theme::current().text_dim,
                                     );
                                     let msg_x = code_x + code_max + 8.0;
                                     let file_w = 240.0;
@@ -7518,7 +7734,7 @@ impl App {
                                         Align2::LEFT_CENTER,
                                         message,
                                         font.clone(),
-                                        theme::TEXT,
+                                        theme::current().text,
                                     );
                                     let file_text = match &row.path {
                                         Some(path) => {
@@ -7550,7 +7766,7 @@ impl App {
                                         Align2::RIGHT_CENTER,
                                         file_text,
                                         font.clone(),
-                                        theme::TEXT_DIM,
+                                        theme::current().text_dim,
                                     );
                                     if response.clicked() {
                                         clicked_error = Some(row.clone());
@@ -7650,7 +7866,7 @@ impl App {
         editor_out: &mut Option<editor::EditorOutput>,
     ) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(theme::EDITOR_BG))
+            .frame(egui::Frame::NONE.fill(theme::current().editor_bg))
             .show(ctx, |ui| {
                 if self.docs.is_empty() {
                     self.show_empty_state(ui, actions);
@@ -7668,7 +7884,7 @@ impl App {
                 let tab_h = 31.0f32;
 
                 egui::Frame::NONE
-                    .fill(theme::TAB_INACTIVE_BG)
+                    .fill(theme::current().tab_inactive_bg)
                     .show(ui, |ui| {
                         egui::ScrollArea::horizontal()
                             .id_salt("vcs_tabbar")
@@ -7695,7 +7911,7 @@ impl App {
                                             f.layout_no_wrap(
                                                 label.clone(),
                                                 text_font.clone(),
-                                                theme::TEXT,
+                                                theme::current().text,
                                             )
                                             .size()
                                             .x
@@ -7746,11 +7962,11 @@ impl App {
                                         // claras sobre la barra. La pestaña fijada activa
                                         // se resalta con borde morado; la vista previa no.
                                         let fill = if active {
-                                            theme::TAB_ACTIVE_BG
+                                            theme::current().tab_active_bg
                                         } else if response.hovered() {
-                                            theme::HOVER
+                                            theme::current().hover
                                         } else {
-                                            theme::TAB_IDLE_BG
+                                            theme::current().tab_idle_bg
                                         };
                                         let tab_radius = egui::CornerRadius {
                                             nw: 7,
@@ -7763,7 +7979,7 @@ impl App {
                                             ui.painter().rect_stroke(
                                                 rect.shrink(0.5),
                                                 tab_radius,
-                                                Stroke::new(1.0_f32, theme::ACCENT),
+                                                Stroke::new(1.0_f32, theme::current().accent),
                                                 egui::StrokeKind::Inside,
                                             );
                                         }
@@ -7786,9 +8002,9 @@ impl App {
                                             &label,
                                             text_font.clone(),
                                             if active {
-                                                theme::TEXT_BRIGHT
+                                                theme::current().text_bright
                                             } else {
-                                                theme::TEXT_DIM
+                                                theme::current().text_dim
                                             },
                                         );
                                         if doc.dirty {
@@ -7799,24 +8015,24 @@ impl App {
                                             ui.painter().circle_filled(
                                                 dot,
                                                 3.0,
-                                                theme::ACCENT_YELLOW,
+                                                theme::current().accent_yellow,
                                             );
                                         }
                                         if pin_hovered && is_preview {
                                             ui.painter().rect_filled(
                                                 pin_rect,
                                                 3.0,
-                                                theme::HOVER,
+                                                theme::current().hover,
                                             );
                                         }
                                         let pin_color = if (is_preview && pin_hovered)
                                             || (active && !is_preview)
                                         {
-                                            theme::ACCENT
+                                            theme::current().accent
                                         } else if active {
-                                            theme::TEXT_BRIGHT
+                                            theme::current().text_bright
                                         } else {
-                                            theme::TEXT_DIM
+                                            theme::current().text_dim
                                         };
                                         icons::paint(
                                             ui.painter(),
@@ -7828,7 +8044,7 @@ impl App {
                                             pin_color,
                                         );
                                         if close_hovered {
-                                            ui.painter().rect_filled(close_rect, 3.0, theme::HOVER);
+                                            ui.painter().rect_filled(close_rect, 3.0, theme::current().hover);
                                         }
                                         icons::paint(
                                             ui.painter(),
@@ -7838,9 +8054,9 @@ impl App {
                                             ),
                                             Icon::Close,
                                             if close_hovered || active {
-                                                theme::TEXT_BRIGHT
+                                                theme::current().text_bright
                                             } else {
-                                                theme::TEXT_DIM
+                                                theme::current().text_dim
                                             },
                                         );
 
@@ -7990,7 +8206,7 @@ impl App {
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| path.display().to_string());
                     egui::Frame::NONE
-                        .fill(theme::EDITOR_BG)
+                        .fill(theme::current().editor_bg)
                         .inner_margin(egui::Margin::symmetric(12, 4))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -8007,14 +8223,14 @@ impl App {
                                         ui.label(
                                             RichText::new("›")
                                                 .size(11.0)
-                                                .color(theme::TEXT_FAINT),
+                                                .color(theme::current().text_faint),
                                         );
                                     }
                                     let last = n + 1 == parts.len();
                                     ui.label(
                                         RichText::new(*part)
                                             .size(11.0)
-                                            .color(if last { theme::TEXT } else { theme::TEXT_DIM }),
+                                            .color(if last { theme::current().text } else { theme::current().text_dim }),
                                     );
                                 }
                             });
@@ -8025,7 +8241,7 @@ impl App {
                         Pos2::new(ui.min_rect().min.x, ui.cursor().top()),
                         Pos2::new(ui.max_rect().max.x, ui.cursor().top()),
                     ],
-                    Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                    Stroke::new(1.0_f32, theme::current().border_soft),
                 );
 
                 if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
@@ -8258,7 +8474,7 @@ impl App {
                 Color32::from_white_alpha(77),
             );
         } else {
-            icons::paint(ui.painter(), rect.shrink(side * 0.15), Icon::VSLogo, theme::ACCENT);
+            icons::paint(ui.painter(), rect.shrink(side * 0.15), Icon::VSLogo, theme::current().accent);
         }
     }
 
@@ -8308,12 +8524,12 @@ impl App {
                         ui.label(
                             RichText::new(&name)
                                 .font(theme::semibold(20.0))
-                                .color(theme::TEXT_BRIGHT),
+                                .color(theme::current().text_bright),
                         );
                         ui.label(
                             RichText::new(root.display().to_string())
                                 .size(11.0)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                         ui.add_space(8.0);
                         if projects.is_empty() {
@@ -8322,7 +8538,7 @@ impl App {
                                     "No hay proyectos C# en esta carpeta. Puedes editar archivos y crear una solución con Archivo > Nuevo proyecto.",
                                 )
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                             );
                         } else {
                             ui.label(
@@ -8331,7 +8547,7 @@ impl App {
                                     projects.len()
                                 ))
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                             );
                         }
                         ui.add_space(14.0);
@@ -8349,15 +8565,15 @@ impl App {
                                             Sense::click(),
                                         );
                                         let fill = if response.hovered() {
-                                            theme::HOVER
+                                            theme::current().hover
                                         } else {
-                                            theme::PANEL_BG
+                                            theme::current().panel_bg
                                         };
                                         ui.painter().rect_filled(rect, 4.0, fill);
                                         ui.painter().rect_stroke(
                                             rect,
                                             4.0,
-                                            Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                                            Stroke::new(1.0_f32, theme::current().border_soft),
                                             egui::StrokeKind::Inside,
                                         );
                                         let icon_rect = Rect::from_center_size(
@@ -8375,7 +8591,7 @@ impl App {
                                             Align2::LEFT_CENTER,
                                             proj,
                                             FontId::proportional(12.0),
-                                            theme::TEXT,
+                                            theme::current().text,
                                         );
                                         if *executable {
                                             ui.painter().text(
@@ -8383,7 +8599,7 @@ impl App {
                                                 Align2::RIGHT_CENTER,
                                                 format!("{target} · inicio"),
                                                 FontId::proportional(10.5),
-                                                theme::SUCCESS,
+                                                theme::current().success,
                                             );
                                         } else {
                                             ui.painter().text(
@@ -8391,7 +8607,7 @@ impl App {
                                                 Align2::RIGHT_CENTER,
                                                 target,
                                                 FontId::proportional(10.5),
-                                                theme::TEXT_DIM,
+                                                theme::current().text_dim,
                                             );
                                         }
                                         if response.clicked() {
@@ -8410,7 +8626,7 @@ impl App {
                         ui.label(
                             RichText::new("Acciones rápidas")
                                 .font(theme::semibold(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -8434,7 +8650,7 @@ impl App {
                                 "También puedes usar Ctrl+Alt+L para ir al Explorador de soluciones · Ctrl+Space para IntelliSense",
                             )
                             .size(10.5)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::current().text_faint),
                         );
                     },
                 );
@@ -8452,18 +8668,18 @@ impl App {
                         ui.add_space(24.0);
                         let (logo_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
-                        icons::paint(ui.painter(), logo_rect, Icon::VSLogo, theme::ACCENT);
+                        icons::paint(ui.painter(), logo_rect, Icon::VSLogo, theme::current().accent);
                         ui.add_space(10.0);
                         ui.label(
                             RichText::new("Visual Code Sharp")
                                 .font(theme::semibold(26.0))
-                                .color(theme::TEXT_BRIGHT),
+                                .color(theme::current().text_bright),
                         );
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new("Abre una solución, un proyecto o una carpeta para comenzar")
                                 .size(12.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
                         ui.add_space(26.0);
                         ui.horizontal(|ui| {
@@ -8515,7 +8731,7 @@ impl App {
                                 "Ctrl+O abrir archivo · Ctrl+Shift+N nuevo proyecto · Ctrl+Shift+O abrir solución · Ctrl+Alt+O abrir carpeta",
                             )
                             .size(10.5)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::current().text_faint),
                         );
                     },
                 );
@@ -8647,18 +8863,18 @@ impl App {
                 ui.horizontal(|ui| {
                     let (icon_rect, _) =
                         ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                    icons::paint(ui.painter(), icon_rect, Icon::Warning, theme::WARNING);
+                    icons::paint(ui.painter(), icon_rect, Icon::Warning, theme::current().warning);
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(&title)
                                 .font(theme::semibold(15.0))
-                                .color(theme::TEXT_BRIGHT),
+                                .color(theme::current().text_bright),
                         );
                         ui.label(
                             RichText::new("Visual Code Sharp")
                                 .size(10.5)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                     });
                 });
@@ -8666,13 +8882,13 @@ impl App {
                 ui.label(
                     RichText::new(&message)
                         .size(12.5)
-                        .color(theme::TEXT),
+                        .color(theme::current().text),
                 );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("Si no guardas los cambios, se perderán.")
                         .size(11.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::current().text_dim),
                 );
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
@@ -8755,13 +8971,13 @@ impl App {
                     NodeKind::Project => "Nombre del proyecto",
                     _ => "Nombre",
                 };
-                ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new(hint).size(11.0).color(theme::current().text_dim));
                 ui.add_space(4.0);
                 let mut output = egui::TextEdit::singleline(&mut state.name)
                     .id(egui::Id::new("vcs_rename_input"))
                     .desired_width(f32::INFINITY)
-                    .text_color(theme::TEXT)
-                    .background_color(theme::IDE_BG)
+                    .text_color(theme::current().text)
+                    .background_color(theme::current().ide_bg)
                     .margin(egui::Margin::symmetric(8, 6))
                     .show(ui);
                 if self.dialog_focus {
@@ -8788,7 +9004,7 @@ impl App {
                 }
                 if let Some(err) = &state.error {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(err).size(11.0).color(theme::WARNING));
+                    ui.label(RichText::new(err).size(11.0).color(theme::current().warning));
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -8886,14 +9102,14 @@ impl App {
                     Ok(false) => {
                         self.log(
                             LogSource::App,
-                            WARNING,
+                            theme::current().warning,
                             "No se encontró la referencia del proyecto en la solución",
                         );
                     }
                     Err(err) => {
                         self.log(
                             LogSource::App,
-                            WARNING,
+                            theme::current().warning,
                             format!("No se pudo actualizar la solución: {err}"),
                         );
                     }
@@ -8909,7 +9125,7 @@ impl App {
             .unwrap_or_else(|| new.display().to_string());
         self.log(
             LogSource::App,
-            theme::TEXT_DIM,
+            theme::current().text_dim,
             format!("Renombrado: {} → {}", old.display(), new.display()),
         );
         self.notify_status(format!("Renombrado a «{label}»"));
@@ -9092,12 +9308,12 @@ impl App {
                             ui.label(
                                 RichText::new(key)
                                     .size(11.5)
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::current().text_dim),
                             );
                             ui.label(
                                 RichText::new(value)
                                     .size(11.5)
-                                    .color(theme::TEXT),
+                                    .color(theme::current().text),
                             );
                             // `Grid` no salta de fila solo: hay que marcarlo.
                             ui.end_row();
@@ -9200,7 +9416,7 @@ impl App {
                     .unwrap_or_else(|| dst.display().to_string());
                 self.log(
                     LogSource::App,
-                    theme::TEXT_DIM,
+                    theme::current().text_dim,
                     format!("Agregado: {}", dst.display()),
                 );
                 self.notify_status(format!("Agregado «{name}»"));
@@ -9209,7 +9425,7 @@ impl App {
             Err(err) => {
                 self.log(
                     LogSource::App,
-                    ERROR,
+                    theme::current().error,
                     format!("No se pudo agregar el elemento: {err}"),
                 );
                 self.notify_status("Error al agregar el elemento");
@@ -9253,7 +9469,7 @@ impl App {
                         "Ya existe «{name}» en la carpeta de destino. ¿Deseas sobrescribirlo?"
                     ))
                     .size(12.5)
-                    .color(theme::TEXT),
+                    .color(theme::current().text),
                 );
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
@@ -9280,7 +9496,7 @@ impl App {
                 if let Err(err) = std::fs::remove_dir_all(&req.dst) {
                     self.log(
                         LogSource::App,
-                        ERROR,
+                        theme::current().error,
                         format!("No se pudo reemplazar la carpeta: {err}"),
                     );
                     self.notify_status("Error al sobrescribir la carpeta");
@@ -9317,7 +9533,7 @@ impl App {
                 Ok(_) => {
                     self.log(
                         LogSource::App,
-                        theme::TEXT_DIM,
+                        theme::current().text_dim,
                         format!("Terminal abierta en {}", dir.display()),
                     );
                     self.notify_status("Terminal abierta");
@@ -9327,7 +9543,7 @@ impl App {
                     last_error = format!("«{program}»: {err}");
                     self.log(
                         LogSource::App,
-                        theme::TEXT_DIM,
+                        theme::current().text_dim,
                         format!("No se pudo abrir la terminal {last_error}"),
                     );
                 }
@@ -9335,7 +9551,7 @@ impl App {
         }
         self.log(
             LogSource::App,
-            WARNING,
+            theme::current().warning,
             format!(
                 "No se encontró ninguna terminal disponible en el sistema ({last_error})"
             ),
@@ -9564,7 +9780,7 @@ impl App {
                 ui.label(
                     RichText::new(target_name.clone())
                         .size(11.0)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::current().text_dim),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -9585,14 +9801,14 @@ impl App {
                                         FontId::proportional(12.0)
                                     })
                                     .color(if selected {
-                                        theme::TEXT_BRIGHT
+                                        theme::current().text_bright
                                     } else {
-                                        theme::TEXT_DIM
+                                        theme::current().text_dim
                                     }),
                             )
-                            .fill(if selected { theme::SELECTED } else { Color32::TRANSPARENT })
+                            .fill(if selected { theme::current().selected } else { Color32::TRANSPARENT })
                             .stroke(if selected {
-                                Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6))
+                                Stroke::new(1.0_f32, theme::current().accent.gamma_multiply(0.6))
                             } else {
                                 Stroke::NONE
                             })
@@ -9608,7 +9824,7 @@ impl App {
                             ui.label(
                                 RichText::new("Actualizando paquete…")
                                     .size(11.0)
-                                    .color(theme::ACCENT_YELLOW),
+                                    .color(theme::current().accent_yellow),
                             );
                         }
                     });
@@ -9622,12 +9838,12 @@ impl App {
                     ui.vertical_centered(|ui| {
                         let (rect, _) =
                             ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
-                        icons::paint(ui.painter(), rect, Icon::Package, theme::TEXT_FAINT);
+                        icons::paint(ui.painter(), rect, Icon::Package, theme::current().text_faint);
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new("No hay ninguna solución abierta")
                                 .font(theme::semibold(14.0))
-                                .color(theme::TEXT),
+                                .color(theme::current().text),
                         );
                         ui.add_space(4.0);
                         ui.label(
@@ -9635,7 +9851,7 @@ impl App {
                                 "Abre una solución o un proyecto para administrar sus paquetes NuGet y analizar vulnerabilidades.",
                             )
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                         );
                         ui.add_space(12.0);
                         if primary_button(ui, "Abrir solución o proyecto…").clicked() {
@@ -9665,7 +9881,7 @@ impl App {
                                     ui.label(
                                         RichText::new("Analizando paquetes NuGet…")
                                             .size(11.0)
-                                            .color(theme::ACCENT_YELLOW),
+                                            .color(theme::current().accent_yellow),
                                     );
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -9676,7 +9892,7 @@ impl App {
                                             projects.len()
                                         ))
                                         .size(10.5)
-                                        .color(theme::TEXT_FAINT),
+                                        .color(theme::current().text_faint),
                                     );
                                 });
                             });
@@ -9698,7 +9914,7 @@ impl App {
                                                     ui.painter(),
                                                     rect,
                                                     Icon::Success,
-                                                    theme::SUCCESS,
+                                                    theme::current().success,
                                                 );
                                                 ui.add_space(6.0);
                                                 ui.label(
@@ -9706,14 +9922,14 @@ impl App {
                                                         "No se encontraron paquetes NuGet con vulnerabilidades conocidas",
                                                     )
                                                     .font(theme::semibold(13.0))
-                                                    .color(theme::TEXT),
+                                                    .color(theme::current().text),
                                                 );
                                                 ui.label(
                                                     RichText::new(
                                                         "Se analizaron las dependencias directas y transitivas de la solución.",
                                                     )
                                                     .size(11.0)
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::current().text_dim),
                                                 );
                                             });
                                         } else if audit_running {
@@ -9723,7 +9939,7 @@ impl App {
                                                 ui.label(
                                                     RichText::new("Analizando paquetes NuGet…")
                                                         .size(12.0)
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::current().text_dim),
                                                 );
                                             });
                                         } else {
@@ -9736,7 +9952,7 @@ impl App {
                                                     ui.painter(),
                                                     rect,
                                                     Icon::Shield,
-                                                    theme::TEXT_FAINT,
+                                                    theme::current().text_faint,
                                                 );
                                                 ui.add_space(6.0);
                                                 ui.label(
@@ -9744,14 +9960,14 @@ impl App {
                                                         "Aún no se ha analizado esta solución",
                                                     )
                                                     .font(theme::semibold(13.0))
-                                                    .color(theme::TEXT),
+                                                    .color(theme::current().text),
                                                 );
                                                 ui.label(
                                                     RichText::new(
                                                         "Pulsa «Analizar vulnerabilidades» para consultar paquetes NuGet vulnerables conocidos.",
                                                     )
                                                     .size(11.0)
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::current().text_dim),
                                                 );
                                             });
                                         }
@@ -9760,8 +9976,8 @@ impl App {
                                             ui.push_id(("vuln", n), |ui| {
                                                 let color = runner::severity_color(&pkg.severity);
                                                 egui::Frame::NONE
-                                                    .fill(theme::PANEL_BG)
-                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                                    .fill(theme::current().panel_bg)
+                                                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft))
                                                     .corner_radius(6.0)
                                                     .inner_margin(egui::Margin::symmetric(12, 8))
                                                     .show(ui, |ui| {
@@ -9783,7 +9999,7 @@ impl App {
                                                                     ui.label(
                                                                         RichText::new(&pkg.id)
                                                                             .font(theme::semibold(12.5))
-                                                                            .color(theme::TEXT_BRIGHT),
+                                                                            .color(theme::current().text_bright),
                                                                     );
                                                                     let version = if pkg
                                                                         .version
@@ -9796,7 +10012,7 @@ impl App {
                                                                     ui.label(
                                                                         RichText::new(version)
                                                                             .size(11.0)
-                                                                            .color(theme::TEXT_DIM),
+                                                                            .color(theme::current().text_dim),
                                                                     );
                                                                     if !pkg.severity.is_empty() {
                                                                         ui.label(
@@ -9824,7 +10040,7 @@ impl App {
                                                                 ui.label(
                                                                     RichText::new(meta)
                                                                         .size(10.5)
-                                                                        .color(theme::TEXT_DIM),
+                                                                        .color(theme::current().text_dim),
                                                                 );
                                                                 if let Some(url) =
                                                                     &pkg.advisory_url
@@ -9836,7 +10052,7 @@ impl App {
                                                                                     "Ver aviso de seguridad ↗",
                                                                                 )
                                                                                 .size(10.5)
-                                                                                .color(theme::ACCENT_BLUE),
+                                                                                .color(theme::current().accent_blue),
                                                                             )
                                                                             .sense(Sense::click()),
                                                                         );
@@ -9897,7 +10113,7 @@ impl App {
                                     ui.label(
                                         RichText::new("Pulsa «Actualizar» para instalar la versión más reciente de un paquete")
                                             .size(10.5)
-                                            .color(theme::TEXT_FAINT),
+                                            .color(theme::current().text_faint),
                                     );
                                 });
                             });
@@ -9913,7 +10129,7 @@ impl App {
                                             ui.label(
                                                 RichText::new("No hay proyectos C# cargados en esta solución")
                                                     .size(12.0)
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::current().text_dim),
                                             );
                                         });
                                     }
@@ -9924,19 +10140,19 @@ impl App {
                                             ui.label(
                                                 RichText::new(project)
                                                     .font(theme::semibold(12.5))
-                                                    .color(theme::TEXT_BRIGHT),
+                                                    .color(theme::current().text_bright),
                                             );
                                             ui.label(
                                                 RichText::new(target)
                                                     .size(10.5)
-                                                    .color(theme::TEXT_FAINT),
+                                                    .color(theme::current().text_faint),
                                             );
                                         });
                                         if packages.is_empty() {
                                             ui.label(
                                                 RichText::new("    Sin paquetes NuGet instalados")
                                                     .size(11.0)
-                                                    .color(theme::TEXT_FAINT),
+                                                    .color(theme::current().text_faint),
                                             );
                                         }
                                         for (pkg_id, version) in packages {
@@ -9949,7 +10165,7 @@ impl App {
                                                     ui.painter().rect_filled(
                                                         rect,
                                                         3.0,
-                                                        theme::HOVER,
+                                                        theme::current().hover,
                                                     );
                                                 }
                                                 let icon_rect = Rect::from_center_size(
@@ -9973,7 +10189,7 @@ impl App {
                                                     Align2::LEFT_CENTER,
                                                     pkg_id,
                                                     FontId::proportional(12.0),
-                                                    theme::TEXT,
+                                                    theme::current().text,
                                                 );
                                                 let ver_text = format!("v{version}");
                                                 let (ver_rect, _) = ui.allocate_exact_size(
@@ -9988,7 +10204,7 @@ impl App {
                                                     Align2::LEFT_CENTER,
                                                     ver_text,
                                                     FontId::monospace(10.5),
-                                                    theme::TEXT_DIM,
+                                                    theme::current().text_dim,
                                                 );
                                                 let update_rect = Rect::from_min_max(
                                                     Pos2::new(rect.max.x - 68.0, rect.min.y + 2.0),
@@ -10004,7 +10220,7 @@ impl App {
                                                     ui.painter().rect_filled(
                                                         update_rect,
                                                         3.0,
-                                                        theme::SELECTED,
+                                                        theme::current().selected,
                                                     );
                                                 }
                                                 ui.painter().text(
@@ -10013,9 +10229,9 @@ impl App {
                                                     "Actualizar",
                                                     FontId::proportional(10.5),
                                                     if hovered {
-                                                        theme::TEXT_BRIGHT
+                                                        theme::current().text_bright
                                                     } else {
-                                                        theme::ACCENT_BLUE
+                                                        theme::current().accent_blue
                                                     },
                                                 );
                                                 if update_resp
@@ -10038,7 +10254,7 @@ impl App {
                             ui.label(
                                 RichText::new("Actualizar paquetes NuGet")
                                     .font(theme::semibold(14.0))
-                                    .color(theme::TEXT_BRIGHT),
+                                    .color(theme::current().text_bright),
                             );
                             ui.add_space(4.0);
                             ui.label(
@@ -10046,7 +10262,7 @@ impl App {
                                     "Busca paquetes que tienen versiones más recientes disponibles en los orígenes configurados. El resultado de «dotnet list package --outdated» se muestra en el panel Salida.",
                                 )
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                             );
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
@@ -10068,7 +10284,7 @@ impl App {
                             ui.label(
                                 RichText::new("También puedes actualizar un paquete concreto desde la pestaña «Paquetes instalados».")
                                     .size(11.0)
-                                    .color(theme::TEXT_FAINT),
+                                    .color(theme::current().text_faint),
                             );
                             ui.add_space(200.0);
                         }
@@ -10084,7 +10300,7 @@ impl App {
                             "Datos obtenidos con «dotnet list package --vulnerable --include-transitive»",
                         )
                         .size(10.5)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary_button(ui, "Cerrar").clicked() {
@@ -10128,14 +10344,14 @@ impl App {
                         "Administra dispositivos virtuales Android (AVD) y ejecuta aplicaciones .NET MAUI o Android.",
                     )
                     .size(11.0)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::current().text_dim),
                 );
                 ui.add_space(10.0);
 
                 // SDK status card.
                 egui::Frame::NONE
-                    .fill(theme::PANEL_BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                    .fill(theme::current().panel_bg)
+                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
@@ -10147,13 +10363,13 @@ impl App {
                                     ui.painter(),
                                     icon_rect,
                                     Icon::Success,
-                                    theme::SUCCESS,
+                                    theme::current().success,
                                 ),
                                 None => icons::paint(
                                     ui.painter(),
                                     icon_rect,
                                     Icon::Warning,
-                                    theme::WARNING,
+                                    theme::current().warning,
                                 ),
                             }
                             ui.vertical(|ui| {
@@ -10162,26 +10378,26 @@ impl App {
                                         ui.label(
                                             RichText::new("SDK de Android detectado")
                                                 .font(theme::semibold(11.5))
-                                                .color(theme::TEXT),
+                                                .color(theme::current().text),
                                         );
                                         ui.label(
                                             RichText::new(path.display().to_string())
                                                 .size(10.5)
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::current().text_dim),
                                         );
                                     }
                                     None => {
                                         ui.label(
                                             RichText::new("SDK de Android no encontrado")
                                                 .font(theme::semibold(11.5))
-                                                .color(theme::WARNING),
+                                                .color(theme::current().warning),
                                         );
                                         ui.label(
                                             RichText::new(
                                                 "Instala las herramientas de línea de comandos de Android y define ANDROID_HOME o instálalas en %LOCALAPPDATA%\\Android\\Sdk.",
                                             )
                                             .size(10.5)
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::current().text_dim),
                                         );
                                     }
                                 }
@@ -10222,7 +10438,7 @@ impl App {
                                 ui.label(
                                     RichText::new("Instalando herramientas…")
                                         .size(10.5)
-                                        .color(theme::ACCENT_YELLOW),
+                                        .color(theme::current().accent_yellow),
                                 );
                             }
                         });
@@ -10233,7 +10449,7 @@ impl App {
                     ui.label(
                         RichText::new("Dispositivos virtuales")
                             .font(theme::semibold(12.5))
-                            .color(theme::TEXT_BRIGHT),
+                            .color(theme::current().text_bright),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if emulator_running {
@@ -10257,8 +10473,8 @@ impl App {
                 });
                 ui.add_space(4.0);
                 egui::Frame::NONE
-                    .fill(theme::PANEL_BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                    .fill(theme::current().panel_bg)
+                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
@@ -10271,7 +10487,7 @@ impl App {
                                         "Configura el SDK de Android para poder crear e iniciar emuladores.",
                                     )
                                     .size(11.5)
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::current().text_dim),
                                 );
                             });
                             ui.add_space(22.0);
@@ -10283,7 +10499,7 @@ impl App {
                                         "El emulador de Android no está instalado. Usa «Instalar herramientas de Android» para descargarlo.",
                                     )
                                     .size(11.5)
-                                    .color(theme::WARNING),
+                                    .color(theme::current().warning),
                                 );
                             });
                             ui.add_space(18.0);
@@ -10295,7 +10511,7 @@ impl App {
                                 ui.label(
                                     RichText::new("Cargando emuladores…")
                                         .size(11.5)
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::current().text_dim),
                                 );
                             });
                             ui.add_space(22.0);
@@ -10307,7 +10523,7 @@ impl App {
                                         "No hay emuladores creados todavía. Crea uno nuevo aquí abajo.",
                                     )
                                     .size(11.5)
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::current().text_dim),
                                 );
                             });
                             ui.add_space(22.0);
@@ -10323,7 +10539,7 @@ impl App {
                                             Sense::click(),
                                         );
                                         if response.hovered() {
-                                            ui.painter().rect_filled(rect, 4.0, theme::HOVER);
+                                            ui.painter().rect_filled(rect, 4.0, theme::current().hover);
                                         }
                                         let icon_rect = Rect::from_center_size(
                                             Pos2::new(rect.min.x + 16.0, rect.center().y),
@@ -10340,7 +10556,7 @@ impl App {
                                             Align2::LEFT_CENTER,
                                             avd,
                                             theme::semibold(12.0),
-                                            theme::TEXT,
+                                            theme::current().text,
                                         );
                                         let start_rect = Rect::from_min_max(
                                             Pos2::new(rect.max.x - 82.0, rect.min.y + 3.0),
@@ -10355,7 +10571,7 @@ impl App {
                                         ui.painter().rect_filled(
                                             start_rect,
                                             4.0,
-                                            if hovered { theme::ACCENT } else { theme::SELECTED },
+                                            if hovered { theme::current().accent } else { theme::current().selected },
                                         );
                                         ui.painter().text(
                                             start_rect.center(),
@@ -10365,7 +10581,7 @@ impl App {
                                             if hovered {
                                                 Color32::WHITE
                                             } else {
-                                                theme::TEXT_BRIGHT
+                                                theme::current().text_bright
                                             },
                                         );
                                         if start_resp
@@ -10384,30 +10600,30 @@ impl App {
                 ui.label(
                     RichText::new("Crear un dispositivo virtual nuevo")
                         .font(theme::semibold(12.5))
-                        .color(theme::TEXT_BRIGHT),
+                        .color(theme::current().text_bright),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Nombre").size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Nombre").size(11.0).color(theme::current().text_dim));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.emulator_name)
                             .desired_width(210.0)
-                            .text_color(theme::TEXT)
-                            .background_color(theme::IDE_BG)
+                            .text_color(theme::current().text)
+                            .background_color(theme::current().ide_bg)
                             .margin(egui::Margin::symmetric(6, 4)),
                     );
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new("Imagen del sistema")
                             .size(11.0)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                     );
                     egui::ComboBox::from_id_salt("vcs_avd_image")
                         .width(330.0)
                         .selected_text(
                             RichText::new(android_image_label(&self.emulator_image))
                                 .size(11.5)
-                                .color(theme::TEXT),
+                                .color(theme::current().text),
                         )
                         .show_ui(ui, |ui| {
                             for image in ANDROID_IMAGES {
@@ -10425,7 +10641,7 @@ impl App {
                         "La imagen debe estar descargada (sdkmanager). «Instalar herramientas de Android» descarga emulator, platform-tools, platforms;android-35 y la imagen Android 15 (Google APIs, x86_64).",
                     )
                     .size(10.5)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::current().text_faint),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -10446,7 +10662,7 @@ impl App {
                             "Se ejecuta «avdmanager create avd --force» con la imagen seleccionada.",
                         )
                         .size(10.5)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                     );
                 });
 
@@ -10459,7 +10675,7 @@ impl App {
                             "Consejo: habilita la virtualización de CPU (Intel VT-x / AMD-V) para un rendimiento óptimo.",
                         )
                         .size(10.5)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary_button(ui, "Cerrar").clicked() {
@@ -10513,7 +10729,7 @@ impl App {
                                 "Abre una carpeta o una solución para usar el control de código fuente.",
                             )
                             .size(12.0)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                         );
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
@@ -10532,13 +10748,13 @@ impl App {
                         ui.label(
                             RichText::new(root.display().to_string())
                                 .size(10.5)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                         ui.add_space(8.0);
                         if !is_repo {
                             egui::Frame::NONE
-                                .fill(theme::PANEL_BG)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                .fill(theme::current().panel_bg)
+                                .stroke(Stroke::new(1.0_f32, theme::current().border_soft))
                                 .corner_radius(6.0)
                                 .inner_margin(egui::Margin::symmetric(14, 14))
                                 .show(ui, |ui| {
@@ -10551,7 +10767,7 @@ impl App {
                                             ui.painter(),
                                             icon_rect,
                                             Icon::Git,
-                                            theme::GIT_ORANGE,
+                                            theme::current().git_orange,
                                         );
                                         ui.vertical(|ui| {
                                             ui.label(
@@ -10559,14 +10775,14 @@ impl App {
                                                     "Esta carpeta no es un repositorio Git",
                                                 )
                                                 .font(theme::semibold(13.0))
-                                                .color(theme::TEXT_BRIGHT),
+                                                .color(theme::current().text_bright),
                                             );
                                             ui.label(
                                                 RichText::new(
                                                     "Inicializa un repositorio para controlar los cambios o clona uno existente.",
                                                 )
                                                 .size(11.0)
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::current().text_dim),
                                             );
                                         });
                                     });
@@ -10593,8 +10809,8 @@ impl App {
                             let branch_name =
                                 branch.clone().unwrap_or_else(|| "HEAD".to_string());
                             egui::Frame::NONE
-                                .fill(theme::PANEL_BG)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                .fill(theme::current().panel_bg)
+                                .stroke(Stroke::new(1.0_f32, theme::current().border_soft))
                                 .corner_radius(6.0)
                                 .inner_margin(egui::Margin::symmetric(12, 8))
                                 .show(ui, |ui| {
@@ -10607,24 +10823,24 @@ impl App {
                                             ui.painter(),
                                             icon_rect,
                                             Icon::Git,
-                                            theme::GIT_ORANGE,
+                                            theme::current().git_orange,
                                         );
                                         ui.label(
                                             RichText::new(&branch_name)
                                                 .font(theme::semibold(12.5))
-                                                .color(theme::TEXT_BRIGHT),
+                                                .color(theme::current().text_bright),
                                         );
                                         if dirty {
                                             ui.label(
                                                 RichText::new("● Cambios sin confirmar")
                                                     .size(11.0)
-                                                    .color(theme::WARNING),
+                                                    .color(theme::current().warning),
                                             );
                                         } else {
                                             ui.label(
                                                 RichText::new("✓ Sin cambios pendientes")
                                                     .size(11.0)
-                                                    .color(theme::SUCCESS),
+                                                    .color(theme::current().success),
                                             );
                                         }
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -10667,26 +10883,26 @@ impl App {
                                 ui.label(
                                     RichText::new("Cambios locales")
                                         .font(theme::semibold(12.0))
-                                        .color(theme::TEXT_BRIGHT),
+                                        .color(theme::current().text_bright),
                                 );
                                 ui.label(
                                     RichText::new(format!("({} archivo(s))", status_lines.len()))
                                         .size(10.5)
-                                        .color(theme::TEXT_FAINT),
+                                        .color(theme::current().text_faint),
                                 );
                                 if status_running {
                                     ui.spinner();
                                     ui.label(
                                         RichText::new("Actualizando estado…")
                                             .size(10.5)
-                                            .color(theme::ACCENT_YELLOW),
+                                            .color(theme::current().accent_yellow),
                                     );
                                 }
                             });
                             ui.add_space(4.0);
                             egui::Frame::NONE
-                                .fill(theme::PANEL_BG)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                .fill(theme::current().panel_bg)
+                                .stroke(Stroke::new(1.0_f32, theme::current().border_soft))
                                 .corner_radius(6.0)
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
@@ -10704,7 +10920,7 @@ impl App {
                                                             "No hay cambios locales en el área de trabajo.",
                                                         )
                                                         .size(11.5)
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::current().text_dim),
                                                     );
                                                 });
                                                 ui.add_space(30.0);
@@ -10713,13 +10929,13 @@ impl App {
                                                 let code = line.get(0..2).unwrap_or("");
                                                 let file = line.get(2..).unwrap_or(line).trim();
                                                 let color = match code.trim() {
-                                                    "??" => theme::ACCENT_GREEN,
-                                                    "D" | "DD" => theme::ERROR,
-                                                    "A" => theme::SUCCESS,
-                                                    "M" | "MM" | "AM" => theme::WARNING,
-                                                    "R" | "RM" => theme::INFO,
-                                                    "U" | "UU" => theme::ERROR,
-                                                    _ => theme::TEXT_DIM,
+                                                    "??" => theme::current().accent_green,
+                                                    "D" | "DD" => theme::current().error,
+                                                    "A" => theme::current().success,
+                                                    "M" | "MM" | "AM" => theme::current().warning,
+                                                    "R" | "RM" => theme::current().info,
+                                                    "U" | "UU" => theme::current().error,
+                                                    _ => theme::current().text_dim,
                                                 };
                                                 ui.horizontal(|ui| {
                                                     ui.label(
@@ -10730,7 +10946,7 @@ impl App {
                                                     ui.label(
                                                         RichText::new(file)
                                                             .font(FontId::monospace(11.0))
-                                                            .color(theme::TEXT),
+                                                            .color(theme::current().text),
                                                     );
                                                 });
                                             }
@@ -10741,7 +10957,7 @@ impl App {
                             ui.label(
                                 RichText::new("Confirmar cambios")
                                     .font(theme::semibold(12.0))
-                                    .color(theme::TEXT_BRIGHT),
+                                    .color(theme::current().text_bright),
                             );
                             ui.add_space(3.0);
                             ui.add(
@@ -10751,10 +10967,10 @@ impl App {
                                     .hint_text(
                                         RichText::new("Describe los cambios realizados…")
                                             .size(11.5)
-                                            .color(theme::TEXT_FAINT),
+                                            .color(theme::current().text_faint),
                                     )
-                                    .text_color(theme::TEXT)
-                                    .background_color(theme::IDE_BG)
+                                    .text_color(theme::current().text)
+                                    .background_color(theme::current().ide_bg)
                                     .margin(egui::Margin::symmetric(8, 6)),
                             );
                             ui.add_space(6.0);
@@ -10791,7 +11007,7 @@ impl App {
                                             "Los resultados de Git se muestran en el panel Salida.",
                                         )
                                         .size(10.5)
-                                        .color(theme::TEXT_FAINT),
+                                        .color(theme::current().text_faint),
                                     );
                                 });
                             });
@@ -10806,7 +11022,7 @@ impl App {
                     ui.label(
                         RichText::new("Visual Code Sharp · Control de código fuente Git")
                             .size(10.5)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::current().text_faint),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary_button(ui, "Cerrar").clicked() {
@@ -10848,10 +11064,10 @@ impl App {
                         .hint_text(
                             RichText::new("Número de línea")
                                 .size(12.0)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         )
-                        .text_color(theme::TEXT)
-                        .background_color(theme::IDE_BG)
+                        .text_color(theme::current().text)
+                        .background_color(theme::current().ide_bg)
                         .margin(egui::Margin::symmetric(8, 6)),
                 );
                 if self.dialog_focus {
@@ -10870,14 +11086,14 @@ impl App {
                         ui.label(
                             RichText::new(format!("Línea actual: {line} de {total}"))
                                 .size(10.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
                     }
                     None => {
                         ui.label(
                             RichText::new("No hay ningún documento activo")
                                 .size(10.5)
-                                .color(theme::WARNING),
+                                .color(theme::current().warning),
                         );
                     }
                 }
@@ -10942,12 +11158,12 @@ impl App {
                                 updater::installed_version()
                             ))
                             .font(theme::semibold(15.0))
-                            .color(theme::TEXT_BRIGHT),
+                            .color(theme::current().text_bright),
                         );
                         ui.label(
                             RichText::new(about::APP_TAGLINE)
                                 .size(11.0)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
                     });
                 });
@@ -10965,13 +11181,13 @@ impl App {
                         ui.label(
                             RichText::new("•")
                                 .size(11.0)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                         link_button(ui, project.name, project.url);
                         ui.label(
                             RichText::new(format!("— {}", project.description))
                                 .size(11.0)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::current().text_dim),
                         );
                     });
                 }
@@ -10999,7 +11215,7 @@ fn progress_bar(ui: &mut egui::Ui, progress: Option<f32>, color: Color32) {
     let width = ui.available_width().clamp(200.0, 520.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, 6.0, theme::LAUNCH_SEARCH_BOX);
+        .rect_filled(rect, 6.0, theme::current().launch_search_box);
     match progress {
         Some(progress) => {
             let filled = rect.width() * progress.clamp(0.0, 1.0);
@@ -11025,9 +11241,9 @@ fn progress_bar(ui: &mut egui::Ui, progress: Option<f32>, color: Color32) {
 
 fn dialog_frame() -> egui::Frame {
     egui::Frame::NONE
-        .fill(theme::CHROME_BG)
+        .fill(theme::current().chrome_bg)
         .corner_radius(8.0)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::current().border))
         .inner_margin(egui::Margin::same(18))
         .shadow(egui::epaint::Shadow {
             offset: [0, 10],
@@ -11041,7 +11257,7 @@ fn about_heading(ui: &mut egui::Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(theme::semibold(11.0))
-            .color(theme::TEXT_FAINT),
+            .color(theme::current().text_faint),
     );
 }
 
@@ -11051,7 +11267,7 @@ fn link_button(ui: &mut egui::Ui, text: &str, url: &str) -> egui::Response {
             egui::Label::new(
                 RichText::new(text)
                     .size(12.0)
-                    .color(theme::INFO)
+                    .color(theme::current().info)
                     .underline(),
             )
             .sense(Sense::click()),
@@ -11072,7 +11288,7 @@ fn dialog_header(ui: &mut egui::Ui, icon: Icon, title: &str, close: &mut bool) {
         ui.label(
             RichText::new(title)
                 .font(theme::semibold(17.0))
-                .color(theme::TEXT_BRIGHT),
+                .color(theme::current().text_bright),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icons::small_button(ui, Icon::Close, "Cerrar", true).clicked() {
@@ -11094,18 +11310,18 @@ fn primary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui
             .color(if enabled {
                 Color32::WHITE
             } else {
-                theme::TEXT_FAINT
+                theme::current().text_faint
             }),
     )
     .fill(if enabled {
-        theme::ACCENT
+        theme::current().accent
     } else {
-        theme::CHROME_BG
+        theme::current().chrome_bg
     })
     .stroke(if enabled {
         Stroke::NONE
     } else {
-        Stroke::new(1.0_f32, theme::BORDER_SOFT)
+        Stroke::new(1.0_f32, theme::current().border_soft)
     })
     .corner_radius(4.0)
     .min_size(Vec2::new(0.0, 26.0));
@@ -11120,10 +11336,10 @@ fn secondary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -> eg
     let button = egui::Button::new(
         RichText::new(label)
             .size(11.5)
-            .color(if enabled { theme::TEXT } else { theme::TEXT_FAINT }),
+            .color(if enabled { theme::current().text } else { theme::current().text_faint }),
     )
-    .fill(theme::PANEL_BG)
-    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+    .fill(theme::current().panel_bg)
+    .stroke(Stroke::new(1.0_f32, theme::current().border))
     .corner_radius(4.0)
     .min_size(Vec2::new(0.0, 26.0));
     ui.add_enabled(enabled, button)
@@ -11154,16 +11370,16 @@ fn window_button(
     );
     if response.hovered() {
         let fill = if danger {
-            theme::TITLE_CLOSE_HOVER
+            theme::current().title_close_hover
         } else {
-            theme::TITLE_BUTTON_HOVER
+            theme::current().title_button_hover
         };
         ui.painter().rect_filled(rect, 0.0, fill);
     }
     let color = if danger && response.hovered() {
-        theme::TITLE_CLOSE_TEXT
+        theme::current().title_close_text
     } else {
-        theme::TEXT_BRIGHT
+        theme::current().text_bright
     };
     // Iconos de minimizar/maximizar/cerrar al doble de tamaño (7,2 → 14,4 px).
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(14.4));
@@ -11356,7 +11572,7 @@ fn show_launch_title_bar(ctx: &egui::Context) {
         .exact_height(TITLE_BAR_HEIGHT)
         // Sin borde ni línea separadora: la barra de título se funde con el
         // fondo #222222 de la ventana de inicio.
-        .frame(egui::Frame::NONE.fill(theme::LAUNCH_BG))
+        .frame(egui::Frame::NONE.fill(theme::current().launch_bg))
         .show_separator_line(false)
         .show(ctx, |ui| {
             let row_rect = ui.max_rect();
@@ -11393,11 +11609,11 @@ fn menu_action(
     action: UiAction,
     actions: &mut Vec<UiAction>,
 ) {
-    let button = egui::Button::new(RichText::new(label).size(12.5).color(theme::TEXT))
+    let button = egui::Button::new(RichText::new(label).size(12.5).color(theme::current().text))
         .shortcut_text(
             RichText::new(shortcut)
                 .size(11.0)
-                .color(theme::TEXT_FAINT),
+                .color(theme::current().text_faint),
         )
         .frame(false)
         .min_size(Vec2::new(ui.available_width(), 22.0));
@@ -11410,16 +11626,16 @@ fn menu_action(
 fn toolbar_sep(ui: &mut egui::Ui) {
     ui.add_space(4.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::BORDER);
+    ui.painter().rect_filled(rect, 0.0, theme::current().border);
     ui.add_space(4.0);
 }
 
 /// Pestaña del panel inferior (subrayado en la activa).
 fn bottom_tab_label(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let color = if selected {
-        theme::TEXT_BRIGHT
+        theme::current().text_bright
     } else {
-        theme::TEXT_DIM
+        theme::current().text_dim
     };
     let resp = ui
         .add(
@@ -11434,7 +11650,7 @@ fn bottom_tab_label(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Res
                 Pos2::new(rect.max.x, rect.max.y),
             ),
             0.0,
-            theme::ACCENT,
+            theme::current().accent,
         );
     }
     resp
@@ -11450,7 +11666,7 @@ fn status_link(
 ) -> bool {
     let font = FontId::proportional(11.0);
     let text_w = ui.fonts(|f| {
-        f.layout_no_wrap(label.to_string(), font.clone(), theme::TEXT)
+        f.layout_no_wrap(label.to_string(), font.clone(), theme::current().text)
             .size()
             .x
     });
@@ -11461,9 +11677,9 @@ fn status_link(
     let width = icon_w + gap + text_w + gap + trailing_w;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let color = if response.hovered() {
-        theme::TEXT_BRIGHT
+        theme::current().text_bright
     } else {
-        theme::TEXT_DIM
+        theme::current().text_dim
     };
     icons::paint(
         ui.painter(),
@@ -11500,7 +11716,7 @@ fn fit_text(ui: &egui::Ui, text: &str, font: &FontId, max_width: f32) -> String 
     let measure = |candidate: &str| -> f32 {
         ui.fonts(|fonts| {
             fonts
-                .layout_no_wrap(candidate.to_owned(), font.clone(), theme::TEXT)
+                .layout_no_wrap(candidate.to_owned(), font.clone(), theme::current().text)
                 .size()
                 .x
         })
@@ -11564,7 +11780,7 @@ fn empty_action_card(
     ui.painter().rect_filled(
         rect,
         6.0,
-        if hovered { theme::HOVER } else { theme::PANEL_BG },
+        if hovered { theme::current().hover } else { theme::current().panel_bg },
     );
     ui.painter().rect_stroke(
         rect,
@@ -11572,9 +11788,9 @@ fn empty_action_card(
         Stroke::new(
             1.0_f32,
             if hovered {
-                theme::ACCENT.gamma_multiply(0.75)
+                theme::current().accent.gamma_multiply(0.75)
             } else {
-                theme::BORDER_SOFT
+                theme::current().border_soft
             },
         ),
         egui::StrokeKind::Inside,
@@ -11589,14 +11805,14 @@ fn empty_action_card(
         Align2::LEFT_CENTER,
         title,
         theme::semibold(12.5),
-        theme::TEXT_BRIGHT,
+        theme::current().text_bright,
     );
     ui.painter().text(
         Pos2::new(rect.min.x + 54.0, rect.center().y + 9.0),
         Align2::LEFT_CENTER,
         subtitle,
         FontId::proportional(10.2),
-        theme::TEXT_DIM,
+        theme::current().text_dim,
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -11612,7 +11828,7 @@ fn quick_action_button(
     let font = FontId::proportional(11.5);
     let label_w = ui.fonts(|fonts| {
         fonts
-            .layout_no_wrap(label.to_owned(), font.clone(), theme::TEXT)
+            .layout_no_wrap(label.to_owned(), font.clone(), theme::current().text)
             .size()
             .x
     });
@@ -11624,7 +11840,7 @@ fn quick_action_button(
                 .layout_no_wrap(
                     shortcut.to_owned(),
                     FontId::proportional(10.0),
-                    theme::TEXT_FAINT,
+                    theme::current().text_faint,
                 )
                 .size()
                 .x
@@ -11636,7 +11852,7 @@ fn quick_action_button(
     ui.painter().rect_filled(
         rect,
         4.0,
-        if hovered { theme::HOVER } else { theme::PANEL_BG },
+        if hovered { theme::current().hover } else { theme::current().panel_bg },
     );
     ui.painter().rect_stroke(
         rect,
@@ -11644,9 +11860,9 @@ fn quick_action_button(
         Stroke::new(
             1.0_f32,
             if hovered {
-                theme::BORDER
+                theme::current().border
             } else {
-                theme::BORDER_SOFT
+                theme::current().border_soft
             },
         ),
         egui::StrokeKind::Inside,
@@ -11661,7 +11877,7 @@ fn quick_action_button(
         Align2::LEFT_CENTER,
         label,
         font,
-        theme::TEXT,
+        theme::current().text,
     );
     if !shortcut.is_empty() {
         ui.painter().text(
@@ -11669,7 +11885,7 @@ fn quick_action_button(
             Align2::RIGHT_CENTER,
             shortcut,
             FontId::proportional(10.0),
-            theme::TEXT_FAINT,
+            theme::current().text_faint,
         );
     }
     response
@@ -11709,8 +11925,8 @@ fn draw_completion_popup(
         .fixed_pos(pos)
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme::TOOLBAR_BG)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .fill(theme::current().toolbar_bg)
+                .stroke(Stroke::new(1.0_f32, theme::current().border))
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin::same(4))
                 .shadow(egui::epaint::Shadow {
@@ -11735,9 +11951,9 @@ fn draw_completion_popup(
                                 let is_selected = row == selected;
                                 let hovered = response.hovered();
                                 if is_selected {
-                                    ui.painter().rect_filled(rect, 3.0, theme::SELECTED_STRONG);
+                                    ui.painter().rect_filled(rect, 3.0, theme::current().selected_strong);
                                 } else if hovered {
-                                    ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+                                    ui.painter().rect_filled(rect, 3.0, theme::current().hover);
                                 }
                                 let kind = item.kind.as_deref().unwrap_or("");
                                 let (letter, kind_color) = kind_glyph(kind);
@@ -11785,7 +12001,7 @@ fn draw_completion_popup(
                                                 Align2::RIGHT_CENTER,
                                                 detail_text,
                                                 FontId::proportional(10.5),
-                                                theme::TEXT_DIM,
+                                                theme::current().text_dim,
                                             );
                                         }
                                     }
@@ -11804,23 +12020,23 @@ fn draw_completion_popup(
                         ui.label(
                             RichText::new("↑↓ Navegar")
                                 .size(10.0)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                         ui.label(
                             RichText::new("Entrar/Tab Aceptar")
                                 .size(10.0)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                         ui.label(
                             RichText::new("Esc Cerrar")
                                 .size(10.0)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
                                 RichText::new(format!("{} sugerencia(s)", items.len()))
                                     .size(10.0)
-                                    .color(theme::TEXT_FAINT),
+                                    .color(theme::current().text_faint),
                             );
                         });
                     });
@@ -11834,14 +12050,14 @@ fn kind_glyph(kind: &str) -> (&'static str, Color32) {
         "Method" | "ExtensionMethod" | "Constructor" => ("M", Color32::from_rgb(0xA7, 0x8B, 0xFA)),
         "Property" => ("P", Color32::from_rgb(0xDC, 0xDC, 0xAA)),
         "Field" => ("F", Color32::from_rgb(0x61, 0xA4, 0xFF)),
-        "Event" => ("E", theme::WARNING),
+        "Event" => ("E", theme::current().warning),
         "Class" | "Record" => ("C", Color32::from_rgb(0xE8, 0xA5, 0x4A)),
         "Struct" | "Interface" | "Enum" => ("S", Color32::from_rgb(0x4E, 0xC9, 0xB0)),
         "Namespace" | "Module" => ("N", Color32::from_rgb(0xB8, 0xD7, 0xE8)),
         "Keyword" => ("K", Color32::from_rgb(0x8B, 0x5C, 0xE8)),
         "Constant" => ("C", Color32::from_rgb(0x7F, 0xB8, 0xFF)),
         "Local" | "Parameter" | "Variable" => ("V", Color32::from_rgb(0x61, 0xA4, 0xFF)),
-        _ => ("·", theme::TEXT_DIM),
+        _ => ("·", theme::current().text_dim),
     }
 }
 
@@ -12026,6 +12242,44 @@ fn first_file_with_ext(dir: &Path, ext: &str) -> Option<PathBuf> {
     files.into_iter().next()
 }
 
+/// Extrae la carpeta de salida de la salida de MSBuild (`... -> ruta/publish`).
+fn extract_publish_dir(output: &str) -> Option<PathBuf> {
+    let mut found = None;
+    for line in output.lines() {
+        let line = line.trim();
+        let Some(index) = line.find("-> ") else {
+            continue;
+        };
+        let path = line[index + 3..].trim();
+        let trimmed = path.trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_publish = trimmed
+            .rsplit(['/', '\\'])
+            .next()
+            .map(|name| name.eq_ignore_ascii_case("publish"))
+            .unwrap_or(false);
+        if is_publish {
+            found = Some(PathBuf::from(trimmed));
+        }
+    }
+    found
+}
+
+/// Respaldo cuando MSBuild no imprime la ruta: `bin/Release/<TFM>/publish`.
+fn fallback_publish_dir(project_dir: Option<&Path>) -> Option<PathBuf> {
+    let release = project_dir?.join("bin").join("Release");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&release)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join("publish"))
+        .filter(|candidate| candidate.is_dir())
+        .collect();
+    candidates.sort();
+    candidates.pop()
+}
+
 fn process_line_color(kind: JobKind, line: &str, stderr: bool) -> Color32 {
     let lower = line.to_lowercase();
     let trimmed = lower.trim_start();
@@ -12041,7 +12295,7 @@ fn process_line_color(kind: JobKind, line: &str, stderr: bool) -> Color32 {
         || lower.contains("compilación incorrecta")
         || lower.contains("build failed");
     if is_error {
-        return ERROR;
+        return theme::current().error;
     }
     let is_warning = trimmed.starts_with("warning")
         || trimmed.starts_with("warn")
@@ -12051,10 +12305,10 @@ fn process_line_color(kind: JobKind, line: &str, stderr: bool) -> Color32 {
         || lower.contains("advertencia cs")
         || lower.contains("advertencia msb");
     if is_warning {
-        return WARNING;
+        return theme::current().warning;
     }
     if trimmed.starts_with("> ") {
-        return theme::ACCENT_BLUE;
+        return theme::current().accent_blue;
     }
     if lower.contains("compilación correcta")
         || lower.contains("build succeeded")
@@ -12062,27 +12316,27 @@ fn process_line_color(kind: JobKind, line: &str, stderr: bool) -> Color32 {
         || lower.contains("passed!")
         || lower.contains("completado correctamente")
     {
-        return SUCCESS;
+        return theme::current().success;
     }
     match kind {
         JobKind::Run => {
             if stderr {
                 if lower.contains("error") {
-                    ERROR
+                    theme::current().error
                 } else {
-                    WARNING
+                    theme::current().warning
                 }
             } else {
-                theme::TEXT
+                theme::current().text
             }
         }
-        JobKind::Audit | JobKind::Outdated => theme::TEXT_DIM,
-        JobKind::GitStatus | JobKind::AvdList => theme::TEXT_DIM,
+        JobKind::Audit | JobKind::Outdated => theme::current().text_dim,
+        JobKind::GitStatus | JobKind::AvdList => theme::current().text_dim,
         _ => {
             if stderr {
-                WARNING
+                theme::current().warning
             } else {
-                theme::TEXT
+                theme::current().text
             }
         }
     }
@@ -12177,7 +12431,7 @@ impl App {
         let Some(cmd) = crate::debugger::netcoredbg_command() else {
             self.log(
                 LogSource::Run,
-                INFO,
+                theme::current().info,
                 format!(
                     "netcoredbg no está instalado (se buscó en PATH y VCS_NETCOREDBG). Ejecutando sin depurar. Descargas: {}",
                     crate::debugger::NETCOREDBG_DOWNLOAD_URL
@@ -12190,7 +12444,7 @@ impl App {
         let Some(project) = self.startup_project_info() else {
             self.log(
                 LogSource::Run,
-                WARNING,
+                theme::current().warning,
                 "No hay ningún proyecto de inicio ejecutable para depurar",
             );
             self.set_status("No hay proyecto de inicio");
@@ -12205,7 +12459,7 @@ impl App {
         let Some(cmd) = crate::debugger::netcoredbg_command() else {
             self.log(
                 LogSource::Run,
-                INFO,
+                theme::current().info,
                 format!(
                     "netcoredbg no está disponible. Descargas: {}",
                     crate::debugger::NETCOREDBG_DOWNLOAD_URL
@@ -12217,7 +12471,7 @@ impl App {
         let Some(program) = program else {
             self.log(
                 LogSource::Run,
-                WARNING,
+                theme::current().warning,
                 format!(
                     "No se encontró el ensamblado compilado para depurar «{}»",
                     project.name
@@ -12240,7 +12494,7 @@ impl App {
                 self.bottom_visible = true;
                 self.log(
                     LogSource::Run,
-                    INFO,
+                    theme::current().info,
                     format!("Depuración iniciada: {} ({})", project.name, program.display()),
                 );
                 self.set_status(format!("Depurando: {}", project.name));
@@ -12248,7 +12502,7 @@ impl App {
             Err(err) => {
                 self.log(
                     LogSource::Run,
-                    ERROR,
+                    theme::current().error,
                     format!("No se pudo lanzar netcoredbg: {err}"),
                 );
                 self.set_status("Error al iniciar depuración");
@@ -12282,9 +12536,9 @@ impl App {
             match notice {
                 crate::debugger::SessionNotice::Log { category, text } => {
                     let color = if category == "stderr" {
-                        ERROR
+                        theme::current().error
                     } else {
-                        theme::TEXT_DIM
+                        theme::current().text_dim
                     };
                     self.log(LogSource::Run, color, text);
                 }
@@ -12304,13 +12558,13 @@ impl App {
                 crate::debugger::SessionNotice::Terminated { message } => {
                     terminated = true;
                     if let Some(msg) = message {
-                        self.log(LogSource::Run, WARNING, msg);
+                        self.log(LogSource::Run, theme::current().warning, msg);
                     }
-                    self.log(LogSource::Run, INFO, "Sesión de depuración finalizada");
+                    self.log(LogSource::Run, theme::current().info, "Sesión de depuración finalizada");
                 }
                 crate::debugger::SessionNotice::HoverResolved => {}
                 crate::debugger::SessionNotice::HotReloadResult { ok, message } => {
-                    let color = if ok { INFO } else { WARNING };
+                    let color = if ok { theme::current().info } else { theme::current().warning };
                     self.log(LogSource::Run, color, message.clone());
                     self.notify_status(message);
                 }
@@ -12340,7 +12594,7 @@ impl App {
     fn stop_debug(&mut self) {
         if let Some(mut session) = self.debugger.take() {
             session.disconnect();
-            self.log(LogSource::Run, INFO, "Depuración detenida");
+            self.log(LogSource::Run, theme::current().info, "Depuración detenida");
             self.set_status("Listo");
         }
         self.debug_build_pending = None;
@@ -12400,7 +12654,7 @@ impl App {
         };
         if !session.request_hot_reload() {
             let msg = "Hot Reload no está soportado por el adaptador netcoredbg actual. Reinicia la sesión para aplicar los cambios.";
-            self.log(LogSource::Run, WARNING, msg);
+            self.log(LogSource::Run, theme::current().warning, msg);
             self.notify_status("Hot Reload no disponible");
         } else {
             self.save_all();
@@ -12451,7 +12705,7 @@ impl App {
                     RichText::new("Locales")
                         .size(11.5)
                         .strong()
-                        .color(theme::TEXT_DIM),
+                        .color(theme::current().text_dim),
                 );
                 if let Some(session) = self.debugger.as_ref() {
                     if session.locals.is_empty() {
@@ -12462,7 +12716,7 @@ impl App {
                                 "Ejecución en curso…"
                             })
                             .size(11.5)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::current().text_faint),
                         );
                     } else {
                         for var in &session.locals {
@@ -12475,7 +12729,7 @@ impl App {
                                 let header = egui::CollapsingHeader::new(
                                     RichText::new(label)
                                         .font(FontId::monospace(11.5))
-                                        .color(theme::TEXT),
+                                        .color(theme::current().text),
                                 )
                                 .id_salt(format!("var_{}_{}", var.name, var.variables_reference))
                                 .show(ui, |ui| {
@@ -12489,7 +12743,7 @@ impl App {
                                                     child.name, child.value
                                                 ))
                                                 .font(FontId::monospace(11.0))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::current().text_dim),
                                             );
                                         }
                                     } else {
@@ -12497,7 +12751,7 @@ impl App {
                                         ui.label(
                                             RichText::new("Cargando…")
                                                 .size(11.0)
-                                                .color(theme::TEXT_FAINT),
+                                                .color(theme::current().text_faint),
                                         );
                                     }
                                 });
@@ -12506,7 +12760,7 @@ impl App {
                                 ui.label(
                                     RichText::new(label)
                                         .font(FontId::monospace(11.5))
-                                        .color(theme::TEXT),
+                                        .color(theme::current().text),
                                 );
                             }
                         }
@@ -12515,7 +12769,7 @@ impl App {
                     ui.label(
                         RichText::new("Inicia una depuración (F5) para inspeccionar variables.")
                             .size(11.5)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::current().text_faint),
                     );
                 }
 
@@ -12524,7 +12778,7 @@ impl App {
                     RichText::new("Inspecciones")
                         .size(11.5)
                         .strong()
-                        .color(theme::TEXT_DIM),
+                        .color(theme::current().text_dim),
                 );
                 ui.horizontal(|ui| {
                     let resp = ui.add(
@@ -12543,9 +12797,9 @@ impl App {
                     for (idx, watch) in session.watches.iter().enumerate() {
                         ui.horizontal(|ui| {
                             let color = if watch.error {
-                                WARNING
+                                theme::current().warning
                             } else {
-                                theme::TEXT
+                                theme::current().text
                             };
                             ui.label(
                                 RichText::new(format!("{} = {}", watch.expression, watch.value))
@@ -12563,7 +12817,7 @@ impl App {
                             ui.label(
                                 RichText::new(format!("{expr} = —"))
                                     .font(FontId::monospace(11.5))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::current().text_dim),
                             );
                             if ui.small_button("✕").clicked() {
                                 remove_idx = Some(idx);
@@ -12602,7 +12856,7 @@ impl App {
                     ui.label(
                         RichText::new("No hay sesión de depuración activa.")
                             .size(11.5)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::current().text_faint),
                     );
                     return;
                 };
@@ -12614,7 +12868,7 @@ impl App {
                             "Ejecución en curso…"
                         })
                         .size(11.5)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                     );
                     return;
                 }
@@ -12835,7 +13089,7 @@ impl App {
                     self.active = Some(idx);
                     self.log(
                         LogSource::Roslyn,
-                        WARNING,
+                        theme::current().warning,
                         format!(
                             "Omitido «{}» porque tiene cambios sin guardar",
                             self.docs[idx].path.display()
@@ -12857,7 +13111,7 @@ impl App {
                             applied_files += 1;
                             self.log(
                                 LogSource::Roslyn,
-                                theme::TEXT_DIM,
+                                theme::current().text_dim,
                                 format!("{label}: actualizado en disco {}", path.display()),
                             );
                         }
@@ -12947,8 +13201,8 @@ impl App {
                 let mut output = egui::TextEdit::singleline(&mut state.name)
                     .id(egui::Id::new("vcs_rename_symbol_input"))
                     .desired_width(f32::INFINITY)
-                    .text_color(theme::TEXT)
-                    .background_color(theme::IDE_BG)
+                    .text_color(theme::current().text)
+                    .background_color(theme::current().ide_bg)
                     .margin(egui::Margin::symmetric(8, 6))
                     .show(ui);
                 if self.dialog_focus {
@@ -12972,7 +13226,7 @@ impl App {
                 }
                 if let Some(err) = &state.error {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(err).size(11.0).color(WARNING));
+                    ui.label(RichText::new(err).size(11.0).color(theme::current().warning));
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -13063,7 +13317,7 @@ impl App {
                             push(
                                 &mut job,
                                 &format!("{:>4} | ", line_no + 1),
-                                theme::TEXT_DIM,
+                                theme::current().text_dim,
                             );
                             let chars: Vec<char> = line.chars().collect();
                             if let Some(runs) = peek
@@ -13134,7 +13388,7 @@ impl App {
                 RichText::new(format!("Símbolo: {sym}"))
                     .size(11.5)
                     .strong()
-                    .color(theme::TEXT),
+                    .color(theme::current().text),
             );
             ui.separator();
             let in_count = self.call_hierarchy.incoming.len();
@@ -13174,7 +13428,7 @@ impl App {
                         .reason
                         .as_deref()
                         .unwrap_or("Sin llamadas encontradas. Pulsa Ctrl+K, Ctrl+T sobre un símbolo.");
-                    ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_FAINT));
+                    ui.label(RichText::new(msg).size(11.5).color(theme::current().text_faint));
                     return;
                 }
                 let mut groups: std::collections::BTreeMap<
@@ -13193,7 +13447,7 @@ impl App {
                     egui::CollapsingHeader::new(
                         RichText::new(format!("{file} ({})", list.len()))
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                     )
                     .id_salt(format!(
                         "vcs_hier_{}_{}",
@@ -13316,6 +13570,42 @@ EndProject\r\n";
                 args.iter().any(|a| a.contains("C:/sol"))
             }));
         }
+    }
+
+    #[test]
+    fn publish_dir_is_extracted_from_msbuild_output() {
+        let output = "  HelloWorld -> C:\\tmp\\HelloWorld\\bin\\Release\\net10.0\\HelloWorld.dll\n  HelloWorld -> C:\\tmp\\HelloWorld\\bin\\Release\\net10.0\\publish\\\n";
+        assert_eq!(
+            extract_publish_dir(output),
+            Some(PathBuf::from(
+                "C:\\tmp\\HelloWorld\\bin\\Release\\net10.0\\publish"
+            ))
+        );
+        assert_eq!(extract_publish_dir("sin rutas"), None);
+    }
+
+    #[test]
+    fn publish_args_use_release_configuration() {
+        let args = App::publish_args(Path::new("C:/proyectos/App/App.csproj"));
+        assert_eq!(args[0], "publish");
+        assert!(args.iter().any(|arg| arg == "-c"));
+        assert!(args.iter().any(|arg| arg == "Release"));
+        assert!(args.iter().any(|arg| arg.ends_with("App.csproj")));
+    }
+
+    #[test]
+    fn settings_round_trip_theme() {
+        let dir = std::env::temp_dir().join(format!("vcs_spec079_{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let settings = Settings {
+            theme: "light".into(),
+        };
+        save_settings_to(&path, &settings).unwrap();
+        assert_eq!(load_settings_from(&path), settings);
+        assert_eq!(load_settings_from(&dir.join("missing.json")).theme, "");
+        std::fs::write(&path, "{ corrupto").unwrap();
+        assert_eq!(load_settings_from(&path), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

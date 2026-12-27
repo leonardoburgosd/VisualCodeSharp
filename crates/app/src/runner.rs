@@ -29,6 +29,7 @@ use serde_json::Value;
 
 pub enum JobKind {
     Build,
+    Publish,
     Rebuild,
     Clean,
     Run,
@@ -60,6 +61,7 @@ impl JobKind {
     pub fn label(self) -> &'static str {
         match self {
             JobKind::Build => "Compilación",
+            JobKind::Publish => "Publicar",
             JobKind::Rebuild => "Recompilación",
             JobKind::Clean => "Limpieza",
             JobKind::Run => "Ejecución",
@@ -729,10 +731,10 @@ pub fn parse_vulnerabilities(output: &str) -> Vec<VulnerablePackage> {
 
 pub fn severity_color(severity: &str) -> eframe::egui::Color32 {
     match severity.to_lowercase().as_str() {
-        "critical" => crate::theme::ERROR,
+        "critical" => crate::theme::current().error,
         "high" => eframe::egui::Color32::from_rgb(0xF1, 0x7A, 0x4E),
-        "moderate" | "medium" => crate::theme::WARNING,
-        _ => crate::theme::INFO,
+        "moderate" | "medium" => crate::theme::current().warning,
+        _ => crate::theme::current().info,
     }
 }
 

@@ -16,15 +16,6 @@ use crate::highlight::{HighlightState, COL_TEXT};
 use crate::icons::{self, Icon};
 use crate::theme;
 
-pub const EDITOR_BG: Color32 = theme::EDITOR_BG;
-pub const GUTTER_BG: Color32 = theme::EDITOR_BG;
-pub const GUTTER_TEXT: Color32 = theme::EDITOR_GUTTER_TEXT;
-pub const GUTTER_TEXT_ACTIVE: Color32 = theme::EDITOR_GUTTER_TEXT_ACTIVE;
-pub const CARET: Color32 = theme::EDITOR_CARET;
-pub const SELECTION_BG: Color32 = theme::EDITOR_SELECTION;
-pub const DIAG_ERROR: Color32 = theme::ERROR;
-pub const DIAG_WARNING: Color32 = theme::WARNING;
-pub const DIAG_INFO: Color32 = theme::INFO;
 
 pub const FONT_SIZE: f32 = 15.0;
 const TAB_WIDTH: usize = 4;
@@ -435,7 +426,7 @@ pub fn show(
     // con el texto dibujado.
     let char_w = ui
         .fonts(|f| {
-            f.layout_no_wrap("MMMMMMMMMM".to_string(), font_id.clone(), theme::TEXT)
+            f.layout_no_wrap("MMMMMMMMMM".to_string(), font_id.clone(), theme::current().text)
                 .size()
                 .x
                 / 10.0
@@ -715,7 +706,7 @@ pub fn show(
                     ui.label(
                         egui::RichText::new("Sin acciones contextuales aquí")
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                     );
                 }
             });
@@ -1010,11 +1001,11 @@ pub fn show(
 
             // ---------------------------------------------------------- paint
             let painter = ui.painter().clone();
-            painter.rect_filled(Rect::from_min_size(rect.min, size), 0.0, EDITOR_BG);
+            painter.rect_filled(Rect::from_min_size(rect.min, size), 0.0, theme::current().editor_bg);
             painter.rect_filled(
                 Rect::from_min_size(rect.min, Vec2::new(gutter_w, size.y)),
                 0.0,
-                GUTTER_BG,
+                theme::current().editor_bg,
             );
 
             let row_count = row_map.row_count();
@@ -1048,7 +1039,7 @@ pub fn show(
                         Pos2::new(rect.max.x, y + row_h),
                     ),
                     0.0,
-                    theme::EDITOR_CURRENT_LINE,
+                    theme::current().editor_current_line,
                 );
             }
 
@@ -1086,9 +1077,9 @@ pub fn show(
                     let (start_line, _) = doc.char_to_line_col(start);
                     let (end_line, _) = doc.char_to_line_col(end);
                     let fill = if Some((start, end)) == current_match {
-                        theme::FIND_CURRENT_BG
+                        theme::current().find_current_bg
                     } else {
-                        theme::FIND_MATCH_BG
+                        theme::current().find_match_bg
                     };
                     for line in start_line..=end_line {
                         let visual_row = row_map.line_row(line);
@@ -1132,7 +1123,7 @@ pub fn show(
                                 Pos2::new(x1.max(x0 + 1.0), y + row_h),
                             ),
                             0.0,
-                            SELECTION_BG,
+                            theme::current().editor_selection,
                         );
                     }
                 }
@@ -1142,7 +1133,7 @@ pub fn show(
             // VS Code). Una línea muestra guías en las columnas 0, 4, 8…
             // anteriores a su sangría, nunca encima de su propio texto; las
             // líneas en blanco heredan la sangría del bloque.
-            let guide_color = Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x66);
+            let guide_color = theme::current().guide;
             let mut raw_leads: Vec<(usize, bool)> = Vec::with_capacity(visible_lines.len());
             for &(_, line) in &visible_lines {
                 let text = doc.line_text(line);
@@ -1226,7 +1217,7 @@ pub fn show(
                                 Align2::LEFT_TOP,
                                 "…",
                                 font_id.clone(),
-                                theme::TEXT_DIM,
+                                theme::current().text_dim,
                             );
                         }
                     }
@@ -1260,7 +1251,7 @@ pub fn show(
                         &painter,
                         Rect::from_center_size(Pos2::new(bulb_x, cy), Vec2::splat(11.0)),
                         Icon::Lightbulb,
-                        theme::WARNING,
+                        theme::current().warning,
                     );
                 }
                 if let Some(range) = fold_starts.get(&line) {
@@ -1273,7 +1264,7 @@ pub fn show(
                         Align2::CENTER_CENTER,
                         glyph,
                         FontId::proportional(10.0),
-                        theme::TEXT_DIM,
+                        theme::current().text_dim,
                     );
                 }
 
@@ -1281,9 +1272,9 @@ pub fn show(
                 let number = format!("{}", line + 1);
                 let number_w = number.chars().count() as f32 * char_w;
                 let number_color = if line == cursor_line {
-                    GUTTER_TEXT_ACTIVE
+                    theme::current().editor_gutter_text_active
                 } else {
-                    GUTTER_TEXT
+                    theme::current().editor_gutter_text
                 };
                 painter.text(
                     Pos2::new(rect.min.x + gutter_w - 16.0 - number_w, y),
@@ -1317,7 +1308,7 @@ pub fn show(
                     let seg_end = (y + 4.0).min(y1);
                     painter.line_segment(
                         [Pos2::new(x, y), Pos2::new(x, seg_end)],
-                        Stroke::new(1.0_f32, theme::BORDER_SOFT),
+                        Stroke::new(1.0_f32, theme::current().border_soft),
                     );
                     y += 8.0;
                 }
@@ -1330,9 +1321,9 @@ pub fn show(
                         continue;
                     };
                     let color = if count == 0 {
-                        theme::TEXT_FAINT
+                        theme::current().text_faint
                     } else {
-                        theme::TEXT_LINK
+                        theme::current().text_link
                     };
                     let hovered = count > 0
                         && hovered_lens.map(|(l, _)| l) == Some(line);
@@ -1352,7 +1343,7 @@ pub fn show(
                                 Pos2::new(pos.x, pos.y + galley.size().y),
                                 Pos2::new(pos.x + galley.size().x, pos.y + galley.size().y),
                             ],
-                            Stroke::new(1.0_f32, theme::TEXT_LINK),
+                            Stroke::new(1.0_f32, theme::current().text_link),
                         );
                     }
                     painter.galley(pos, galley, color);
@@ -1365,9 +1356,9 @@ pub fn show(
                     continue;
                 }
                 let color = match diag.severity.as_str() {
-                    "error" => DIAG_ERROR,
-                    "warning" => DIAG_WARNING,
-                    _ => DIAG_INFO,
+                    "error" => theme::current().error,
+                    "warning" => theme::current().warning,
+                    _ => theme::current().info,
                 };
                 let start_row = diag.line;
                 let end_row = diag.end_line.max(start_row);
@@ -1419,7 +1410,7 @@ pub fn show(
                 .collect();
             let caret_x = text_x
                 + ui.fonts(|f| {
-                    f.layout_no_wrap(caret_prefix, font_id.clone(), CARET)
+                    f.layout_no_wrap(caret_prefix, font_id.clone(), theme::current().editor_caret)
                         .size()
                         .x
                 });
@@ -1436,14 +1427,14 @@ pub fn show(
                     painter.rect_filled(
                         Rect::from_min_size(cursor_pos, Vec2::new(2.0, caret_h)),
                         0.0,
-                        CARET,
+                        theme::current().editor_caret,
                     );
                 }
             } else {
                 painter.rect_stroke(
                     Rect::from_min_size(cursor_pos, Vec2::new(1.5, caret_h)),
                     0.0,
-                    Stroke::new(1.0_f32, Color32::from_rgb(0x6A, 0x6A, 0x6A)),
+                    Stroke::new(1.0_f32, theme::current().caret_inactive),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1490,14 +1481,14 @@ pub fn show(
                                 .fixed_pos(pos + Vec2::new(14.0, 14.0))
                                 .show(ui.ctx(), |ui| {
                                     egui::Frame::popup(ui.style())
-                                        .fill(theme::PANEL_BG)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                        .fill(theme::current().panel_bg)
+                                        .stroke(Stroke::new(1.0_f32, theme::current().border_soft))
                                         .show(ui, |ui| {
                                             ui.label(
                                                 egui::RichText::new(format!("{word} = {value}"))
                                                     .monospace()
                                                     .size(12.0)
-                                                    .color(theme::TEXT),
+                                                    .color(theme::current().text),
                                             );
                                         });
                                 });

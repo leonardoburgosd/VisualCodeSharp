@@ -30,6 +30,13 @@ pub fn config_dir() -> PathBuf {
     config_dir_impl(cfg!(windows), &|key| std::env::var(key).ok())
 }
 
+/// Archivo de ajustes de la aplicación (`settings.json` en `config_dir()`).
+///
+/// Spec 079: guarda la preferencia de tema.
+pub fn settings_path() -> PathBuf {
+    config_dir().join("settings.json")
+}
+
 /// Directorio de datos (actualizaciones y copias de seguridad).
 ///
 /// Windows: `%LOCALAPPDATA%\VisualCodeSharp`. Linux: `$XDG_DATA_HOME/VisualCodeSharp`
@@ -200,6 +207,11 @@ mod tests {
         );
         let empty = env(&[]);
         assert!(config_dir_impl(false, &empty).ends_with("VisualCodeSharp"));
+    }
+
+    #[test]
+    fn settings_path_is_in_config_dir() {
+        assert!(settings_path().ends_with("VisualCodeSharp/settings.json") || settings_path().ends_with("VisualCodeSharp\\settings.json"));
     }
 
     #[test]

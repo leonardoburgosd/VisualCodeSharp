@@ -143,6 +143,7 @@ pub enum LaunchAction {
     ContinueWithoutCode,
     InstallMauiWorkload,
     UpdateNow,
+    ToggleTheme,
     DownloadDotnet,
     RecheckDotnet,
 }
@@ -319,7 +320,7 @@ pub fn show(
     egui::CentralPanel::default()
         .frame(
             egui::Frame::NONE
-                .fill(theme::LAUNCH_BG)
+                .fill(theme::current().launch_bg)
                 // Margen superior reducido (20 → 6) para subir el logo, el
                 // nombre y la versión; el espacio inferior se compensa para
                 // que el resto del contenido no se mueva.
@@ -331,7 +332,9 @@ pub fn show(
                 }),
         )
         .show(ctx, |ui| {
-            top_bar(ui, app_icon);
+            if let Some(chosen) = top_bar(ui, app_icon) {
+                action = Some(chosen);
+            }
             ui.add_space(32.0);
             // Reserva la altura de la barra inferior para que «Nueva
             // actualización» quede siempre pegada al borde inferior. El
@@ -402,7 +405,8 @@ pub fn show(
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn top_bar(ui: &mut egui::Ui, launch_logo: Option<&egui::TextureHandle>) {
+fn top_bar(ui: &mut egui::Ui, launch_logo: Option<&egui::TextureHandle>) -> Option<LaunchAction> {
+    let mut action = None;
     ui.horizontal(|ui| {
         // Keep the icon aspect ratio at 28 px high.
         let height = 28.0;
@@ -429,15 +433,36 @@ fn top_bar(ui: &mut egui::Ui, launch_logo: Option<&egui::TextureHandle>) {
         ui.label(
             RichText::new("Visual Code Sharp")
                 .font(theme::semibold(15.0))
-                .color(theme::LAUNCH_TEXT),
+                .color(theme::current().launch_text),
         );
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!("v{APP_VERSION}"))
                 .size(10.5)
-                .color(theme::LAUNCH_DIM),
+                .color(theme::current().launch_dim),
         );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let label = match theme::current_theme() {
+                theme::Theme::Light => "Tema: Claro",
+                theme::Theme::Dark => "Tema: Oscuro",
+            };
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(label)
+                            .size(11.0)
+                            .color(theme::current().launch_dim),
+                    )
+                    .frame(false),
+                )
+                .on_hover_text("Cambiar entre tema oscuro y tema claro")
+                .clicked()
+            {
+                action = Some(LaunchAction::ToggleTheme);
+            }
+        });
     });
+    action
 }
 
 fn recent_list(
@@ -449,7 +474,7 @@ fn recent_list(
     ui.label(
         RichText::new("Introducción")
             .font(theme::semibold(26.0))
-            .color(theme::LAUNCH_TEXT),
+            .color(theme::current().launch_text),
     );
     ui.add_space(14.0);
 
@@ -458,7 +483,7 @@ fn recent_list(
     let search_h = 36.0;
     let (search_rect, _) = ui.allocate_exact_size(Vec2::new(width, search_h), Sense::hover());
     ui.painter()
-        .rect_filled(search_rect, 7.0, theme::LAUNCH_SEARCH_BOX);
+        .rect_filled(search_rect, 7.0, theme::current().launch_search_box);
     let icon_rect = Rect::from_center_size(
         Pos2::new(search_rect.min.x + 18.0, search_rect.center().y),
         Vec2::splat(16.0),
@@ -467,7 +492,7 @@ fn recent_list(
         ui.painter(),
         icon_rect,
         Icon::Search,
-        theme::LAUNCH_DIM,
+        theme::current().launch_dim,
     );
     let text_rect = Rect::from_min_max(
         Pos2::new(search_rect.min.x + 36.0, search_rect.min.y + 6.0),
@@ -481,12 +506,12 @@ fn recent_list(
             .id(search_id)
             .hint_text(
                 RichText::new("Buscar en recientes (Alt+U)")
-                    .color(theme::LAUNCH_DIM)
+                    .color(theme::current().launch_dim)
                     .size(12.5),
             )
             .frame(false)
             .desired_width(text_rect.width())
-            .text_color(theme::LAUNCH_TEXT),
+            .text_color(theme::current().launch_text),
     );
     if state.query.is_empty() {
         ui.painter().text(
@@ -494,7 +519,7 @@ fn recent_list(
             Align2::RIGHT_CENTER,
             "Alt+U",
             FontId::proportional(10.5),
-            theme::LAUNCH_DIM,
+            theme::current().launch_dim,
         );
     } else {
         let clear_rect = Rect::from_center_size(
@@ -511,9 +536,9 @@ fn recent_list(
             clear_rect.shrink(3.0),
             Icon::Close,
             if resp.hovered() {
-                theme::LAUNCH_TEXT
+                theme::current().launch_text
             } else {
-                theme::LAUNCH_DIM
+                theme::current().launch_dim
             },
         );
     }
@@ -541,7 +566,7 @@ fn recent_list(
                 ui.label(
                     RichText::new(*label)
                         .font(theme::semibold(12.5))
-                        .color(theme::LAUNCH_DIM),
+                        .color(theme::current().launch_dim),
                 );
                 ui.add_space(2.0);
                 for entry in entries {
@@ -590,19 +615,19 @@ fn empty_recents(ui: &mut egui::Ui) {
     ui.label(
         RichText::new("Aún no hay soluciones recientes")
             .font(theme::semibold(15.0))
-            .color(theme::LAUNCH_TEXT),
+            .color(theme::current().launch_text),
     );
     ui.add_space(4.0);
     ui.label(
         RichText::new("Los proyectos y carpetas que abras aparecerán aquí para tenerlos a mano.")
             .size(12.0)
-            .color(theme::LAUNCH_DIM),
+            .color(theme::current().launch_dim),
     );
     ui.add_space(14.0);
     ui.label(
         RichText::new("Sugerencia: usa Ctrl+N para crear un proyecto o Ctrl+Shift+O para abrir una solución.")
             .size(11.5)
-            .color(theme::LAUNCH_DIM),
+            .color(theme::current().launch_dim),
     );
 }
 
@@ -617,15 +642,15 @@ fn recent_row(
     let hovered = response.hovered();
     if selected {
         ui.painter()
-            .rect_filled(rect, 6.0, theme::LAUNCH_PANEL_HOVER);
+            .rect_filled(rect, 6.0, theme::current().launch_panel_hover);
         ui.painter().rect_filled(
             Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
             1.5,
-            theme::LAUNCH_ACCENT,
+            theme::current().launch_accent,
         );
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, 6.0, theme::LAUNCH_PANEL);
+            .rect_filled(rect, 6.0, theme::current().launch_panel);
     }
 
     let icon_rect = Rect::from_center_size(
@@ -650,9 +675,9 @@ fn recent_row(
         name,
         FontId::proportional(13.0),
         if selected || hovered {
-            theme::LAUNCH_TEXT
+            theme::current().launch_text
         } else {
-            theme::LAUNCH_TEXT.gamma_multiply(0.94)
+            theme::current().launch_text.gamma_multiply(0.94)
         },
     );
     let path = truncate(&entry.path, 72);
@@ -661,7 +686,7 @@ fn recent_row(
         Align2::LEFT_CENTER,
         path,
         FontId::proportional(10.8),
-        theme::LAUNCH_DIM,
+        theme::current().launch_dim,
     );
     if width > 620.0 {
         ui.painter().text(
@@ -669,7 +694,7 @@ fn recent_row(
             Align2::RIGHT_CENTER,
             date,
             FontId::proportional(10.5),
-            theme::LAUNCH_DIM.gamma_multiply(0.9),
+            theme::current().launch_dim.gamma_multiply(0.9),
         );
     }
     response
@@ -682,9 +707,9 @@ fn recent_row(
 fn update_bar(ui: &mut egui::Ui, notice: &UpdateNotice) -> Option<LaunchAction> {
     let mut action = None;
     egui::Frame::NONE
-        .fill(theme::LAUNCH_SEARCH_BOX)
+        .fill(theme::current().launch_search_box)
         .corner_radius(7.0)
-        .stroke(Stroke::new(1.0_f32, theme::LAUNCH_ACCENT))
+        .stroke(Stroke::new(1.0_f32, theme::current().launch_accent))
         .inner_margin(egui::Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -703,7 +728,7 @@ fn update_bar(ui: &mut egui::Ui, notice: &UpdateNotice) -> Option<LaunchAction> 
                             egui::Label::new(
                                 RichText::new(title)
                                     .font(theme::semibold(13.0))
-                                    .color(theme::LAUNCH_TEXT),
+                                    .color(theme::current().launch_text),
                             )
                             .truncate(),
                         );
@@ -718,7 +743,7 @@ fn update_bar(ui: &mut egui::Ui, notice: &UpdateNotice) -> Option<LaunchAction> 
                                         .font(theme::semibold(12.0))
                                         .color(Color32::WHITE),
                                 )
-                                .fill(theme::ACCENT)
+                                .fill(theme::current().accent)
                                 .corner_radius(4.0)
                                 .min_size(Vec2::new(86.0, 28.0)),
                             )
@@ -742,26 +767,26 @@ fn actions_panel(
     let mut action = None;
     if let Some(notice) = dotnet {
         egui::Frame::NONE
-            .fill(theme::LAUNCH_SEARCH_BOX)
+            .fill(theme::current().launch_search_box)
             .corner_radius(7.0)
-            .stroke(Stroke::new(1.0_f32, theme::WARNING))
+            .stroke(Stroke::new(1.0_f32, theme::current().warning))
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new("Falta .NET 10")
                         .font(theme::semibold(12.5))
-                        .color(theme::WARNING),
+                        .color(theme::current().warning),
                 );
                 ui.label(
                     RichText::new(&notice.reason)
                         .size(10.8)
-                        .color(theme::LAUNCH_DIM),
+                        .color(theme::current().launch_dim),
                 );
                 ui.label(
                     RichText::new("El editor funciona sin .NET, pero Roslyn, la depuración y las pruebas no estarán disponibles.")
                         .size(10.5)
-                        .color(theme::LAUNCH_DIM),
+                        .color(theme::current().launch_dim),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -772,7 +797,7 @@ fn actions_panel(
                                     .font(theme::semibold(11.5))
                                     .color(Color32::WHITE),
                             )
-                            .fill(theme::ACCENT)
+                            .fill(theme::current().accent)
                             .corner_radius(4.0),
                         )
                         .clicked()
@@ -784,9 +809,9 @@ fn actions_panel(
                             egui::Button::new(
                                 RichText::new("Volver a comprobar")
                                     .size(11.5)
-                                    .color(theme::LAUNCH_TEXT),
+                                    .color(theme::current().launch_text),
                             )
-                            .fill(theme::LAUNCH_PANEL)
+                            .fill(theme::current().launch_panel)
                             .corner_radius(4.0),
                         )
                         .clicked()
@@ -800,7 +825,7 @@ fn actions_panel(
     ui.label(
         RichText::new("Comenzar")
             .font(theme::semibold(15.0))
-            .color(theme::LAUNCH_DIM),
+            .color(theme::current().launch_dim),
     );
     ui.add_space(12.0);
 
@@ -857,7 +882,7 @@ fn actions_panel(
                 egui::Button::new(
                     RichText::new("Continuar sin código")
                         .size(12.5)
-                        .color(theme::LAUNCH_ACCENT),
+                        .color(theme::current().launch_accent),
                 )
                 .frame(false),
             )
@@ -872,7 +897,7 @@ fn actions_panel(
     ui.label(
         RichText::new("¿Primera vez con .NET MAUI?")
             .size(11.5)
-            .color(theme::LAUNCH_DIM),
+            .color(theme::current().launch_dim),
     );
     ui.add_space(4.0);
     if ui
@@ -880,7 +905,7 @@ fn actions_panel(
             egui::Button::new(
                 RichText::new("Instalar la carga de trabajo de MAUI")
                     .size(11.5)
-                    .color(theme::LAUNCH_ACCENT),
+                    .color(theme::current().launch_accent),
             )
             .frame(false),
         )
@@ -899,19 +924,19 @@ fn action_row(ui: &mut egui::Ui, icon: FaIcon, title: &str, subtitle: &str) -> b
     let hovered = response.hovered();
     if hovered {
         ui.painter()
-            .rect_filled(rect, 7.0, theme::LAUNCH_PANEL_HOVER);
+            .rect_filled(rect, 7.0, theme::current().launch_panel_hover);
     }
     let tile = Rect::from_center_size(
         Pos2::new(rect.min.x + 30.0, rect.center().y),
         Vec2::splat(36.0),
     );
     ui.painter()
-        .rect_filled(tile, 7.0, theme::LAUNCH_SEARCH_BOX);
+        .rect_filled(tile, 7.0, theme::current().launch_search_box);
     icons::paint_fa(
         ui.painter(),
         tile.shrink(10.0),
         icon,
-        theme::LAUNCH_ACCENT,
+        theme::current().launch_accent,
     );
     let text_x = rect.min.x + 56.0;
     ui.painter().text(
@@ -919,14 +944,14 @@ fn action_row(ui: &mut egui::Ui, icon: FaIcon, title: &str, subtitle: &str) -> b
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(13.5),
-        theme::LAUNCH_TEXT,
+        theme::current().launch_text,
     );
     ui.painter().text(
         Pos2::new(text_x, rect.center().y + 9.0),
         Align2::LEFT_CENTER,
         subtitle,
         FontId::proportional(10.8),
-        theme::LAUNCH_DIM,
+        theme::current().launch_dim,
     );
     if hovered {
         icons::paint(
@@ -936,7 +961,7 @@ fn action_row(ui: &mut egui::Ui, icon: FaIcon, title: &str, subtitle: &str) -> b
                 Vec2::splat(14.0),
             ),
             Icon::ChevronRight,
-            theme::LAUNCH_ACCENT,
+            theme::current().launch_accent,
         );
     }
     response
@@ -1008,7 +1033,7 @@ pub fn show_create_window(ctx: &egui::Context, state: &mut LaunchState) -> Optio
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::MODAL_BG)
+                    .fill(theme::current().modal_bg)
                     .inner_margin(egui::Margin::same(22)),
             )
             .show(ctx, |ui| {
@@ -1040,9 +1065,9 @@ pub fn show_create_window(ctx: &egui::Context, state: &mut LaunchState) -> Optio
 
 fn create_dialog_frame() -> egui::Frame {
     egui::Frame::NONE
-        .fill(theme::MODAL_BG)
+        .fill(theme::current().modal_bg)
         .corner_radius(10.0)
-        .stroke(Stroke::new(1.0_f32, theme::MODAL_BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::current().modal_border))
         .inner_margin(egui::Margin::same(22))
         .shadow(egui::epaint::Shadow {
             offset: [0, 12],
@@ -1066,7 +1091,7 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                 ui.label(
                     RichText::new("Crear un proyecto")
                         .font(theme::semibold(19.0))
-                        .color(theme::MODAL_TEXT),
+                        .color(theme::current().modal_text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icons::small_button(ui, Icon::Close, "Cerrar", true).clicked() {
@@ -1077,7 +1102,7 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
             ui.label(
                 RichText::new("Elige una plantilla y configura las opciones del nuevo proyecto.")
                     .size(11.5)
-                    .color(theme::MODAL_TEXT_DIM),
+                    .color(theme::current().modal_text_dim),
             );
             ui.add_space(12.0);
             ui.separator();
@@ -1092,7 +1117,7 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                         ui.label(
                             RichText::new("Plantillas")
                                 .font(theme::semibold(11.5))
-                                .color(theme::MODAL_TEXT_DIM),
+                                .color(theme::current().modal_text_dim),
                         );
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
@@ -1110,7 +1135,7 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                                         ui.painter().rect_filled(
                                             rect,
                                             6.0,
-                                            theme::MODAL_SELECTED_BG,
+                                            theme::current().modal_selected_bg,
                                         );
                                         ui.painter().rect_filled(
                                             Rect::from_min_size(
@@ -1118,13 +1143,13 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                                                 Vec2::new(3.0, rect.height()),
                                             ),
                                             1.5,
-                                            theme::LAUNCH_ACCENT,
+                                            theme::current().launch_accent,
                                         );
                                     } else if response.hovered() {
                                         ui.painter().rect_filled(
                                             rect,
                                             6.0,
-                                            theme::MODAL_HOVER_BG,
+                                            theme::current().modal_hover_bg,
                                         );
                                     }
                                     let icon_rect = Rect::from_center_size(
@@ -1142,14 +1167,14 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                                         Align2::LEFT_CENTER,
                                         template.title(),
                                         FontId::proportional(12.5),
-                                        theme::MODAL_TEXT,
+                                        theme::current().modal_text,
                                     );
                                     ui.painter().text(
                                         Pos2::new(rect.min.x + 44.0, rect.center().y + 9.0),
                                         Align2::LEFT_CENTER,
                                         template.subtitle(),
                                         FontId::proportional(9.8),
-                                        theme::MODAL_TEXT_DIM,
+                                        theme::current().modal_text_dim,
                                     );
                                     if response.clicked() {
                                         state.create.template = template;
@@ -1168,7 +1193,7 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                 let (divider, _) =
                     ui.allocate_exact_size(Vec2::new(1.0, 484.0), Sense::hover());
                 ui.painter()
-                    .rect_filled(divider, 0.0, theme::MODAL_BORDER);
+                    .rect_filled(divider, 0.0, theme::current().modal_border);
                 ui.add_space(18.0);
 
                 // Form.
@@ -1179,15 +1204,15 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                         ui.label(
                             RichText::new("Configurar el nuevo proyecto")
                                 .font(theme::semibold(11.5))
-                                .color(theme::MODAL_TEXT_DIM),
+                                .color(theme::current().modal_text_dim),
                         );
                         ui.add_space(8.0);
                         field_label(ui, "Nombre del proyecto");
                         ui.add(
                             egui::TextEdit::singleline(&mut state.create.name)
                                 .desired_width(f32::INFINITY)
-                                .text_color(theme::MODAL_TEXT)
-                                .background_color(theme::MODAL_FIELD_BG)
+                                .text_color(theme::current().modal_text)
+                                .background_color(theme::current().modal_field_bg)
                                 .margin(egui::Margin::symmetric(8, 5)),
                         );
                         ui.add_space(10.0);
@@ -1196,8 +1221,8 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                             ui.add(
                                 egui::TextEdit::singleline(&mut state.create.location)
                                     .desired_width(ui.available_width() - 74.0)
-                                    .text_color(theme::MODAL_TEXT)
-                                    .background_color(theme::MODAL_FIELD_BG)
+                                    .text_color(theme::current().modal_text)
+                                    .background_color(theme::current().modal_field_bg)
                                     .margin(egui::Margin::symmetric(8, 5)),
                             );
                             if ui
@@ -1205,9 +1230,9 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                                     egui::Button::new(
                                         RichText::new("Examinar…")
                                             .size(11.0)
-                                            .color(theme::MODAL_TEXT),
+                                            .color(theme::current().modal_text),
                                     )
-                                    .fill(theme::MODAL_BUTTON_BG)
+                                    .fill(theme::current().modal_button_bg)
                                     .corner_radius(4.0),
                                 )
                                 .clicked()
@@ -1225,8 +1250,8 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                         ui.add(
                             egui::TextEdit::singleline(&mut state.create.solution_name)
                                 .desired_width(f32::INFINITY)
-                                .text_color(theme::MODAL_TEXT)
-                                .background_color(theme::MODAL_FIELD_BG)
+                                .text_color(theme::current().modal_text)
+                                .background_color(theme::current().modal_field_bg)
                                 .margin(egui::Margin::symmetric(8, 5)),
                         );
                         ui.add_space(10.0);
@@ -1234,25 +1259,25 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                             &mut state.create.same_directory,
                             RichText::new("Colocar la solución y el proyecto en el mismo directorio")
                                 .size(11.5)
-                                .color(theme::MODAL_TEXT),
+                                .color(theme::current().modal_text),
                         );
                         ui.add_space(10.0);
                         field_label(ui, "Plataforma de destino");
                         ui.scope(|ui| {
                             let visuals = ui.visuals_mut();
-                            visuals.widgets.inactive.weak_bg_fill = theme::MODAL_FIELD_BG;
-                            visuals.widgets.inactive.bg_fill = theme::MODAL_FIELD_BG;
+                            visuals.widgets.inactive.weak_bg_fill = theme::current().modal_field_bg;
+                            visuals.widgets.inactive.bg_fill = theme::current().modal_field_bg;
                             visuals.widgets.inactive.bg_stroke =
-                                Stroke::new(1.0_f32, theme::MODAL_BORDER);
-                            visuals.widgets.hovered.weak_bg_fill = theme::MODAL_HOVER_BG;
+                                Stroke::new(1.0_f32, theme::current().modal_border);
+                            visuals.widgets.hovered.weak_bg_fill = theme::current().modal_hover_bg;
                             visuals.widgets.hovered.bg_stroke =
-                                Stroke::new(1.0_f32, theme::MODAL_BORDER);
+                                Stroke::new(1.0_f32, theme::current().modal_border);
                             ui.add_space(0.0);
                             ui.spacing_mut().interact_size.y = 28.0;
                             egui::ComboBox::from_id_salt("launch_framework")
                                 .selected_text(
                                     RichText::new(framework_label(&state.create.framework))
-                                        .color(theme::MODAL_TEXT),
+                                        .color(theme::current().modal_text),
                                 )
                                 .width(ui.available_width())
                                 .show_ui(ui, |ui| {
@@ -1272,12 +1297,12 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                                     "La plantilla MAUI requiere la carga de trabajo .NET MAUI. Puedes instalarla desde el inicio o desde Herramientas.",
                                 )
                                 .size(10.5)
-                                .color(theme::WARNING),
+                                .color(theme::current().warning),
                             );
                         }
                         if let Some(error) = &state.create.error {
                             ui.add_space(8.0);
-                            ui.label(RichText::new(error).size(11.0).color(theme::ERROR));
+                            ui.label(RichText::new(error).size(11.0).color(theme::current().error));
                         }
                     },
                 );
@@ -1290,7 +1315,7 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                 ui.label(
                     RichText::new("Se creará un proyecto de C# con .NET 10 y una solución de Visual Studio.")
                         .size(10.8)
-                        .color(theme::MODAL_TEXT_DIM),
+                        .color(theme::current().modal_text_dim),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
@@ -1300,7 +1325,7 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                                     .font(theme::semibold(12.0))
                                     .color(Color32::WHITE),
                             )
-                            .fill(theme::ACCENT)
+                            .fill(theme::current().accent)
                             .corner_radius(4.0)
                             .min_size(Vec2::new(92.0, 30.0)),
                         )
@@ -1311,9 +1336,9 @@ fn create_dialog_content(ui: &mut egui::Ui, state: &mut LaunchState) -> CreateDi
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Cancelar").size(12.0).color(theme::MODAL_TEXT),
+                                RichText::new("Cancelar").size(12.0).color(theme::current().modal_text),
                             )
-                            .fill(theme::MODAL_BUTTON_BG)
+                            .fill(theme::current().modal_button_bg)
                             .corner_radius(4.0)
                             .min_size(Vec2::new(92.0, 30.0)),
                         )
@@ -1373,9 +1398,9 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
     let response = egui::Modal::new(egui::Id::new("launch_clone_repo"))
         .frame(
             egui::Frame::NONE
-                .fill(theme::MODAL_BG)
+                .fill(theme::current().modal_bg)
                 .corner_radius(10.0)
-                .stroke(Stroke::new(1.0_f32, theme::MODAL_BORDER))
+                .stroke(Stroke::new(1.0_f32, theme::current().modal_border))
                 .inner_margin(egui::Margin::same(22))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 12],
@@ -1390,7 +1415,7 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
                 ui.label(
                     RichText::new("Clonar un repositorio")
                         .font(theme::semibold(18.0))
-                        .color(theme::MODAL_TEXT),
+                        .color(theme::current().modal_text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icons::small_button(ui, Icon::Close, "Cerrar", true).clicked() {
@@ -1401,7 +1426,7 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
             ui.label(
                 RichText::new("Escribe la dirección URL del repositorio Git que quieres clonar.")
                     .size(11.5)
-                    .color(theme::MODAL_TEXT_DIM),
+                    .color(theme::current().modal_text_dim),
             );
             ui.add_space(14.0);
             field_label(ui, "Dirección URL del repositorio");
@@ -1409,8 +1434,8 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
                 egui::TextEdit::singleline(&mut state.clone.url)
                     .hint_text("https://github.com/usuario/repositorio.git")
                     .desired_width(f32::INFINITY)
-                    .text_color(theme::MODAL_TEXT)
-                    .background_color(theme::MODAL_FIELD_BG)
+                    .text_color(theme::current().modal_text)
+                    .background_color(theme::current().modal_field_bg)
                     .margin(egui::Margin::symmetric(8, 5)),
             );
             ui.add_space(10.0);
@@ -1419,8 +1444,8 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
                 ui.add(
                     egui::TextEdit::singleline(&mut state.clone.path)
                         .desired_width(ui.available_width() - 74.0)
-                        .text_color(theme::MODAL_TEXT)
-                        .background_color(theme::MODAL_FIELD_BG)
+                        .text_color(theme::current().modal_text)
+                        .background_color(theme::current().modal_field_bg)
                         .margin(egui::Margin::symmetric(8, 5)),
                 );
                 if ui
@@ -1428,9 +1453,9 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
                         egui::Button::new(
                             RichText::new("Examinar…")
                                 .size(11.0)
-                                .color(theme::MODAL_TEXT),
+                                .color(theme::current().modal_text),
                         )
-                        .fill(theme::MODAL_BUTTON_BG)
+                        .fill(theme::current().modal_button_bg)
                         .corner_radius(4.0),
                     )
                     .clicked()
@@ -1448,11 +1473,11 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
                 &mut state.clone.recursive,
                 RichText::new("Clonar también los submódulos")
                     .size(11.5)
-                    .color(theme::MODAL_TEXT),
+                    .color(theme::current().modal_text),
             );
             if let Some(error) = &state.clone.error {
                 ui.add_space(8.0);
-                ui.label(RichText::new(error).size(11.0).color(theme::ERROR));
+                ui.label(RichText::new(error).size(11.0).color(theme::current().error));
             }
             ui.add_space(14.0);
             ui.separator();
@@ -1466,7 +1491,7 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
                                     .font(theme::semibold(12.0))
                                     .color(Color32::WHITE),
                             )
-                            .fill(theme::ACCENT)
+                            .fill(theme::current().accent)
                             .corner_radius(4.0)
                             .min_size(Vec2::new(92.0, 30.0)),
                         )
@@ -1477,9 +1502,9 @@ fn show_clone_dialog(ctx: &egui::Context, state: &mut LaunchState) -> Option<Lau
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Cancelar").size(12.0).color(theme::MODAL_TEXT),
+                                RichText::new("Cancelar").size(12.0).color(theme::current().modal_text),
                             )
-                            .fill(theme::MODAL_BUTTON_BG)
+                            .fill(theme::current().modal_button_bg)
                             .corner_radius(4.0)
                             .min_size(Vec2::new(92.0, 30.0)),
                         )
@@ -1532,7 +1557,7 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .size(11.0)
-            .color(theme::MODAL_TEXT_DIM),
+            .color(theme::current().modal_text_dim),
     );
     ui.add_space(2.0);
 }

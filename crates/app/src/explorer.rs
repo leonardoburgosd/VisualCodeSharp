@@ -166,7 +166,7 @@ struct VisibleRow<'a> {
 /// acorta. Evita que los textos se monten sobre los controles vecinos.
 fn ellipsize(ui: &egui::Ui, text: &str, font: &FontId, max_width: f32) -> String {
     let width = |value: &str| {
-        ui.fonts(|f| f.layout_no_wrap(value.to_string(), font.clone(), theme::TEXT).size().x)
+        ui.fonts(|f| f.layout_no_wrap(value.to_string(), font.clone(), theme::current().text).size().x)
     };
     ellipsize_with(text, max_width, &width)
 }
@@ -218,10 +218,10 @@ pub fn show_tabs(ui: &mut egui::Ui, state: &mut ExplorerState) -> Option<PanelTa
     let full_w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(full_w, TAB_BAR_HEIGHT), Sense::hover());
     ui.painter()
-        .rect_filled(rect, 0.0, theme::TAB_INACTIVE_BG);
+        .rect_filled(rect, 0.0, theme::current().tab_inactive_bg);
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
-        Stroke::new(1.0_f32, theme::BORDER_SOFT),
+        Stroke::new(1.0_f32, theme::current().border_soft),
     );
     let tabs: [(PanelTab, &str); 2] = [
         (PanelTab::Explorer, "Explorador de soluciones"),
@@ -251,21 +251,21 @@ pub fn show_tabs(ui: &mut egui::Ui, state: &mut ExplorerState) -> Option<PanelTa
             ui.painter().rect_filled(
                 Rect::from_min_max(tab_rect.min, Pos2::new(tab_rect.max.x - 1.0, tab_rect.max.y)),
                 0.0,
-                theme::TAB_ACTIVE_BG,
+                theme::current().tab_active_bg,
             );
             ui.painter().line_segment(
                 [tab_rect.left_top(), tab_rect.right_top()],
-                Stroke::new(1.0_f32, theme::ACCENT),
+                Stroke::new(1.0_f32, theme::current().accent),
             );
         } else if resp.hovered() {
-            ui.painter().rect_filled(tab_rect, 0.0, theme::HOVER);
+            ui.painter().rect_filled(tab_rect, 0.0, theme::current().hover);
         }
         let text_color = if active {
-            theme::TEXT_BRIGHT
+            theme::current().text_bright
         } else if resp.hovered() {
-            theme::TEXT
+            theme::current().text
         } else {
-            theme::TEXT_DIM
+            theme::current().text_dim
         };
         let text = ellipsize(ui, label, &font, (tab_rect.width() - 12.0).max(0.0));
         ui.painter().text(
@@ -324,7 +324,7 @@ pub fn show_explorer(
             egui::Label::new(
                 RichText::new(title)
                     .font(title_font)
-                    .color(theme::TEXT_BRIGHT),
+                    .color(theme::current().text_bright),
             )
             .selectable(false),
         );
@@ -332,7 +332,7 @@ pub fn show_explorer(
             let more = ui.menu_button(
                 RichText::new("\u{e712}")
                     .font(theme::icons(9.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::current().text_dim),
                 |ui| {
                     if ui.button("Actualizar").clicked() {
                         output.refresh = true;
@@ -370,7 +370,7 @@ pub fn show_explorer(
     );
     ui.allocate_rect(search_rect, Sense::hover());
     ui.painter()
-        .rect_filled(search_rect, 4.0, theme::IDE_BG);
+        .rect_filled(search_rect, 4.0, theme::current().ide_bg);
     icons::paint(
         ui.painter(),
         Rect::from_center_size(
@@ -378,7 +378,7 @@ pub fn show_explorer(
             Vec2::splat(11.5),
         ),
         Icon::Search,
-        theme::TEXT_FAINT,
+        theme::current().text_faint,
     );
     let text_rect = Rect::from_min_max(
         Pos2::new(search_rect.min.x + 24.0, search_rect.min.y + 3.0),
@@ -403,11 +403,11 @@ pub fn show_explorer(
             .hint_text(
                 RichText::new(hint)
                     .size(10.8)
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::current().text_faint),
             )
             .frame(false)
             .desired_width(text_rect.width())
-            .text_color(theme::TEXT)
+            .text_color(theme::current().text)
             .font(FontId::proportional(11.5)),
     );
     if !state.search.is_empty() {
@@ -424,9 +424,9 @@ pub fn show_explorer(
             clear_rect.shrink(4.0),
             Icon::Close,
             if resp.hovered() {
-                theme::TEXT
+                theme::current().text
             } else {
-                theme::TEXT_FAINT
+                theme::current().text_faint
             },
         );
     }
@@ -442,11 +442,11 @@ pub fn show_explorer(
         };
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
         ui.painter()
-            .rect_filled(rect, 4.0, theme::WARN_BANNER_BG);
+            .rect_filled(rect, 4.0, theme::current().warn_banner_bg);
         ui.painter().rect_stroke(
             rect,
             4.0,
-            Stroke::new(1.0_f32, theme::WARN_BANNER_BORDER),
+            Stroke::new(1.0_f32, theme::current().warn_banner_border),
             egui::StrokeKind::Inside,
         );
         icons::paint(
@@ -456,21 +456,21 @@ pub fn show_explorer(
                 Vec2::splat(12.0),
             ),
             Icon::Warning,
-            theme::WARNING,
+            theme::current().warning,
         );
         ui.painter().text(
             Pos2::new(rect.min.x + 30.0, rect.center().y - 7.0),
             Align2::LEFT_CENTER,
             message,
             FontId::proportional(10.8),
-            theme::WARN_BANNER_TEXT,
+            theme::current().warn_banner_text,
         );
         ui.painter().text(
             Pos2::new(rect.min.x + 30.0, rect.center().y + 8.0),
             Align2::LEFT_CENTER,
             "Haz clic para ver los detalles y actualizar",
             FontId::proportional(9.6),
-            theme::WARN_BANNER_TEXT.gamma_multiply(0.8),
+            theme::current().warn_banner_text.gamma_multiply(0.8),
         );
         if resp.clicked() {
             output.open_vulnerabilities = true;
@@ -613,7 +613,7 @@ pub fn show_explorer(
             font_regular.clone()
         };
         let label_w = ui.fonts(|f| {
-            f.layout_no_wrap(node.label.clone(), font, theme::TEXT)
+            f.layout_no_wrap(node.label.clone(), font, theme::current().text)
                 .size()
                 .x
         });
@@ -640,13 +640,13 @@ pub fn show_explorer(
                     "Sin elementos."
                 };
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(text).size(11.5).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(text).size(11.5).color(theme::current().text_dim));
                     if tree.is_empty() {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("Abre un proyecto o una carpeta desde Archivo.")
                                 .size(10.5)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::current().text_faint),
                         );
                     }
                 });
@@ -664,18 +664,18 @@ pub fn show_explorer(
                     ui.allocate_exact_size(Vec2::new(content_w, ROW_HEIGHT), Sense::click());
                 let hovered = response.hovered();
                 if selected {
-                    ui.painter().rect_filled(rect, 0.0, theme::SELECTED);
+                    ui.painter().rect_filled(rect, 0.0, theme::current().selected);
                     ui.painter().rect_filled(
                         Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())),
                         0.0,
-                        theme::ACCENT,
+                        theme::current().accent,
                     );
                 } else if hovered {
-                    ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+                    ui.painter().rect_filled(rect, 0.0, theme::current().hover);
                 }
                 if is_active && !selected {
                     ui.painter()
-                        .rect_filled(rect, 0.0, theme::SELECTED.gamma_multiply(0.45));
+                        .rect_filled(rect, 0.0, theme::current().selected.gamma_multiply(0.45));
                 }
 
                 let x = rect.min.x + 6.0 + row.depth as f32 * INDENT;
@@ -684,7 +684,7 @@ pub fn show_explorer(
                     let gx = rect.min.x + 6.0 + guide as f32 * INDENT + CHEVRON_AREA / 2.0;
                     ui.painter().line_segment(
                         [Pos2::new(gx, rect.min.y), Pos2::new(gx, rect.max.y)],
-                        Stroke::new(1.0_f32, theme::BORDER_SOFT.gamma_multiply(0.75)),
+                        Stroke::new(1.0_f32, theme::current().border_soft.gamma_multiply(0.75)),
                     );
                 }
 
@@ -704,9 +704,9 @@ pub fn show_explorer(
                         chevron_rect.shrink(3.0),
                         glyph,
                         if selected || hovered {
-                            theme::TEXT
+                            theme::current().text
                         } else {
-                            theme::TEXT_DIM
+                            theme::current().text_dim
                         },
                     );
                     let chevron_response = ui.interact(
@@ -740,9 +740,9 @@ pub fn show_explorer(
                     Pos2::new(rect.max.x - right_reserved, rect.max.y),
                 );
                 let text_color = if selected || is_active {
-                    theme::TEXT_BRIGHT
+                    theme::current().text_bright
                 } else {
-                    theme::TEXT
+                    theme::current().text
                 };
                 let font = if node.kind == NodeKind::Project || node.kind == NodeKind::Solution {
                     FontId::new(12.0, FontFamily::Name(theme::FONT_UI_SEMIBOLD.into()))
@@ -769,7 +769,7 @@ pub fn show_explorer(
                             Vec2::splat(11.5),
                         ),
                         Icon::Warning,
-                        theme::WARNING,
+                        theme::current().warning,
                     );
                     right_x -= 18.0;
                 }
@@ -785,7 +785,7 @@ pub fn show_explorer(
                         Align2::RIGHT_CENTER,
                         badge_text,
                         FontId::proportional(10.0),
-                        theme::TEXT_FAINT,
+                        theme::current().text_faint,
                     );
                 }
 
@@ -1052,19 +1052,19 @@ pub fn show_explorer(
                     Vec2::splat(12.0),
                 ),
                 Icon::Git,
-                theme::GIT_ORANGE,
+                theme::current().git_orange,
             );
             ui.add_space(18.0);
             ui.label(
                 RichText::new(branch)
                     .size(10.8)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::current().text_dim),
             );
         } else {
             ui.label(
                 RichText::new("Agregar al control de código fuente")
                     .size(10.8)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::current().text_dim),
             );
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1072,7 +1072,7 @@ pub fn show_explorer(
                 ui.label(
                     RichText::new(format!("Inicio: {name}"))
                         .size(10.0)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                 );
             }
         });

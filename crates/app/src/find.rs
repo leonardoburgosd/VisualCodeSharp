@@ -532,22 +532,22 @@ fn field(ui: &mut egui::Ui, value: &mut String, id: Id, hint: &str, width: f32) 
             .id(id)
             .desired_width(width)
             .font(FontId::proportional(12.0))
-            .hint_text(RichText::new(hint).size(12.0).color(theme::TEXT_FAINT))
-            .text_color(theme::TEXT)
-            .background_color(theme::IDE_BG)
+            .hint_text(RichText::new(hint).size(12.0).color(theme::current().text_faint))
+            .text_color(theme::current().text)
+            .background_color(theme::current().ide_bg)
             .margin(egui::Margin::symmetric(6, 4)),
     )
 }
 
 fn toggle_button(ui: &mut egui::Ui, label: &str, active: bool, tooltip: &str) -> bool {
-    let color = if active { theme::ACCENT } else { theme::TEXT_DIM };
+    let color = if active { theme::current().accent } else { theme::current().text_dim };
     let fill = if active {
         Color32::from_rgba_unmultiplied(0x8B, 0x6B, 0xFF, 36)
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if active {
-        Stroke::new(1.0_f32, theme::ACCENT)
+        Stroke::new(1.0_f32, theme::current().accent)
     } else {
         Stroke::NONE
     };
@@ -569,15 +569,15 @@ fn text_button(
     tooltip: &str,
 ) -> egui::Response {
     let color = if enabled {
-        theme::TEXT
+        theme::current().text
     } else {
-        theme::TEXT_FAINT
+        theme::current().text_faint
     };
     ui.add_enabled(
         enabled,
         egui::Button::new(RichText::new(label).size(10.5).color(color))
-            .fill(theme::CHROME_BG)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+            .fill(theme::current().chrome_bg)
+            .stroke(Stroke::new(1.0_f32, theme::current().border))
             .corner_radius(3.0)
             .min_size(Vec2::new(0.0, 20.0)),
     )
@@ -586,13 +586,13 @@ fn text_button(
 
 fn icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str, active: bool) -> bool {
     let color = if active {
-        theme::TEXT_BRIGHT
+        theme::current().text_bright
     } else {
-        theme::TEXT_DIM
+        theme::current().text_dim
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 3.0, theme::current().hover);
     }
     icons::paint(ui.painter(), rect.shrink(4.0), icon, color);
     response.on_hover_text(tooltip).clicked()
@@ -672,8 +672,8 @@ pub fn show_widget(
     }
 
     let frame = egui::Frame::NONE
-        .fill(theme::PANEL_BG)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .fill(theme::current().panel_bg)
+        .stroke(Stroke::new(1.0_f32, theme::current().border))
         .corner_radius(4.0)
         .inner_margin(egui::Margin::same(8))
         .shadow(egui::epaint::Shadow {
@@ -719,7 +719,7 @@ pub fn show_widget(
                                     .layout_no_wrap(
                                         text.clone(),
                                         FontId::proportional(10.5),
-                                        theme::TEXT_DIM,
+                                        theme::current().text_dim,
                                     )
                                     .size()
                                     .x
@@ -746,9 +746,9 @@ pub fn show_widget(
                             RichText::new(summary)
                                 .size(10.5)
                                 .color(if warning {
-                                    theme::WARNING
+                                    theme::current().warning
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::current().text_dim
                                 }),
                         );
                     }
@@ -799,7 +799,7 @@ pub fn show_widget(
                                     .layout_no_wrap(
                                         label.to_string(),
                                         FontId::proportional(10.5),
-                                        theme::TEXT,
+                                        theme::current().text,
                                     )
                                     .size()
                                     .x
@@ -955,13 +955,13 @@ pub fn show_widget(
                     ui.label(
                         RichText::new(error)
                             .size(10.5)
-                            .color(theme::WARNING),
+                            .color(theme::current().warning),
                     );
                 } else if let Some(notice) = &state.notice {
                     ui.label(
                         RichText::new(notice)
                             .size(10.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::current().text_dim),
                     );
                 }
                 if state.scope == FindScope::Solution && state.results_truncated {
@@ -970,7 +970,7 @@ pub fn show_widget(
                             "Se muestran los primeros {MAX_RESULTS} resultados"
                         ))
                         .size(10.5)
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::current().text_faint),
                     );
                 }
             });
@@ -989,8 +989,8 @@ pub fn show_widget(
             .fixed_pos(list_pos)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL_BG)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .fill(theme::current().panel_bg)
+                    .stroke(Stroke::new(1.0_f32, theme::current().border))
                     .corner_radius(4.0)
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
@@ -1001,14 +1001,14 @@ pub fn show_widget(
                                 ui.label(
                                     RichText::new("Buscando en la solución…")
                                         .size(10.5)
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::current().text_dim),
                                 );
                             });
                         } else if state.results.is_empty() {
                             ui.label(
                                 RichText::new("Sin resultados")
                                     .size(10.5)
-                                    .color(theme::WARNING),
+                                    .color(theme::current().warning),
                             );
                         } else {
                             egui::ScrollArea::vertical()
@@ -1023,7 +1023,7 @@ pub fn show_widget(
                                                 file.hits.len()
                                             ))
                                             .size(10.5)
-                                            .color(theme::TEXT),
+                                            .color(theme::current().text),
                                         );
                                         for hit in &file.hits {
                                             let label = format!(
@@ -1035,7 +1035,7 @@ pub fn show_widget(
                                                 egui::Label::new(
                                                     RichText::new(label)
                                                         .size(10.5)
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::current().text_dim),
                                                 )
                                                 .sense(egui::Sense::click()),
                                             );

@@ -235,30 +235,30 @@ impl Icon {
     pub fn tint(self) -> Color32 {
         match self {
             Icon::Folder | Icon::FolderOpen | Icon::NewFolder | Icon::FolderSearch => {
-                theme::FOLDER_YELLOW
+                theme::current().folder_yellow
             }
-            Icon::Solution => theme::ACCENT,
-            Icon::CsFile => theme::CSHARP_GREEN,
-            Icon::Project | Icon::CsprojFile => theme::CSHARP_PURPLE,
-            Icon::RazorFile => theme::RAZOR_BLUE,
-            Icon::XamlFile => theme::XAML_BLUE,
-            Icon::JsonFile => theme::JSON_YELLOW,
-            Icon::XmlFile => theme::JSON_GOLD,
-            Icon::ImageFile => theme::IMAGE_GREEN,
-            Icon::Git => theme::GIT_ORANGE,
-            Icon::Warning => theme::WARNING,
-            Icon::Error => theme::ERROR,
-            Icon::Info => theme::INFO,
-            Icon::Success => theme::SUCCESS,
-            Icon::Play | Icon::PlayOutline => theme::ACCENT_GREEN,
-            Icon::Stop => theme::ERROR,
-            Icon::Build | Icon::Rebuild | Icon::Clean => theme::ACCENT_BLUE,
-            Icon::Debug | Icon::Bug => theme::ERROR,
-            Icon::Beaker | Icon::Test => theme::ACCENT_YELLOW,
-            Icon::Android => theme::SUCCESS,
-            Icon::Windows => theme::ACCENT_BLUE,
-            Icon::Bell => theme::TEXT_DIM,
-            _ => theme::TEXT_DIM,
+            Icon::Solution => theme::current().accent,
+            Icon::CsFile => theme::current().csharp_green,
+            Icon::Project | Icon::CsprojFile => theme::current().csharp_purple,
+            Icon::RazorFile => theme::current().razor_blue,
+            Icon::XamlFile => theme::current().xaml_blue,
+            Icon::JsonFile => theme::current().json_yellow,
+            Icon::XmlFile => theme::current().json_gold,
+            Icon::ImageFile => theme::current().image_green,
+            Icon::Git => theme::current().git_orange,
+            Icon::Warning => theme::current().warning,
+            Icon::Error => theme::current().error,
+            Icon::Info => theme::current().info,
+            Icon::Success => theme::current().success,
+            Icon::Play | Icon::PlayOutline => theme::current().accent_green,
+            Icon::Stop => theme::current().error,
+            Icon::Build | Icon::Rebuild | Icon::Clean => theme::current().accent_blue,
+            Icon::Debug | Icon::Bug => theme::current().error,
+            Icon::Beaker | Icon::Test => theme::current().accent_yellow,
+            Icon::Android => theme::current().success,
+            Icon::Windows => theme::current().accent_blue,
+            Icon::Bell => theme::current().text_dim,
+            _ => theme::current().text_dim,
         }
     }
 }
@@ -557,18 +557,18 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Solution => draw_solution(painter, rect, color),
         // Archivos C#: logotipo `brand-c-sharp` de Tabler Icons (https://yesicon.app/es/tabler/brand-c-sharp)
         // en verde #00bd16; proyectos con Remix Icon.
-        Icon::CsFile => draw_brand_csharp(painter, rect, theme::CSHARP_GREEN),
+        Icon::CsFile => draw_brand_csharp(painter, rect, theme::current().csharp_green),
         Icon::Project | Icon::CsprojFile => {
             paint_fa(painter, rect, FaIcon::DiagramProject, color)
         }
-        Icon::RazorFile => draw_file(painter, rect, theme::RAZOR_BLUE, "@"),
-        Icon::XamlFile => draw_file(painter, rect, theme::XAML_BLUE, "X"),
+        Icon::RazorFile => draw_file(painter, rect, theme::current().razor_blue, "@"),
+        Icon::XamlFile => draw_file(painter, rect, theme::current().xaml_blue, "X"),
         // Archivos JSON: icono `json` de Material Icon Theme (https://yesicon.app/es/material-icon-theme/json)
         // en su amarillo #f9a825.
-        Icon::JsonFile => draw_json_icon(painter, rect, theme::JSON_YELLOW),
-        Icon::XmlFile => draw_file(painter, rect, theme::XML_GOLD, "<>"),
-        Icon::TextFile => draw_text_file(painter, rect, theme::TEXT_DIM),
-        Icon::LogFile => draw_text_file(painter, rect, theme::TEXT_FAINT),
+        Icon::JsonFile => draw_json_icon(painter, rect, theme::current().json_yellow),
+        Icon::XmlFile => draw_file(painter, rect, theme::current().xml_gold, "<>"),
+        Icon::TextFile => draw_text_file(painter, rect, theme::current().text_dim),
+        Icon::LogFile => draw_text_file(painter, rect, theme::current().text_faint),
         Icon::ImageFile => draw_image_file(painter, rect),
         Icon::ConfigFile => draw_gear_file(painter, rect),
         Icon::Git => draw_git(painter, rect, color),
@@ -615,12 +615,12 @@ pub fn button_sized(
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let hovered = enabled && response.hovered();
     if hovered {
-        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 3.0, theme::current().hover);
     }
     let color = if enabled {
         icon.tint()
     } else {
-        theme::TEXT_FAINT.gamma_multiply(0.7)
+        theme::current().text_faint.gamma_multiply(0.7)
     };
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size.y.min(16.0)));
     paint(ui.painter(), icon_rect, icon, color);
@@ -643,12 +643,12 @@ pub fn compact_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: boo
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), sense);
     let hovered = enabled && response.hovered();
     if hovered {
-        ui.painter().rect_filled(rect, 3.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 3.0, theme::current().hover);
     }
     let color = if enabled {
         icon.tint()
     } else {
-        theme::TEXT_FAINT.gamma_multiply(0.7)
+        theme::current().text_faint.gamma_multiply(0.7)
     };
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(11.0));
     paint(ui.painter(), icon_rect, icon, color);
@@ -872,7 +872,7 @@ fn draw_gear_file(painter: &egui::Painter, rect: Rect) {
     painter.circle_filled(
         Pos2::new(page.center().x, page.center().y + 1.0),
         2.6,
-        theme::TEXT_FAINT,
+        theme::current().text_faint,
     );
     painter.circle_filled(
         Pos2::new(page.center().x, page.center().y + 1.0),
@@ -955,7 +955,7 @@ fn draw_git(painter: &egui::Painter, rect: Rect, color: Color32) {
     );
     for p in [a, b, d] {
         painter.circle_filled(p, 2.0, color);
-        painter.circle_filled(p, 0.8, theme::IDE_BG);
+        painter.circle_filled(p, 0.8, theme::current().ide_bg);
     }
 }
 
@@ -997,8 +997,8 @@ fn draw_linux(painter: &egui::Painter, rect: Rect, color: Color32) {
         2.0,
         color,
     );
-    painter.circle_filled(Pos2::new(c.x - 1.4, c.y - 2.5), 0.8, theme::IDE_BG);
-    painter.circle_filled(Pos2::new(c.x + 1.4, c.y - 2.5), 0.8, theme::IDE_BG);
+    painter.circle_filled(Pos2::new(c.x - 1.4, c.y - 2.5), 0.8, theme::current().ide_bg);
+    painter.circle_filled(Pos2::new(c.x + 1.4, c.y - 2.5), 0.8, theme::current().ide_bg);
 }
 
 fn fit(rect: Rect, w: f32, h: f32) -> Rect {

@@ -1,7 +1,7 @@
 # Plan técnico 079 — Tema claro/oscuro y publicación simple de la aplicación
 
 - **Especificación:** `specs/079-tema-claro-oscuro-y-publicar/spec.md`
-- **Estado:** Borrador
+- **Estado:** Implementada (pendiente de smoke de UI)
 
 ## 1. Resumen del enfoque
 

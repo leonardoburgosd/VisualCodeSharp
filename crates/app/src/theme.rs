@@ -1,176 +1,415 @@
-//! Visual Studio 2026 inspired dark theme and font setup.
+//! Visual Studio 2026 inspired theme (dark and light) and font setup.
 //!
 //! The application deliberately ships no fonts: it uses the fonts that already
 //! exist on Windows (Segoe UI, Segoe Fluent Icons, Consolas) so the binary stays
 //! tiny while looking native.
-
+//!
+//! Spec 079: the palette is selected at runtime with `set_theme` and read with
+//! `current()`. The dark palette is the original one (specs 006/022); the light
+//! palette is a parallel set of constants with the same structure.
 
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 
-// ---------------------------------------------------------------- launch window
-
-
-pub const LAUNCH_BG: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
-
-pub const LAUNCH_BG_DEEP: Color32 = Color32::from_rgb(0x1A, 0x15, 0x2F);
-
-pub const LAUNCH_PANEL: Color32 = Color32::from_rgb(0x2A, 0x23, 0x48);
-
-pub const LAUNCH_PANEL_HOVER: Color32 = Color32::from_rgb(0x37, 0x2E, 0x5E);
-
-pub const LAUNCH_SEARCH: Color32 = Color32::from_rgb(0x2D, 0x26, 0x52);
-
-pub const LAUNCH_SEARCH_BOX: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
-
-pub const LAUNCH_BORDER: Color32 = Color32::from_rgb(0x41, 0x37, 0x6E);
-
-pub const LAUNCH_TEXT: Color32 = Color32::from_rgb(0xF7, 0xF4, 0xFF);
-
-pub const LAUNCH_DIM: Color32 = Color32::from_rgb(0xBD, 0xB6, 0xD8);
-
-pub const LAUNCH_ACCENT: Color32 = Color32::from_rgb(0xC9, 0xB8, 0xFF);
-
-pub const LAUNCH_BUTTON: Color32 = Color32::from_rgb(0x4B, 0x3F, 0x82);
-
-pub const LAUNCH_BUTTON_HOVER: Color32 = Color32::from_rgb(0x5C, 0x4A, 0x9E);
-
-// Diálogos modales (crear proyecto, clonar): grises neutros de la ventana de inicio.
-pub const MODAL_BG: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
-pub const MODAL_FIELD_BG: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
-pub const MODAL_HOVER_BG: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2C);
-pub const MODAL_SELECTED_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
-pub const MODAL_BORDER: Color32 = Color32::from_rgb(0x3B, 0x3B, 0x3B);
-pub const MODAL_BUTTON_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-pub const MODAL_TEXT: Color32 = Color32::from_rgb(0xF2, 0xEE, 0xFF);
-pub const MODAL_TEXT_DIM: Color32 = Color32::from_rgb(0xA8, 0xA8, 0xA8);
-
-// ---------------------------------------------------------------- IDE chrome
-
-
-pub const IDE_BG: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
-
-pub const PANEL_BG: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
-
-pub const CHROME_BG: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
-
-pub const TOOLBAR_BG: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
-
-pub const MENU_BG: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
-
-/// Fondo redondeado de la opción de menú al pasar el ratón (estilo VS Code).
-pub const MENU_ITEM_HOVER: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x2E);
-
-/// Texto de las opciones de menú en reposo.
-pub const MENU_TEXT: Color32 = Color32::from_rgb(0xA8, 0xA8, 0xA8);
-
-pub const BORDER: Color32 = Color32::from_rgb(0x3B, 0x3B, 0x3B);
-
-pub const BORDER_SOFT: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
-
-pub const HOVER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-
-pub const SELECTED: Color32 = Color32::from_rgb(0x3E, 0x3E, 0x3E);
-
-pub const SELECTED_STRONG: Color32 = Color32::from_rgb(0x48, 0x48, 0x48);
-
-
-pub const TEXT: Color32 = Color32::from_rgb(0xE8, 0xE4, 0xF5);
-
-pub const TEXT_BRIGHT: Color32 = Color32::from_rgb(0xFA, 0xF8, 0xFF);
-
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0xB8, 0xB0, 0xD8);
-
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x8C, 0x84, 0xB0);
-
-
-pub const ACCENT: Color32 = Color32::from_rgb(0x8B, 0x6B, 0xFF);
-
-pub const ACCENT_BLUE: Color32 = Color32::from_rgb(0x5A, 0xA9, 0xFF);
-
-pub const ACCENT_GREEN: Color32 = Color32::from_rgb(0x5C, 0xC9, 0x6E);
-
-pub const ACCENT_YELLOW: Color32 = Color32::from_rgb(0xE8, 0xC5, 0x6A);
-
-
-pub const ERROR: Color32 = Color32::from_rgb(0xF1, 0x5B, 0x5B);
-
-pub const WARNING: Color32 = Color32::from_rgb(0xE5, 0xB7, 0x3B);
-
-pub const INFO: Color32 = Color32::from_rgb(0x4F, 0xC1, 0xFF);
-
-pub const SUCCESS: Color32 = Color32::from_rgb(0x6C, 0xCB, 0x5F);
-
-
-pub const WARN_BANNER_BG: Color32 = Color32::from_rgb(0x35, 0x35, 0x35);
-
-pub const WARN_BANNER_BORDER: Color32 = Color32::from_rgb(0x54, 0x54, 0x54);
-
-pub const WARN_BANNER_TEXT: Color32 = Color32::from_rgb(0xEA, 0xD9, 0xA8);
-
-// Custom title bar controls.
-
-pub const TITLE_BUTTON_HOVER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-
-pub const TITLE_CLOSE_HOVER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
-
-pub const TITLE_CLOSE_TEXT: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-
-
-pub const STATUS_BG: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
-
-pub const TAB_ACTIVE_BG: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
-
-pub const TAB_IDLE_BG: Color32 = Color32::from_rgb(0x25, 0x25, 0x25);
-
-pub const TAB_INACTIVE_BG: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1B);
-
-
-pub const FOLDER_YELLOW: Color32 = Color32::from_rgb(0xE8, 0xB3, 0x39);
-
-pub const CSHARP_PURPLE: Color32 = Color32::from_rgb(0xA0, 0x7B, 0xE8);
-pub const CSHARP_GREEN: Color32 = Color32::from_rgb(0x00, 0xBD, 0x16);
-
-pub const RAZOR_BLUE: Color32 = Color32::from_rgb(0x61, 0xA4, 0xFF);
-
-pub const XAML_BLUE: Color32 = Color32::from_rgb(0x5A, 0xA9, 0xFF);
-
-pub const JSON_GOLD: Color32 = Color32::from_rgb(0xE0, 0xB3, 0x4E);
-/// Amarillo del icono `json` de Material Icon Theme (https://yesicon.app/es/material-icon-theme/json).
-pub const JSON_YELLOW: Color32 = Color32::from_rgb(0xF9, 0xA8, 0x25);
-
-pub const XML_GOLD: Color32 = Color32::from_rgb(0xE0, 0xB3, 0x4E);
-
-pub const IMAGE_GREEN: Color32 = Color32::from_rgb(0x7C, 0xC7, 0x8A);
-
-pub const GIT_ORANGE: Color32 = Color32::from_rgb(0xE8, 0x8A, 0x4E);
-
-
-pub const EDITOR_BG: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
-
-pub const EDITOR_CURRENT_LINE: Color32 = Color32::from_rgb(0x27, 0x27, 0x27);
-
-pub const EDITOR_GUTTER_TEXT: Color32 = Color32::from_rgb(0x8A, 0x82, 0xAE);
-
-pub const EDITOR_GUTTER_TEXT_ACTIVE: Color32 = Color32::from_rgb(0xD8, 0xD2, 0xF0);
-
-pub const EDITOR_CARET: Color32 = Color32::from_rgb(0xD8, 0xD2, 0xF0);
-
-pub const EDITOR_SELECTION: Color32 = Color32::from_rgba_premultiplied(0x52, 0x52, 0x52, 0xB0);
-
-/// Azul de enlace para CodeLens y enlaces del editor.
-pub const TEXT_LINK: Color32 = Color32::from_rgb(0x4F, 0xA8, 0xFF);
-
-/// Resaltado de la aparición del símbolo dentro del panel de referencias.
-pub const REFERENCE_MATCH_BG: Color32 = Color32::from_rgb(0x26, 0x4F, 0x8A);
-
-/// Fondo tenue de las coincidencias del buscador flotante.
-pub const FIND_MATCH_BG: Color32 = Color32::from_rgba_premultiplied(0x5A, 0x4A, 0x18, 0x99);
-
-/// Fondo de la coincidencia actual del buscador flotante.
-pub const FIND_CURRENT_BG: Color32 = Color32::from_rgb(0x8A, 0x6A, 0x1E);
-
+/// Tema de la aplicación (spec 079, FR-001).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Theme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+        }
+    }
+}
+
+/// Convierte el valor guardado en `settings.json` en un tema. Cualquier valor
+/// distinto de `"light"` usa el tema oscuro.
+pub fn theme_from_str(s: &str) -> Theme {
+    if s.trim().eq_ignore_ascii_case("light") {
+        Theme::Light
+    } else {
+        Theme::Dark
+    }
+}
+
+/// Paleta completa de la interfaz. El tema oscuro conserva los valores
+/// originales; el claro usa la variante definida en la spec 079 (FR-001).
+pub struct Palette {
+    pub launch_bg: Color32,
+    pub launch_bg_deep: Color32,
+    pub launch_panel: Color32,
+    pub launch_panel_hover: Color32,
+    pub launch_search: Color32,
+    pub launch_search_box: Color32,
+    pub launch_border: Color32,
+    pub launch_text: Color32,
+    pub launch_dim: Color32,
+    pub launch_accent: Color32,
+    pub launch_button: Color32,
+    pub launch_button_hover: Color32,
+
+    pub modal_bg: Color32,
+    pub modal_field_bg: Color32,
+    pub modal_hover_bg: Color32,
+    pub modal_selected_bg: Color32,
+    pub modal_border: Color32,
+    pub modal_button_bg: Color32,
+    pub modal_text: Color32,
+    pub modal_text_dim: Color32,
+
+    pub ide_bg: Color32,
+    pub panel_bg: Color32,
+    pub chrome_bg: Color32,
+    pub toolbar_bg: Color32,
+    pub menu_bg: Color32,
+    pub menu_item_hover: Color32,
+    pub menu_text: Color32,
+    pub border: Color32,
+    pub border_soft: Color32,
+    pub hover: Color32,
+    pub selected: Color32,
+    pub selected_strong: Color32,
+
+    pub text: Color32,
+    pub text_bright: Color32,
+    pub text_dim: Color32,
+    pub text_faint: Color32,
+
+    pub accent: Color32,
+    pub accent_blue: Color32,
+    pub accent_green: Color32,
+    pub accent_yellow: Color32,
+    pub error: Color32,
+    pub warning: Color32,
+    pub info: Color32,
+    pub success: Color32,
+
+    pub warn_banner_bg: Color32,
+    pub warn_banner_border: Color32,
+    pub warn_banner_text: Color32,
+
+    pub title_button_hover: Color32,
+    pub title_close_hover: Color32,
+    pub title_close_text: Color32,
+
+    pub status_bg: Color32,
+    pub tab_active_bg: Color32,
+    pub tab_idle_bg: Color32,
+    pub tab_inactive_bg: Color32,
+
+    pub folder_yellow: Color32,
+    pub csharp_purple: Color32,
+    pub csharp_green: Color32,
+    pub razor_blue: Color32,
+    pub xaml_blue: Color32,
+    pub json_gold: Color32,
+    pub json_yellow: Color32,
+    pub xml_gold: Color32,
+    pub image_green: Color32,
+    pub git_orange: Color32,
+
+    pub editor_bg: Color32,
+    pub editor_current_line: Color32,
+    pub editor_gutter_text: Color32,
+    pub editor_gutter_text_active: Color32,
+    pub editor_caret: Color32,
+    pub editor_selection: Color32,
+    pub text_link: Color32,
+    pub reference_match_bg: Color32,
+    pub find_match_bg: Color32,
+    pub find_current_bg: Color32,
+
+    /// Relleno tenue de egui (`faint_bg_color`).
+    pub faint_bg: Color32,
+    /// Fondo de controles inactivos de egui.
+    pub widget_inactive_bg: Color32,
+    /// Guía de sangría del editor.
+    pub guide: Color32,
+    /// Cuadro del cursor cuando el editor no tiene el foco.
+    pub caret_inactive: Color32,
+}
+
+fn dark_palette() -> Palette {
+    Palette {
+        launch_bg: Color32::from_rgb(0x22, 0x22, 0x22),
+        launch_bg_deep: Color32::from_rgb(0x1A, 0x15, 0x2F),
+        launch_panel: Color32::from_rgb(0x2A, 0x23, 0x48),
+        launch_panel_hover: Color32::from_rgb(0x37, 0x2E, 0x5E),
+        launch_search: Color32::from_rgb(0x2D, 0x26, 0x52),
+        launch_search_box: Color32::from_rgb(0x18, 0x18, 0x18),
+        launch_border: Color32::from_rgb(0x41, 0x37, 0x6E),
+        launch_text: Color32::from_rgb(0xF7, 0xF4, 0xFF),
+        launch_dim: Color32::from_rgb(0xBD, 0xB6, 0xD8),
+        launch_accent: Color32::from_rgb(0xC9, 0xB8, 0xFF),
+        launch_button: Color32::from_rgb(0x4B, 0x3F, 0x82),
+        launch_button_hover: Color32::from_rgb(0x5C, 0x4A, 0x9E),
+
+        modal_bg: Color32::from_rgb(0x22, 0x22, 0x22),
+        modal_field_bg: Color32::from_rgb(0x18, 0x18, 0x18),
+        modal_hover_bg: Color32::from_rgb(0x2C, 0x2C, 0x2C),
+        modal_selected_bg: Color32::from_rgb(0x30, 0x30, 0x30),
+        modal_border: Color32::from_rgb(0x3B, 0x3B, 0x3B),
+        modal_button_bg: Color32::from_rgb(0x33, 0x33, 0x33),
+        modal_text: Color32::from_rgb(0xF2, 0xEE, 0xFF),
+        modal_text_dim: Color32::from_rgb(0xA8, 0xA8, 0xA8),
+
+        ide_bg: Color32::from_rgb(0x1C, 0x1C, 0x1C),
+        panel_bg: Color32::from_rgb(0x22, 0x22, 0x22),
+        chrome_bg: Color32::from_rgb(0x20, 0x20, 0x20),
+        toolbar_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
+        menu_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
+        menu_item_hover: Color32::from_rgb(0x2A, 0x2D, 0x2E),
+        menu_text: Color32::from_rgb(0xA8, 0xA8, 0xA8),
+        border: Color32::from_rgb(0x3B, 0x3B, 0x3B),
+        border_soft: Color32::from_rgb(0x2D, 0x2D, 0x2D),
+        hover: Color32::from_rgb(0x33, 0x33, 0x33),
+        selected: Color32::from_rgb(0x3E, 0x3E, 0x3E),
+        selected_strong: Color32::from_rgb(0x48, 0x48, 0x48),
+
+        text: Color32::from_rgb(0xE8, 0xE4, 0xF5),
+        text_bright: Color32::from_rgb(0xFA, 0xF8, 0xFF),
+        text_dim: Color32::from_rgb(0xB8, 0xB0, 0xD8),
+        text_faint: Color32::from_rgb(0x8C, 0x84, 0xB0),
+
+        accent: Color32::from_rgb(0x8B, 0x6B, 0xFF),
+        accent_blue: Color32::from_rgb(0x5A, 0xA9, 0xFF),
+        accent_green: Color32::from_rgb(0x5C, 0xC9, 0x6E),
+        accent_yellow: Color32::from_rgb(0xE8, 0xC5, 0x6A),
+        error: Color32::from_rgb(0xF1, 0x5B, 0x5B),
+        warning: Color32::from_rgb(0xE5, 0xB7, 0x3B),
+        info: Color32::from_rgb(0x4F, 0xC1, 0xFF),
+        success: Color32::from_rgb(0x6C, 0xCB, 0x5F),
+
+        warn_banner_bg: Color32::from_rgb(0x35, 0x35, 0x35),
+        warn_banner_border: Color32::from_rgb(0x54, 0x54, 0x54),
+        warn_banner_text: Color32::from_rgb(0xEA, 0xD9, 0xA8),
+
+        title_button_hover: Color32::from_rgb(0x33, 0x33, 0x33),
+        title_close_hover: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+        title_close_text: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+
+        status_bg: Color32::from_rgb(0x18, 0x18, 0x18),
+        tab_active_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
+        tab_idle_bg: Color32::from_rgb(0x25, 0x25, 0x25),
+        tab_inactive_bg: Color32::from_rgb(0x1B, 0x1B, 0x1B),
+
+        folder_yellow: Color32::from_rgb(0xE8, 0xB3, 0x39),
+        csharp_purple: Color32::from_rgb(0xA0, 0x7B, 0xE8),
+        csharp_green: Color32::from_rgb(0x00, 0xBD, 0x16),
+        razor_blue: Color32::from_rgb(0x61, 0xA4, 0xFF),
+        xaml_blue: Color32::from_rgb(0x5A, 0xA9, 0xFF),
+        json_gold: Color32::from_rgb(0xE0, 0xB3, 0x4E),
+        json_yellow: Color32::from_rgb(0xF9, 0xA8, 0x25),
+        xml_gold: Color32::from_rgb(0xE0, 0xB3, 0x4E),
+        image_green: Color32::from_rgb(0x7C, 0xC7, 0x8A),
+        git_orange: Color32::from_rgb(0xE8, 0x8A, 0x4E),
+
+        editor_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
+        editor_current_line: Color32::from_rgb(0x27, 0x27, 0x27),
+        editor_gutter_text: Color32::from_rgb(0x8A, 0x82, 0xAE),
+        editor_gutter_text_active: Color32::from_rgb(0xD8, 0xD2, 0xF0),
+        editor_caret: Color32::from_rgb(0xD8, 0xD2, 0xF0),
+        editor_selection: Color32::from_rgba_premultiplied(0x52, 0x52, 0x52, 0xB0),
+        text_link: Color32::from_rgb(0x4F, 0xA8, 0xFF),
+        reference_match_bg: Color32::from_rgb(0x26, 0x4F, 0x8A),
+        find_match_bg: Color32::from_rgba_premultiplied(0x5A, 0x4A, 0x18, 0x99),
+        find_current_bg: Color32::from_rgb(0x8A, 0x6A, 0x1E),
+
+        faint_bg: Color32::from_rgb(0x24, 0x24, 0x24),
+        widget_inactive_bg: Color32::from_rgb(0x2A, 0x2A, 0x2A),
+        guide: Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x66),
+        caret_inactive: Color32::from_rgb(0x6A, 0x6A, 0x6A),
+    }
+}
+
+fn light_palette() -> Palette {
+    Palette {
+        launch_bg: Color32::from_rgb(0xF5, 0xF5, 0xF7),
+        launch_bg_deep: Color32::from_rgb(0xE8, 0xE4, 0xF5),
+        launch_panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        launch_panel_hover: Color32::from_rgb(0xED, 0xEA, 0xF7),
+        launch_search: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        launch_search_box: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        launch_border: Color32::from_rgb(0xC8, 0xC8, 0xCF),
+        launch_text: Color32::from_rgb(0x1B, 0x1B, 0x1F),
+        launch_dim: Color32::from_rgb(0x5A, 0x5A, 0x63),
+        launch_accent: Color32::from_rgb(0x44, 0x34, 0x79),
+        launch_button: Color32::from_rgb(0x44, 0x34, 0x79),
+        launch_button_hover: Color32::from_rgb(0x5A, 0x48, 0x96),
+
+        modal_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        modal_field_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        modal_hover_bg: Color32::from_rgb(0xF0, 0xF0, 0xF4),
+        modal_selected_bg: Color32::from_rgb(0xE4, 0xE0, 0xF5),
+        modal_border: Color32::from_rgb(0xD0, 0xD0, 0xD5),
+        modal_button_bg: Color32::from_rgb(0xEC, 0xEC, 0xEF),
+        modal_text: Color32::from_rgb(0x1B, 0x1B, 0x1F),
+        modal_text_dim: Color32::from_rgb(0x5A, 0x5A, 0x63),
+
+        ide_bg: Color32::from_rgb(0xF5, 0xF5, 0xF7),
+        panel_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        chrome_bg: Color32::from_rgb(0xF0, 0xF0, 0xF3),
+        toolbar_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        menu_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        menu_item_hover: Color32::from_rgb(0xED, 0xEA, 0xF7),
+        menu_text: Color32::from_rgb(0x1B, 0x1B, 0x1F),
+        border: Color32::from_rgb(0xC8, 0xC8, 0xCF),
+        border_soft: Color32::from_rgb(0xE0, 0xE0, 0xE5),
+        hover: Color32::from_rgb(0xEA, 0xEA, 0xEF),
+        selected: Color32::from_rgb(0xDD, 0xD9, 0xF0),
+        selected_strong: Color32::from_rgb(0xD0, 0xC8, 0xF0),
+
+        text: Color32::from_rgb(0x1B, 0x1B, 0x1F),
+        text_bright: Color32::from_rgb(0x00, 0x00, 0x00),
+        text_dim: Color32::from_rgb(0x5A, 0x5A, 0x63),
+        text_faint: Color32::from_rgb(0x7A, 0x7A, 0x85),
+
+        accent: Color32::from_rgb(0x44, 0x34, 0x79),
+        accent_blue: Color32::from_rgb(0x1F, 0x5F, 0xBF),
+        accent_green: Color32::from_rgb(0x1E, 0x7B, 0x34),
+        accent_yellow: Color32::from_rgb(0x8A, 0x65, 0x00),
+        error: Color32::from_rgb(0xB3, 0x26, 0x1E),
+        warning: Color32::from_rgb(0x8A, 0x5A, 0x00),
+        info: Color32::from_rgb(0x0B, 0x5F, 0xA8),
+        success: Color32::from_rgb(0x1E, 0x7B, 0x34),
+
+        warn_banner_bg: Color32::from_rgb(0xFF, 0xF4, 0xD6),
+        warn_banner_border: Color32::from_rgb(0xE0, 0xC0, 0x70),
+        warn_banner_text: Color32::from_rgb(0x6B, 0x4E, 0x00),
+
+        title_button_hover: Color32::from_rgb(0xE2, 0xE2, 0xE8),
+        title_close_hover: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+        title_close_text: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+
+        status_bg: Color32::from_rgb(0xEC, 0xEC, 0xEF),
+        tab_active_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        tab_idle_bg: Color32::from_rgb(0xEC, 0xEC, 0xEF),
+        tab_inactive_bg: Color32::from_rgb(0xF0, 0xF0, 0xF3),
+
+        folder_yellow: Color32::from_rgb(0xE8, 0xB3, 0x39),
+        csharp_purple: Color32::from_rgb(0x7E, 0x57, 0xC2),
+        csharp_green: Color32::from_rgb(0x00, 0xBD, 0x16),
+        razor_blue: Color32::from_rgb(0x3E, 0x7F, 0xDB),
+        xaml_blue: Color32::from_rgb(0x1F, 0x5F, 0xBF),
+        json_gold: Color32::from_rgb(0xA8, 0x7A, 0x1E),
+        json_yellow: Color32::from_rgb(0xC9, 0x7E, 0x0A),
+        xml_gold: Color32::from_rgb(0xA8, 0x7A, 0x1E),
+        image_green: Color32::from_rgb(0x3F, 0x8F, 0x52),
+        git_orange: Color32::from_rgb(0xC2, 0x5E, 0x1E),
+
+        editor_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        editor_current_line: Color32::from_rgb(0xF0, 0xF0, 0xF4),
+        editor_gutter_text: Color32::from_rgb(0x7A, 0x7A, 0x85),
+        editor_gutter_text_active: Color32::from_rgb(0x1B, 0x1B, 0x1F),
+        editor_caret: Color32::from_rgb(0x1B, 0x1B, 0x1F),
+        editor_selection: Color32::from_rgba_unmultiplied(0xD9, 0xD2, 0xFF, 0xB0),
+        text_link: Color32::from_rgb(0x1F, 0x5F, 0xBF),
+        reference_match_bg: Color32::from_rgb(0xD9, 0xD2, 0xFF),
+        find_match_bg: Color32::from_rgba_unmultiplied(0xFF, 0xE0, 0x8A, 0x99),
+        find_current_bg: Color32::from_rgb(0xFF, 0xC8, 0x4A),
+
+        faint_bg: Color32::from_rgb(0xF0, 0xF0, 0xF4),
+        widget_inactive_bg: Color32::from_rgb(0xEC, 0xEC, 0xEF),
+        guide: Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x40),
+        caret_inactive: Color32::from_rgb(0x9A, 0x9A, 0xA5),
+    }
+}
+
+static LIGHT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static DARK_PALETTE: OnceLock<Palette> = OnceLock::new();
+static LIGHT_PALETTE: OnceLock<Palette> = OnceLock::new();
+
+/// Paleta activa (spec 079, FR-001). Empieza en el tema oscuro.
+pub fn current() -> &'static Palette {
+    if LIGHT_ACTIVE.load(Ordering::Relaxed) {
+        LIGHT_PALETTE.get_or_init(light_palette)
+    } else {
+        DARK_PALETTE.get_or_init(dark_palette)
+    }
+}
+
+/// Tema activo.
+pub fn current_theme() -> Theme {
+    if LIGHT_ACTIVE.load(Ordering::Relaxed) {
+        Theme::Light
+    } else {
+        Theme::Dark
+    }
+}
+
+/// Cambia la paleta activa. El llamador debe repintar (ver `apply_visuals`).
+pub fn set_theme(theme: Theme) {
+    LIGHT_ACTIVE.store(theme == Theme::Light, Ordering::Relaxed);
+}
+
+/// Aplica los estilos visuales de egui según la paleta activa.
+pub fn apply_visuals(ctx: &egui::Context) {
+    let p = current();
+    let mut visuals = match current_theme() {
+        Theme::Light => egui::Visuals::light(),
+        Theme::Dark => egui::Visuals::dark(),
+    };
+    visuals.panel_fill = p.panel_bg;
+    visuals.window_fill = p.chrome_bg;
+    visuals.extreme_bg_color = p.editor_bg;
+    visuals.faint_bg_color = p.faint_bg;
+    visuals.override_text_color = Some(p.text);
+    visuals.selection.bg_fill = p.editor_selection;
+    visuals.selection.stroke = Stroke::new(1.0_f32, p.text_bright);
+    visuals.hyperlink_color = p.accent_blue;
+    visuals.warn_fg_color = p.warning;
+    visuals.error_fg_color = p.error;
+    visuals.window_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.window_corner_radius = egui::CornerRadius::same(6);
+    visuals.menu_corner_radius = egui::CornerRadius::same(6);
+    visuals.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(120),
+    };
+    visuals.window_shadow = egui::epaint::Shadow {
+        offset: [0, 10],
+        blur: 28,
+        spread: 0,
+        color: Color32::from_black_alpha(160),
+    };
+
+    visuals.widgets.noninteractive.bg_fill = p.panel_bg;
+    visuals.widgets.noninteractive.weak_bg_fill = p.panel_bg;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_soft);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
+    visuals.widgets.inactive.bg_fill = p.widget_inactive_bg;
+    visuals.widgets.inactive.weak_bg_fill = p.widget_inactive_bg;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
+    visuals.widgets.hovered.bg_fill = p.hover;
+    visuals.widgets.hovered.weak_bg_fill = p.hover;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_bright);
+    visuals.widgets.active.bg_fill = p.selected;
+    visuals.widgets.active.weak_bg_fill = p.selected;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_bright);
+    visuals.widgets.open.bg_fill = p.selected;
+    visuals.widgets.open.weak_bg_fill = p.selected;
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text_bright);
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(3);
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(3);
+    visuals.widgets.open.corner_radius = egui::CornerRadius::same(3);
+    ctx.set_visuals(visuals);
+}
 
 pub const FONT_UI: &str = "segoe-ui";
 
@@ -364,57 +603,7 @@ pub fn configure(ctx: &egui::Context) {
 
     ctx.set_fonts(fonts);
 
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = PANEL_BG;
-    visuals.window_fill = CHROME_BG;
-    visuals.extreme_bg_color = EDITOR_BG;
-    visuals.faint_bg_color = Color32::from_rgb(0x24, 0x24, 0x24);
-    visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = EDITOR_SELECTION;
-    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT_BRIGHT);
-    visuals.hyperlink_color = ACCENT_BLUE;
-    visuals.warn_fg_color = WARNING;
-    visuals.error_fg_color = ERROR;
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.window_corner_radius = egui::CornerRadius::same(6);
-    visuals.menu_corner_radius = egui::CornerRadius::same(6);
-    visuals.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 6],
-        blur: 18,
-        spread: 0,
-        color: Color32::from_black_alpha(120),
-    };
-    visuals.window_shadow = egui::epaint::Shadow {
-        offset: [0, 10],
-        blur: 28,
-        spread: 0,
-        color: Color32::from_black_alpha(160),
-    };
-
-    visuals.widgets.noninteractive.bg_fill = PANEL_BG;
-    visuals.widgets.noninteractive.weak_bg_fill = PANEL_BG;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x2A, 0x2A, 0x2A);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x2A, 0x2A, 0x2A);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::TRANSPARENT);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.hovered.bg_fill = HOVER;
-    visuals.widgets.hovered.weak_bg_fill = HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_BRIGHT);
-    visuals.widgets.active.bg_fill = SELECTED;
-    visuals.widgets.active.weak_bg_fill = SELECTED;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_BRIGHT);
-    visuals.widgets.open.bg_fill = SELECTED;
-    visuals.widgets.open.weak_bg_fill = SELECTED;
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_BRIGHT);
-    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
-    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(3);
-    visuals.widgets.active.corner_radius = egui::CornerRadius::same(3);
-    visuals.widgets.open.corner_radius = egui::CornerRadius::same(3);
-    ctx.set_visuals(visuals);
+    apply_visuals(ctx);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(6.0, 4.0);
@@ -491,6 +680,31 @@ pub fn draw_vs_logo(painter: &egui::Painter, rect: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_from_str_maps_light_and_defaults_to_dark() {
+        assert_eq!(theme_from_str("light"), Theme::Light);
+        assert_eq!(theme_from_str(" Light "), Theme::Light);
+        assert_eq!(theme_from_str("dark"), Theme::Dark);
+        assert_eq!(theme_from_str(""), Theme::Dark);
+        assert_eq!(theme_from_str("otro"), Theme::Dark);
+    }
+
+    #[test]
+    fn palettes_use_spec_079_colors() {
+        set_theme(Theme::Dark);
+        assert_eq!(current().ide_bg, Color32::from_rgb(0x1C, 0x1C, 0x1C));
+        assert_eq!(current().panel_bg, Color32::from_rgb(0x22, 0x22, 0x22));
+        set_theme(Theme::Light);
+        assert_eq!(current().ide_bg, Color32::from_rgb(0xF5, 0xF5, 0xF7));
+        assert_eq!(current().panel_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(current().status_bg, Color32::from_rgb(0xEC, 0xEC, 0xEF));
+        assert_eq!(current().text, Color32::from_rgb(0x1B, 0x1B, 0x1F));
+        assert_eq!(current().text_dim, Color32::from_rgb(0x5A, 0x5A, 0x63));
+        assert_eq!(current().accent, Color32::from_rgb(0x44, 0x34, 0x79));
+        assert_eq!(current().border, Color32::from_rgb(0xC8, 0xC8, 0xCF));
+        set_theme(Theme::Dark);
+    }
 
     #[test]
     fn custom_families_fallback_without_font_data() {
