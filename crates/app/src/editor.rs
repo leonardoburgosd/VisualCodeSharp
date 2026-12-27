@@ -77,15 +77,23 @@ pub struct EditorOutput {
     pub hovered_debug_word: Option<String>,
     /// Expresión añadida a inspecciones desde el menú contextual (FR-005).
     pub add_watch: Option<String>,
+    /// Línea en la que se pulsó la bombilla de acciones rápidas (spec 078).
+    pub lightbulb_clicked: Option<usize>,
+    /// Rango plegable alternado mediante los botones `−`/`▶` del canalón (spec 078).
+    pub toggle_fold: Option<(usize, usize)>,
 }
 
-/// Estado de depuración que `editor::show` necesita pintar (spec 077).
+/// Estado de depuración y plegado que `editor::show` necesita pintar
+/// (specs 077 y 078).
 #[derive(Clone, Copy)]
 pub struct DebugEditorState<'a> {
     pub breakpoints: &'a BTreeSet<usize>,
     pub stopped_line: Option<usize>,
     pub is_stopped: bool,
     pub hover_value: Option<(&'a str, &'a str)>,
+    pub fold_ranges: &'a [FoldRange],
+    pub folded: &'a BTreeSet<(usize, usize)>,
+    pub diagnostic_lines: &'a BTreeSet<usize>,
 }
 
 /// Determina qué línea 0-based corresponde a una coordenada `y` del canalón
@@ -107,6 +115,182 @@ pub fn lens_text(count: usize) -> String {
     }
 }
 
+/// Rango plegable de líneas 0-based (ambos extremos inclusive, spec 078).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FoldRange {
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+/// Calcula los bloques plegables `{ ... }` multilínea ignorando cadenas y
+/// comentarios (función pura y testeable, spec 078 FR-008).
+pub fn compute_fold_ranges(text: &str) -> Vec<FoldRange> {
+    let mut ranges = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut line = 0usize;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut in_string = false;
+    let mut in_verbatim = false;
+    let mut in_char = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if b == b'\n' {
+            line += 1;
+            in_line_comment = false;
+            i += 1;
+            continue;
+        }
+        if in_line_comment {
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if b == b'*' && next == Some(b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_verbatim {
+            if b == b'"' {
+                if next == Some(b'"') {
+                    i += 2;
+                } else {
+                    in_verbatim = false;
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_string {
+            if b == b'\\' {
+                i += 2;
+            } else {
+                if b == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if in_char {
+            if b == b'\\' {
+                i += 2;
+            } else {
+                if b == b'\'' {
+                    in_char = false;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        if b == b'/' && next == Some(b'/') {
+            in_line_comment = true;
+            i += 2;
+        } else if b == b'/' && next == Some(b'*') {
+            in_block_comment = true;
+            i += 2;
+        } else if b == b'@' && next == Some(b'"') {
+            in_verbatim = true;
+            i += 2;
+        } else if b == b'"' {
+            in_string = true;
+            i += 1;
+        } else if b == b'\'' {
+            in_char = true;
+            i += 1;
+        } else if b == b'{' {
+            stack.push(line);
+            i += 1;
+        } else if b == b'}' {
+            if let Some(start_line) = stack.pop() {
+                if line > start_line {
+                    ranges.push(FoldRange {
+                        start_line,
+                        end_line: line,
+                    });
+                }
+            }
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    ranges.sort_by_key(|r| (r.start_line, r.end_line));
+    ranges
+}
+
+/// Conjunto de líneas ocultas (interior de rangos plegados, spec 078).
+pub fn hidden_lines_for_folds(folded: &BTreeSet<(usize, usize)>) -> BTreeSet<usize> {
+    let mut hidden = BTreeSet::new();
+    for &(start, end) in folded {
+        for line in (start + 1)..=end {
+            hidden.insert(line);
+        }
+    }
+    hidden
+}
+
+/// Aplica un conjunto de ediciones UTF-16 (`TextEdit`) a un `Document` en un
+/// único paso de deshacer (spec 078; constitución §5).
+pub fn apply_text_edits_single_undo(doc: &mut Document, edits: &[vcs_csharp::TextEdit]) -> bool {
+    if edits.is_empty() {
+        return false;
+    }
+    let mut resolved: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|edit| {
+            let start = doc.roslyn_pos_to_char(edit.start_line, edit.start_col);
+            let end = doc.roslyn_pos_to_char(edit.end_line, edit.end_col);
+            let (s, e) = if start <= end { (start, end) } else { (end, start) };
+            (s, e, edit.new_text.as_str())
+        })
+        .collect();
+    // Ordena de atrás hacia adelante para no desplazar índices.
+    resolved.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut buffer = doc.text();
+    let total_chars = buffer.chars().count();
+    for (start_char, end_char, new_text) in resolved {
+        let s = start_char.min(total_chars);
+        let e = end_char.min(buffer.chars().count());
+        if let (Some((sb, _)), Some((eb, _))) = (
+            buffer.char_indices().nth(s).or_else(|| {
+                if s == buffer.chars().count() {
+                    Some((buffer.len(), '\0'))
+                } else {
+                    None
+                }
+            }),
+            buffer.char_indices().nth(e).or_else(|| {
+                if e == buffer.chars().count() {
+                    Some((buffer.len(), '\0'))
+                } else {
+                    None
+                }
+            }),
+        ) {
+            buffer.replace_range(sb..eb, new_text);
+        }
+    }
+    let old = doc.text();
+    if buffer == old {
+        return false;
+    }
+    doc.replace_range(0, old.chars().count(), &buffer);
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Lens(usize),
@@ -124,14 +308,30 @@ pub struct RowMap {
 }
 
 impl RowMap {
+    #[allow(dead_code)]
     pub fn build(total_lines: usize, lens_lines: &BTreeMap<usize, usize>) -> Self {
+        Self::build_with_folds(total_lines, lens_lines, &BTreeSet::new())
+    }
+
+    pub fn build_with_folds(
+        total_lines: usize,
+        lens_lines: &BTreeMap<usize, usize>,
+        hidden_lines: &BTreeSet<usize>,
+    ) -> Self {
         let mut rows = Vec::with_capacity(total_lines + lens_lines.len());
         let mut row_of_line = vec![0usize; total_lines];
+        let mut last_visible_row = 0usize;
         for line in 0..total_lines {
+            if hidden_lines.contains(&line) {
+                row_of_line[line] = last_visible_row;
+                continue;
+            }
             if lens_lines.contains_key(&line) {
                 rows.push(RowKind::Lens(line));
             }
-            row_of_line[line] = rows.len();
+            let r = rows.len();
+            row_of_line[line] = r;
+            last_visible_row = r;
             rows.push(RowKind::Line(line));
         }
         let mut prefix = Vec::with_capacity(rows.len());
@@ -250,7 +450,15 @@ pub fn show(
             lens_counts.entry(lens.declaration_line).or_insert(lens.references);
         }
     }
-    let row_map = RowMap::build(total_lines, &lens_counts);
+    let hidden_lines = hidden_lines_for_folds(debug_state.folded);
+    let fold_starts: BTreeMap<usize, FoldRange> = debug_state
+        .fold_ranges
+        .iter()
+        .copied()
+        .filter(|r| r.end_line < total_lines)
+        .map(|r| (r.start_line, r))
+        .collect();
+    let row_map = RowMap::build_with_folds(total_lines, &lens_counts, &hidden_lines);
     let content_h = row_map.total_height(row_h) + PAD_Y * 2.0;
 
     let mut out = EditorOutput {
@@ -327,6 +535,8 @@ pub fn show(
             let mut definition_request = false;
             let mut toggle_breakpoint: Option<usize> = None;
             let mut add_watch: Option<String> = None;
+            let mut lightbulb_clicked: Option<usize> = None;
+            let mut toggle_fold: Option<(usize, usize)> = None;
             let gutter_right = rect.min.x + gutter_w;
             let gutter_line_at = |pos: Pos2| -> Option<usize> {
                 if pos.x >= rect.min.x && pos.x <= gutter_right {
@@ -387,7 +597,24 @@ pub fn show(
             } else if response.clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
                     if let Some(bp_line) = gutter_line_at(pos) {
-                        toggle_breakpoint = Some(bp_line);
+                        if pos.x >= gutter_right - 12.0 {
+                            if let Some(range) = fold_starts.get(&bp_line) {
+                                toggle_fold = Some((range.start_line, range.end_line));
+                            } else if debug_state.diagnostic_lines.contains(&bp_line) {
+                                lightbulb_clicked = Some(bp_line);
+                            } else {
+                                toggle_breakpoint = Some(bp_line);
+                            }
+                        } else if debug_state.diagnostic_lines.contains(&bp_line)
+                            && pos.x >= rect.min.x + 16.0
+                            && pos.x < gutter_right - 12.0
+                            && !debug_state.breakpoints.contains(&bp_line)
+                            && fold_starts.contains_key(&bp_line)
+                        {
+                            lightbulb_clicked = Some(bp_line);
+                        } else {
+                            toggle_breakpoint = Some(bp_line);
+                        }
                     } else if let Some((line, count)) = lens_at(pos) {
                         if count > 0 {
                             lens_clicked = Some(line);
@@ -964,10 +1191,22 @@ pub fn show(
                         push_section(&mut job, &chars, 0, chars.len(), COL_TEXT, &font_id);
                     }
                     let galley = ui.fonts(|f| f.layout_job(job));
+                    let text_w = galley.size().x;
                     painter.galley(Pos2::new(text_x, y), galley, COL_TEXT);
+                    if let Some(range) = fold_starts.get(&line) {
+                        if debug_state.folded.contains(&(range.start_line, range.end_line)) {
+                            painter.text(
+                                Pos2::new(text_x + text_w + 6.0, y),
+                                Align2::LEFT_TOP,
+                                "…",
+                                font_id.clone(),
+                                theme::TEXT_DIM,
+                            );
+                        }
+                    }
                 }
 
-                // Breakpoint circle / stopped execution marker in gutter.
+                // Breakpoint circle / stopped execution marker / lightbulb / fold toggle in gutter.
                 let cy = y + row_h * 0.5;
                 let cx = rect.min.x + 10.0;
                 if debug_state.breakpoints.contains(&line) {
@@ -983,6 +1222,25 @@ pub fn show(
                         DEBUG_STOPPED_ARROW,
                         Stroke::NONE,
                     ));
+                } else if debug_state.diagnostic_lines.contains(&line) {
+                    painter.circle_stroke(
+                        Pos2::new(cx + 8.0, cy),
+                        3.5,
+                        Stroke::new(1.3_f32, theme::WARNING),
+                    );
+                }
+                if let Some(range) = fold_starts.get(&line) {
+                    let is_folded = debug_state
+                        .folded
+                        .contains(&(range.start_line, range.end_line));
+                    let glyph = if is_folded { "▶" } else { "−" };
+                    painter.text(
+                        Pos2::new(rect.min.x + gutter_w - 6.0, cy),
+                        Align2::CENTER_CENTER,
+                        glyph,
+                        FontId::proportional(10.0),
+                        theme::TEXT_DIM,
+                    );
                 }
 
                 // Line number (right aligned inside the gutter).
@@ -1152,6 +1410,8 @@ pub fn show(
             out.toggle_breakpoint = toggle_breakpoint;
             out.hovered_debug_word = hovered_debug_word.clone();
             out.add_watch = add_watch;
+            out.lightbulb_clicked = lightbulb_clicked;
+            out.toggle_fold = toggle_fold;
 
             // Ayuda emergente con el valor evaluado al pasar el puntero sobre
             // un identificador mientras el depurador está detenido (FR-005).
@@ -1378,5 +1638,62 @@ mod tests {
         assert_eq!(gutter_hit(38.0, text_y, row_h, &map), None);
         assert_eq!(gutter_hit(56.0, text_y, row_h, &map), Some(1));
         assert_eq!(gutter_hit(76.0, text_y, row_h, &map), Some(2));
+    }
+
+    #[test]
+    fn compute_fold_ranges_ignores_strings_and_comments() {
+        let code = "\
+namespace Demo
+{
+    // { no cuenta
+    class Foo
+    {
+        string s = \"{\\n}\";
+        void Bar()
+        {
+            /* { tampoco } */
+            if (true)
+            {
+                return;
+            }
+        }
+    }
+}";
+        let ranges = compute_fold_ranges(code);
+        assert_eq!(ranges.len(), 4);
+        assert_eq!(ranges[0], FoldRange { start_line: 1, end_line: 15 });
+        assert_eq!(ranges[1], FoldRange { start_line: 4, end_line: 14 });
+        assert_eq!(ranges[2], FoldRange { start_line: 7, end_line: 13 });
+        assert_eq!(ranges[3], FoldRange { start_line: 10, end_line: 12 });
+    }
+
+    #[test]
+    fn row_map_hides_folded_lines() {
+        let mut folded = BTreeSet::new();
+        folded.insert((1, 3));
+        let hidden = hidden_lines_for_folds(&folded);
+        assert_eq!(hidden, BTreeSet::from([2, 3]));
+        let map = RowMap::build_with_folds(5, &BTreeMap::new(), &hidden);
+        // Visibles: líneas 0, 1, 4.
+        assert_eq!(map.row_count(), 3);
+        assert_eq!(map.kind(0), RowKind::Line(0));
+        assert_eq!(map.kind(1), RowKind::Line(1));
+        assert_eq!(map.kind(2), RowKind::Line(4));
+    }
+
+    #[test]
+    fn apply_text_edits_single_undo_step() {
+        let mut doc = Document::from_text("test.cs", "int x = 1\nConsole.WriteLine(x);");
+        let edits = vec![vcs_csharp::TextEdit {
+            start_line: 0,
+            start_col: 9,
+            end_line: 0,
+            end_col: 9,
+            new_text: ";".to_string(),
+        }];
+        assert!(apply_text_edits_single_undo(&mut doc, &edits));
+        assert_eq!(doc.text(), "int x = 1;\nConsole.WriteLine(x);");
+        assert!(doc.undo());
+        assert_eq!(doc.text(), "int x = 1\nConsole.WriteLine(x);");
     }
 }

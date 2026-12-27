@@ -1,6 +1,6 @@
 # Especificación 078 — Acciones rápidas, limpieza de código, refactorización, Peek Definition, jerarquía de llamadas y plegado
 
-- **Estado:** Borrador
+- **Estado:** Implementada
 - **Fecha:** 2026-12-26
 - **Ámbito:** `src-dotnet/RoslynBridge/BridgeService.cs`, `crates/csharp`, `crates/app/src/{app,editor,references,find}.rs`, `README.md`, `specs/README.md`
 - **Relación con otras especificaciones:** responde a las «características populares de productividad» de la documentación de Visual Studio (bombilla/acciones rápidas, limpieza de código, refactorización, Peek Definition, jerarquía de llamadas, esquematización de código); amplía el CodeLens de la spec 061 y el buscador de la 062.

@@ -1,7 +1,7 @@
 # Plan técnico 078 — Acciones rápidas, limpieza de código, refactorización, Peek Definition, jerarquía de llamadas y plegado
 
 - **Especificación:** `specs/078-acciones-rapidas-refactorizacion-editor/spec.md`
-- **Estado:** Borrador
+- **Estado:** Implementada
 
 ## 1. Resumen del enfoque
 

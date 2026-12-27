@@ -2,7 +2,7 @@
 
 IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
-Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.22.0**.
+Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.23.0**.
 
 ## Lo que ya funciona
 
@@ -39,6 +39,12 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 - **Ir a definición** (`F12` o **Ctrl+clic**) con Roslyn: al mantener Ctrl sobre una clase, función u otro identificador el puntero cambia a una mano, y el clic abre la pestaña del archivo y salta al símbolo de la definición (también entre archivos de la solución). Avisa si el símbolo está en metadatos.
 - **Referencias del código (CodeLens)** con Roslyn: encima de cada declaración del documento activo se muestra «N referencias» en azul de enlace, alineado con la sangría de la declaración; al hacer clic (o con **Shift+F12** / **Editar → Buscar todas las referencias**) se abre un panel anclado a la declaración con las referencias agrupadas por archivo, la línea de código y cada aparición resaltada en azul. Las filas del panel permiten ir a la referencia, los grupos se abren desplegados, se pliegan con las flechas y «Contraer todo»/«Expandir todo»; el panel se cierra con `Esc`, con el botón de cerrar o al hacer clic fuera. Los recuentos se actualizan 500 ms después de editar.
 - **Dar formato al documento** (`Ctrl+K, Ctrl+D`) con Roslyn, conservando el cursor y en un solo paso de deshacer.
+- **Acciones rápidas (bombilla)** (`Ctrl+.` o clic en la bombilla del canalón): correcciones de Roslyn (por ejemplo añadir `;` faltante o quitar `using` sin usar), **Extraer método** (sobre selección de sentencias) y **Variable temporal en línea**, aplicadas en un solo paso de deshacer.
+- **Limpieza de código** (**Editar → Limpieza de código**): aplica formato y elimina directivas `using` sin usar (`CS8019`) en un solo paso de deshacer.
+- **Cambiar nombre de símbolo** (`F2` o **Editar → Cambiar nombre…**): usa `Renamer.RenameSymbolAsync` en toda la solución; los archivos abiertos se actualizan en un paso de deshacer y los cerrados se escriben en disco con aviso en **Salida** (omite archivos abiertos con cambios sin guardar).
+- **Peek Definition** (`Alt+F12` o **Editar → Ver definición (Peek)**): panel modal con la vista previa de la definición y botón para ir al archivo sin perder el cursor principal.
+- **Jerarquía de llamadas** (`Ctrl+K, Ctrl+T` o **Editar → Jerarquía de llamadas**): pestaña **Jerarquía** en el panel inferior con **Llamadas entrantes** y **Llamadas salientes** clicables para saltar al código.
+- **Plegado de código**: bloques `{ ... }` multilínea con botones `−`/`▶` en el canalón, marcador `…` y **Ver → Plegar todo** / **Desplegar todo**, sin modificar el texto del documento.
 - Ir a línea (`Ctrl+G`), comentar/descomentar (`Ctrl+/`), duplicar línea (`Ctrl+D`), eliminar línea (`Ctrl+Shift+K`), seleccionar línea (`Ctrl+L`), mover líneas (`Alt+↑`/`Alt+↓`).
 - Pestañas: siguiente/anterior (`Ctrl+Tab` / `Ctrl+Shift+Tab` o `Ctrl+PageDown`/`Ctrl+PageUp`).
 
@@ -219,8 +225,12 @@ y lo instala sin compilar. Para publicar una versión nueva, sube la versión en
 | `Enter` / `Shift+Enter` (buscador) | Siguiente / anterior coincidencia |
 | `Ctrl+Alt+Enter` (reemplazo) | Reemplazar todo |
 | `F12` | Ir a definición |
+| `Alt+F12` | Ver definición (Peek) |
 | `Shift+F12` | Buscar todas las referencias |
+| `Ctrl+.` | Acciones rápidas (bombilla) |
+| `F2` | Cambiar nombre de símbolo |
 | `Ctrl+K, Ctrl+D` | Dar formato al documento |
+| `Ctrl+K, Ctrl+T` | Jerarquía de llamadas |
 | `Ctrl+G` | Ir a línea |
 | `Ctrl+/` | Comentar o quitar comentario |
 | `Ctrl+D` / `Ctrl+Shift+K` | Duplicar línea / Eliminar línea |

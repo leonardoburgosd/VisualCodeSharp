@@ -194,6 +194,116 @@ pub struct FormatResult {
     pub reason: Option<String>,
 }
 
+/// Edición puntual en coordenadas UTF-16 0-based devuelta por el sidecar
+/// para acciones rápidas y refactorizaciones (spec 078).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextEdit {
+    #[serde(default)]
+    pub start_line: usize,
+    #[serde(default)]
+    pub start_col: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_col: usize,
+    #[serde(default)]
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEdits {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub edits: Vec<TextEdit>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeAction {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub files: Vec<FileEdits>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeActionsResult {
+    #[serde(default)]
+    pub actions: Vec<CodeAction>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareRenameResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub start_line: usize,
+    #[serde(default)]
+    pub start_col: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_col: usize,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub files: Vec<FileEdits>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallHierarchyItem {
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub relative_path: String,
+    #[serde(default)]
+    pub line: usize,
+    #[serde(default)]
+    pub col: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_col: usize,
+    #[serde(default)]
+    pub line_text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallHierarchyResult {
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub calls: Vec<CallHierarchyItem>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
     Response { id: u64, result: Result<Value, String> },

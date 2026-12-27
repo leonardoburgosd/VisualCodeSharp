@@ -63,6 +63,7 @@ enum BottomTab {
     Output,
     Variables,
     CallStack,
+    CallHierarchy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,6 +137,7 @@ enum Dialog {
     About,
     Rename,
     Properties,
+    RenameSymbol,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,6 +235,13 @@ enum UiAction {
     GoToDefinition,
     FindReferences,
     FormatDocument,
+    CleanupDocument,
+    CodeActions,
+    RenameSymbol,
+    PeekDefinition,
+    CallHierarchy,
+    FoldAll,
+    UnfoldAll,
     ToggleComment,
     DuplicateLine,
     DeleteLine,
@@ -296,6 +305,41 @@ enum Pending {
         anchor: Pos2,
     },
     Format { path: PathBuf },
+    Cleanup { path: PathBuf },
+    CodeActions { line: usize },
+    PrepareRename { path: PathBuf, line: usize, character: usize },
+    RenameSymbol,
+    PeekDefinition,
+    IncomingCalls,
+    OutgoingCalls,
+}
+
+/// Estado del diálogo de renombrar símbolo con Roslyn (spec 078, FR-003).
+struct RenameSymbolState {
+    path: PathBuf,
+    line: usize,
+    character: usize,
+    name: String,
+    error: Option<String>,
+    select_pending: bool,
+}
+
+/// Estado del panel incrustado Peek Definition (spec 078, FR-006).
+struct PeekState {
+    title: String,
+    path: PathBuf,
+    line: usize,
+    snippet: String,
+}
+
+/// Estado del panel de jerarquía de llamadas (spec 078, FR-007).
+#[derive(Default)]
+struct CallHierarchyState {
+    symbol: Option<String>,
+    incoming: Vec<vcs_csharp::CallHierarchyItem>,
+    outgoing: Vec<vcs_csharp::CallHierarchyItem>,
+    show_outgoing: bool,
+    reason: Option<String>,
 }
 
 struct CompletionState {
@@ -383,6 +427,13 @@ pub struct App {
     debug_build_pending: Option<ProjectInfo>,
     debug_hover_expr: Option<String>,
     debug_open_frame: Option<(PathBuf, usize)>,
+    // Productividad Roslyn y plegado (spec 078)
+    code_actions_menu: Option<(usize, Vec<vcs_csharp::CodeAction>)>,
+    rename_symbol: Option<RenameSymbolState>,
+    peek: Option<PeekState>,
+    call_hierarchy: CallHierarchyState,
+    folds_cache: std::collections::HashMap<String, (u64, Vec<editor::FoldRange>)>,
+    folded_ranges: std::collections::HashMap<String, std::collections::BTreeSet<(usize, usize)>>,
 
     // NuGet dialog
     nuget_tab: u8,
@@ -524,6 +575,12 @@ impl App {
             debug_build_pending: None,
             debug_hover_expr: None,
             debug_open_frame: None,
+            code_actions_menu: None,
+            rename_symbol: None,
+            peek: None,
+            call_hierarchy: CallHierarchyState::default(),
+            folds_cache: std::collections::HashMap::new(),
+            folded_ranges: std::collections::HashMap::new(),
             nuget_tab: 0,
             emulator_name: "Pixel_API_35".into(),
             emulator_image: "system-images;android-35;google_apis;x86_64".into(),
@@ -3858,6 +3915,13 @@ impl App {
             UiAction::GoToDefinition => self.go_to_definition(),
             UiAction::FindReferences => self.find_references(),
             UiAction::FormatDocument => self.format_document(),
+            UiAction::CleanupDocument => self.request_cleanup(),
+            UiAction::CodeActions => self.request_code_actions(None),
+            UiAction::RenameSymbol => self.request_prepare_rename(),
+            UiAction::PeekDefinition => self.request_peek_definition(),
+            UiAction::CallHierarchy => self.request_call_hierarchy(),
+            UiAction::FoldAll => self.fold_all_current(true),
+            UiAction::UnfoldAll => self.fold_all_current(false),
             UiAction::GoToLine => {
                 self.goto_query.clear();
                 self.open_dialog(Dialog::GoToLine);
@@ -5383,6 +5447,167 @@ impl App {
                             self.set_status("No se pudo dar formato al documento");
                         }
                     },
+                    Pending::Cleanup { path } => match result {
+                        Ok(value) => {
+                            let parsed = format_result(&value);
+                            if !parsed.ok {
+                                let msg = parsed
+                                    .reason
+                                    .unwrap_or_else(|| "No se pudo limpiar el documento".into());
+                                self.notify_status(msg);
+                                return;
+                            }
+                            if !parsed.changed {
+                                self.notify_status("Sin cambios que aplicar");
+                                return;
+                            }
+                            let Some(text) = parsed.text else {
+                                return;
+                            };
+                            let key = solution::path_key(&path);
+                            if let Some(idx) = self
+                                .docs
+                                .iter()
+                                .position(|doc| solution::path_key(&doc.path) == key)
+                            {
+                                let (line, col) = self.docs[idx].char_to_line_col(self.docs[idx].cursor);
+                                {
+                                    let doc = &mut self.docs[idx];
+                                    let len = doc.len_chars();
+                                    doc.replace_range(0, len, &text);
+                                    let target = doc.line_col_to_char(line, col);
+                                    doc.set_cursor(target, false);
+                                }
+                                self.highlight_key = None;
+                                self.invalidate_completion();
+                                self.send_document(path);
+                                self.notify_status("Limpieza de código aplicada");
+                            }
+                        }
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, WARNING, format!("cleanup: {err}"));
+                            self.notify_status("No se pudo limpiar el documento");
+                        }
+                    },
+                    Pending::CodeActions { line } => match result {
+                        Ok(value) => {
+                            let parsed: vcs_csharp::CodeActionsResult =
+                                serde_json::from_value(value).unwrap_or_default();
+                            if parsed.actions.is_empty() {
+                                self.code_actions_menu = None;
+                                self.notify_status("No hay acciones rápidas en esta línea");
+                            } else {
+                                self.code_actions_menu = Some((line, parsed.actions));
+                            }
+                        }
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, WARNING, format!("codeAction: {err}"));
+                            self.notify_status("No se pudieron obtener acciones rápidas");
+                        }
+                    },
+                    Pending::PrepareRename {
+                        path,
+                        line,
+                        character,
+                    } => match result {
+                        Ok(value) => {
+                            let parsed: vcs_csharp::PrepareRenameResult =
+                                serde_json::from_value(value).unwrap_or_default();
+                            if !parsed.ok {
+                                let msg = parsed
+                                    .reason
+                                    .unwrap_or_else(|| "No se puede renombrar este símbolo".into());
+                                self.notify_status(msg);
+                                return;
+                            }
+                            self.rename_symbol = Some(RenameSymbolState {
+                                path,
+                                line,
+                                character,
+                                name: parsed.placeholder.unwrap_or_default(),
+                                error: None,
+                                select_pending: true,
+                            });
+                            self.open_dialog(Dialog::RenameSymbol);
+                        }
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, WARNING, format!("prepareRename: {err}"));
+                            self.notify_status("No se pudo preparar el renombrado");
+                        }
+                    },
+                    Pending::RenameSymbol => match result {
+                        Ok(value) => {
+                            let parsed: vcs_csharp::RenameResult =
+                                serde_json::from_value(value).unwrap_or_default();
+                            if !parsed.ok {
+                                let msg = parsed
+                                    .reason
+                                    .unwrap_or_else(|| "No se pudo renombrar el símbolo".into());
+                                self.notify_status(msg);
+                                return;
+                            }
+                            self.apply_file_edits_batch(&parsed.files, "Renombrado de símbolo", ctx);
+                        }
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, WARNING, format!("rename: {err}"));
+                            self.notify_status("No se pudo renombrar el símbolo");
+                        }
+                    },
+                    Pending::PeekDefinition => match result {
+                        Ok(value) => {
+                            let parsed = definition_result(&value);
+                            if let Some(location) = parsed.locations.first() {
+                                let path = PathBuf::from(&location.path);
+                                let snippet = read_peek_snippet(&path, location.line, 18);
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| location.path.clone());
+                                self.peek = Some(PeekState {
+                                    title: format!("{name}:{}", location.line + 1),
+                                    path,
+                                    line: location.line,
+                                    snippet,
+                                });
+                            } else if parsed.metadata {
+                                let sym = parsed.symbol.unwrap_or_else(|| "El símbolo".into());
+                                self.notify_status(format!("«{sym}» está definido en metadatos"));
+                            } else {
+                                self.notify_status("No se encontró la definición");
+                            }
+                        }
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, WARNING, format!("peek definition: {err}"));
+                            self.notify_status("No se pudo obtener la definición");
+                        }
+                    },
+                    Pending::IncomingCalls => match result {
+                        Ok(value) => {
+                            let parsed: vcs_csharp::CallHierarchyResult =
+                                serde_json::from_value(value).unwrap_or_default();
+                            self.call_hierarchy.symbol = parsed.symbol;
+                            self.call_hierarchy.incoming = parsed.calls;
+                            self.call_hierarchy.reason = parsed.reason;
+                            self.bottom_tab = BottomTab::CallHierarchy;
+                            self.bottom_visible = true;
+                        }
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, WARNING, format!("incomingCalls: {err}"));
+                        }
+                    },
+                    Pending::OutgoingCalls => match result {
+                        Ok(value) => {
+                            let parsed: vcs_csharp::CallHierarchyResult =
+                                serde_json::from_value(value).unwrap_or_default();
+                            if self.call_hierarchy.symbol.is_none() {
+                                self.call_hierarchy.symbol = parsed.symbol;
+                            }
+                            self.call_hierarchy.outgoing = parsed.calls;
+                        }
+                        Err(err) => {
+                            self.log(LogSource::Roslyn, WARNING, format!("outgoingCalls: {err}"));
+                        }
+                    },
                 }
             }
             SidecarEvent::Notification { method, params } => match method.as_str() {
@@ -5840,6 +6065,7 @@ impl App {
         let chord_active = self.chord_prefix.is_some();
         let mut chord_k = false;
         let mut chord_d = false;
+        let mut chord_t = false;
         let mut other_key = false;
         let mut focus_search = false;
         let mut focus_chat = false;
@@ -5863,7 +6089,10 @@ impl App {
             check(egui::Modifiers::NONE, egui::Key::F3, UiAction::FindNext);
             check(shift, egui::Key::F3, UiAction::FindPrevious);
             check(egui::Modifiers::NONE, egui::Key::F12, UiAction::GoToDefinition);
+            check(egui::Modifiers::ALT, egui::Key::F12, UiAction::PeekDefinition);
             check(shift, egui::Key::F12, UiAction::FindReferences);
+            check(cmd, egui::Key::Period, UiAction::CodeActions);
+            check(egui::Modifiers::NONE, egui::Key::F2, UiAction::RenameSymbol);
             check(cmd, egui::Key::G, UiAction::GoToLine);
             check(cmd, egui::Key::Space, UiAction::RequestCompletion);
             check(cmd_shift, egui::Key::B, UiAction::Build);
@@ -5907,6 +6136,11 @@ impl App {
             {
                 chord_d = true;
             }
+            if chord_active
+                && input.consume_shortcut(&egui::KeyboardShortcut::new(cmd, egui::Key::T))
+            {
+                chord_t = true;
+            }
             other_key = input
                 .events
                 .iter()
@@ -5914,10 +6148,13 @@ impl App {
         });
         if chord_k {
             self.chord_prefix = Some(now);
-            self.set_status("Ctrl+K: pulsa Ctrl+D para dar formato al documento");
+            self.set_status("Ctrl+K: pulsa Ctrl+D (formato) o Ctrl+T (jerarquía de llamadas)");
         } else if chord_d {
             self.chord_prefix = None;
             actions.push(UiAction::FormatDocument);
+        } else if chord_t {
+            self.chord_prefix = None;
+            actions.push(UiAction::CallHierarchy);
         } else if chord_active && other_key {
             self.chord_prefix = None;
         }
@@ -6058,8 +6295,14 @@ impl App {
                         menu_action(ui, "Buscar anterior", "Shift+F3", UiAction::FindPrevious, actions);
                         ui.separator();
                         menu_action(ui, "Ir a definición", "F12", UiAction::GoToDefinition, actions);
+                        menu_action(ui, "Ver definición (Peek)", "Alt+F12", UiAction::PeekDefinition, actions);
                         menu_action(ui, "Buscar todas las referencias", "Shift+F12", UiAction::FindReferences, actions);
+                        menu_action(ui, "Jerarquía de llamadas", "Ctrl+K, Ctrl+T", UiAction::CallHierarchy, actions);
+                        ui.separator();
+                        menu_action(ui, "Acciones rápidas…", "Ctrl+.", UiAction::CodeActions, actions);
+                        menu_action(ui, "Cambiar nombre…", "F2", UiAction::RenameSymbol, actions);
                         menu_action(ui, "Dar formato al documento", "Ctrl+K, Ctrl+D", UiAction::FormatDocument, actions);
+                        menu_action(ui, "Limpieza de código", "", UiAction::CleanupDocument, actions);
                         menu_action(ui, "Ir a...", "Ctrl+G", UiAction::GoToLine, actions);
                         ui.separator();
                         menu_action(ui, "Comentar o quitar comentario", "Ctrl+/", UiAction::ToggleComment, actions);
@@ -6082,6 +6325,9 @@ impl App {
                             UiAction::ClearAllBreakpoints,
                             actions,
                         );
+                        ui.separator();
+                        menu_action(ui, "Plegar todo", "", UiAction::FoldAll, actions);
+                        menu_action(ui, "Desplegar todo", "", UiAction::UnfoldAll, actions);
                         ui.separator();
                         menu_action(ui, "Ventana de inicio", "", UiAction::OpenStartWindow, actions);
                     });
@@ -6662,6 +6908,8 @@ impl eframe::App for App {
             }
 
             self.show_references_panel(ctx);
+            self.show_code_actions_modal(ctx);
+            self.show_peek_modal(ctx);
 
             if self.find.open
                 && self.dialog == Dialog::None
@@ -7021,6 +7269,9 @@ impl App {
                     if bottom_tab_label(ui, "Pila de llamadas", false).clicked() {
                         set_tab = Some(BottomTab::CallStack);
                     }
+                    if bottom_tab_label(ui, "Jerarquía", false).clicked() {
+                        set_tab = Some(BottomTab::CallHierarchy);
+                    }
                 });
             });
         if let Some(tab) = set_tab {
@@ -7078,6 +7329,14 @@ impl App {
                             hide_panel = true;
                         } else {
                             set_tab = Some(BottomTab::CallStack);
+                        }
+                    }
+                    let hier_selected = self.bottom_tab == BottomTab::CallHierarchy;
+                    if bottom_tab_label(ui, "Jerarquía", hier_selected).clicked() {
+                        if hier_selected {
+                            hide_panel = true;
+                        } else {
+                            set_tab = Some(BottomTab::CallHierarchy);
                         }
                     }
 
@@ -7260,6 +7519,9 @@ impl App {
                     }
                     BottomTab::CallStack => {
                         self.show_call_stack_panel(ui);
+                    }
+                    BottomTab::CallHierarchy => {
+                        self.show_call_hierarchy_panel(ui, ctx);
                     }
                 }
             });
@@ -7747,6 +8009,28 @@ impl App {
                         let word = self.debug_hover_expr.as_deref()?;
                         s.hover_cache.get(word).map(|val| (word, val.as_str()))
                     });
+                    let doc_version = self.docs[idx].revision;
+                    let fold_ranges = self
+                        .folds_cache
+                        .entry(doc_key.clone())
+                        .or_insert_with(|| {
+                            (
+                                doc_version,
+                                editor::compute_fold_ranges(&self.docs[idx].text()),
+                            )
+                        });
+                    if fold_ranges.0 != doc_version {
+                        fold_ranges.0 = doc_version;
+                        fold_ranges.1 = editor::compute_fold_ranges(&self.docs[idx].text());
+                    }
+                    let fold_ranges_slice = fold_ranges.1.clone();
+                    let empty_folds = std::collections::BTreeSet::new();
+                    let folded = self.folded_ranges.get(&doc_key).unwrap_or(&empty_folds);
+                    let diag_lines: std::collections::BTreeSet<usize> = diags
+                        .iter()
+                        .filter(|d| d.severity != "hidden")
+                        .map(|d| d.line)
+                        .collect();
                     let out = editor::show(
                         ui,
                         &mut self.docs[idx],
@@ -7762,6 +8046,9 @@ impl App {
                             stopped_line,
                             is_stopped,
                             hover_value,
+                            fold_ranges: &fold_ranges_slice,
+                            folded,
+                            diagnostic_lines: &diag_lines,
                         },
                     );
                     self.scroll_to_cursor = false;
@@ -7789,7 +8076,16 @@ impl App {
                 session.request_hover(word);
             }
         }
+        if let Some(line) = out.lightbulb_clicked {
+            self.request_code_actions(Some(line));
+        }
         let key = solution::path_key(&self.docs[idx].path);
+        if let Some(range) = out.toggle_fold {
+            let set = self.folded_ranges.entry(key.clone()).or_default();
+            if !set.remove(&range) {
+                set.insert(range);
+            }
+        }
         if self.references.is_some() {
             let cursor_changed = self
                 .references
@@ -9112,6 +9408,7 @@ impl App {
             Dialog::About => self.show_about_dialog(ctx),
             Dialog::Rename => self.show_rename_dialog(ctx),
             Dialog::Properties => self.show_properties_dialog(ctx),
+            Dialog::RenameSymbol => self.show_rename_symbol_dialog(ctx),
         }
     }
 
@@ -12016,6 +12313,7 @@ impl App {
         }
     }
 
+
     fn hot_reload(&mut self) {
         let Some(session) = self.debugger.as_mut() else {
             return;
@@ -12263,6 +12561,520 @@ impl App {
             }
         }
     }
+}
+
+// ------------------------------------------- productividad Roslyn (spec 078)
+
+impl App {
+    fn request_cleanup(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.notify_status("Roslyn no está listo para limpiar el documento");
+            return;
+        }
+        let path = solution::normalize(&self.docs[idx].path);
+        self.send_document(path.clone());
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/cleanup",
+            json!({ "path": path.to_string_lossy() }),
+        );
+        self.pending.insert(id, Pending::Cleanup { path });
+        self.set_status("Limpiando documento…");
+    }
+
+    fn request_code_actions(&mut self, override_line: Option<usize>) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.notify_status("Roslyn no está listo para acciones rápidas");
+            return;
+        }
+        let doc = &self.docs[idx];
+        let (start_line, start_col, end_line, end_col) = if let Some(line) = override_line {
+            (line, 0, line, doc.line_text(line).chars().count())
+        } else if let Some((s, e)) = doc.selection() {
+            let (sl, sc) = doc.char_to_roslyn_pos(s);
+            let (el, ec) = doc.char_to_roslyn_pos(e);
+            (sl, sc, el, ec)
+        } else {
+            let (l, c) = doc.char_to_roslyn_pos(doc.cursor);
+            (l, c, l, c)
+        };
+        let path = solution::normalize(&doc.path);
+        self.send_document(path.clone());
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/codeAction",
+            json!({
+                "path": path.to_string_lossy(),
+                "line": start_line,
+                "character": start_col,
+                "endLine": end_line,
+                "endCharacter": end_col,
+            }),
+        );
+        self.pending.insert(id, Pending::CodeActions { line: start_line });
+    }
+
+    fn request_prepare_rename(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.notify_status("Roslyn no está listo para renombrar símbolos");
+            return;
+        }
+        let path = solution::normalize(&self.docs[idx].path);
+        let (line, character) = self.docs[idx].char_to_roslyn_pos(self.docs[idx].cursor);
+        self.send_document(path.clone());
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/prepareRename",
+            json!({
+                "path": path.to_string_lossy(),
+                "line": line,
+                "character": character,
+            }),
+        );
+        self.pending.insert(
+            id,
+            Pending::PrepareRename {
+                path,
+                line,
+                character,
+            },
+        );
+    }
+
+    fn request_peek_definition(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.notify_status("Roslyn no está listo para ver definiciones");
+            return;
+        }
+        let path = solution::normalize(&self.docs[idx].path);
+        let (line, character) = self.docs[idx].char_to_roslyn_pos(self.docs[idx].cursor);
+        self.send_document(path.clone());
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/definition",
+            json!({
+                "path": path.to_string_lossy(),
+                "line": line,
+                "character": character,
+            }),
+        );
+        self.pending.insert(id, Pending::PeekDefinition);
+    }
+
+    fn request_call_hierarchy(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            self.notify_status("Roslyn no está listo para la jerarquía de llamadas");
+            return;
+        }
+        let path = solution::normalize(&self.docs[idx].path);
+        let (line, character) = self.docs[idx].char_to_roslyn_pos(self.docs[idx].cursor);
+        self.send_document(path.clone());
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        self.call_hierarchy = CallHierarchyState::default();
+        let params = json!({
+            "path": path.to_string_lossy(),
+            "line": line,
+            "character": character,
+        });
+        let id_in = sidecar.request("textDocument/incomingCalls", params.clone());
+        let id_out = sidecar.request("textDocument/outgoingCalls", params);
+        self.pending.insert(id_in, Pending::IncomingCalls);
+        self.pending.insert(id_out, Pending::OutgoingCalls);
+        self.set_status("Buscando jerarquía de llamadas…");
+    }
+
+    fn fold_all_current(&mut self, fold: bool) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        let key = solution::path_key(&self.docs[idx].path);
+        if fold {
+            let ranges = editor::compute_fold_ranges(&self.docs[idx].text());
+            let set: std::collections::BTreeSet<(usize, usize)> = ranges
+                .into_iter()
+                .map(|r| (r.start_line, r.end_line))
+                .collect();
+            self.folded_ranges.insert(key, set);
+        } else {
+            self.folded_ranges.remove(&key);
+        }
+    }
+
+    fn apply_file_edits_batch(
+        &mut self,
+        files: &[vcs_csharp::FileEdits],
+        label: &str,
+        ctx: &egui::Context,
+    ) {
+        let mut applied_files = 0usize;
+        let mut skipped_dirty = 0usize;
+        for file_edits in files {
+            let key = solution::path_key(Path::new(&file_edits.path));
+            if let Some(idx) = self
+                .docs
+                .iter()
+                .position(|d| solution::path_key(&d.path) == key)
+            {
+                if Some(idx) != self.active && self.docs[idx].dirty {
+                    skipped_dirty += 1;
+                    self.active = Some(idx);
+                    self.log(
+                        LogSource::Roslyn,
+                        WARNING,
+                        format!(
+                            "Omitido «{}» porque tiene cambios sin guardar",
+                            self.docs[idx].path.display()
+                        ),
+                    );
+                    continue;
+                }
+                if editor::apply_text_edits_single_undo(&mut self.docs[idx], &file_edits.edits) {
+                    applied_files += 1;
+                    self.highlight_key = None;
+                    self.send_document(self.docs[idx].path.clone());
+                }
+            } else {
+                let path = PathBuf::from(&file_edits.path);
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    let mut temp = Document::from_text(path.clone(), &content);
+                    if editor::apply_text_edits_single_undo(&mut temp, &file_edits.edits) {
+                        if std::fs::write(&path, temp.text()).is_ok() {
+                            applied_files += 1;
+                            self.log(
+                                LogSource::Roslyn,
+                                theme::TEXT_DIM,
+                                format!("{label}: actualizado en disco {}", path.display()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let _ = ctx;
+        if skipped_dirty > 0 {
+            self.notify_status(format!(
+                "{label}: {applied_files} archivo(s) actualizado(s), {skipped_dirty} omitido(s) por cambios sin guardar"
+            ));
+        } else if applied_files > 0 {
+            self.notify_status(format!("{label}: {applied_files} archivo(s) actualizado(s)"));
+        } else {
+            self.notify_status("Sin cambios que aplicar");
+        }
+    }
+
+    fn show_code_actions_modal(&mut self, ctx: &egui::Context) {
+        let Some((line, _)) = self.code_actions_menu.as_ref().map(|(l, a)| (*l, a.len())) else {
+            return;
+        };
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.code_actions_menu = None;
+            return;
+        }
+        let mut chosen: Option<vcs_csharp::CodeAction> = None;
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_code_actions_modal"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                let title = format!("Acciones rápidas (línea {})", line + 1);
+                dialog_header(ui, Icon::Edit, &title, &mut close);
+                ui.add_space(6.0);
+                if let Some((_, actions)) = &self.code_actions_menu {
+                    for action in actions {
+                        if ui
+                            .selectable_label(false, RichText::new(&action.title).size(12.5))
+                            .clicked()
+                        {
+                            chosen = Some(action.clone());
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() || close {
+            self.code_actions_menu = None;
+            return;
+        }
+        if let Some(action) = chosen {
+            self.code_actions_menu = None;
+            self.apply_file_edits_batch(&action.files, &action.title, ctx);
+        }
+    }
+
+    fn show_rename_symbol_dialog(&mut self, ctx: &egui::Context) {
+        if self.rename_symbol.is_none() {
+            self.dialog = Dialog::None;
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.rename_symbol = None;
+            self.dialog = Dialog::None;
+            return;
+        }
+        let mut accept = false;
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("vcs_rename_symbol_dialog"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                dialog_header(ui, Icon::Edit, "Cambiar nombre de símbolo", &mut close);
+                let Some(state) = self.rename_symbol.as_mut() else {
+                    return;
+                };
+                ui.add_space(6.0);
+                let mut output = egui::TextEdit::singleline(&mut state.name)
+                    .id(egui::Id::new("vcs_rename_symbol_input"))
+                    .desired_width(f32::INFINITY)
+                    .text_color(theme::TEXT)
+                    .background_color(theme::IDE_BG)
+                    .margin(egui::Margin::symmetric(8, 6))
+                    .show(ui);
+                if self.dialog_focus {
+                    output.response.request_focus();
+                    self.dialog_focus = false;
+                }
+                if state.select_pending && output.response.has_focus() {
+                    let len = state.name.chars().count();
+                    let range = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    );
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.store(ctx, output.response.id);
+                    state.select_pending = false;
+                }
+                if output.response.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    accept = true;
+                }
+                if let Some(err) = &state.error {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).size(11.0).color(WARNING));
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, "Renombrar").clicked() {
+                            accept = true;
+                        }
+                        if secondary_button(ui, "Cancelar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() || close {
+            self.rename_symbol = None;
+            self.dialog = Dialog::None;
+            return;
+        }
+        if accept {
+            let Some(state) = self.rename_symbol.take() else {
+                return;
+            };
+            let new_name = state.name.trim().to_string();
+            if new_name.is_empty() {
+                self.rename_symbol = Some(RenameSymbolState {
+                    error: Some("El nombre no puede estar vacío".into()),
+                    ..state
+                });
+                self.dialog_focus = true;
+                return;
+            }
+            self.dialog = Dialog::None;
+            if let Some(sidecar) = self.sidecar.as_mut() {
+                let id = sidecar.request(
+                    "textDocument/rename",
+                    json!({
+                        "path": state.path.to_string_lossy(),
+                        "line": state.line,
+                        "character": state.character,
+                        "newName": new_name,
+                    }),
+                );
+                self.pending.insert(id, Pending::RenameSymbol);
+                self.set_status("Renombrando símbolo…");
+            }
+        }
+    }
+
+    fn show_peek_modal(&mut self, ctx: &egui::Context) {
+        if self.peek.is_none() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.peek = None;
+            return;
+        }
+        let mut close = false;
+        let mut open_full: Option<(PathBuf, usize)> = None;
+        let response = egui::Modal::new(egui::Id::new("vcs_peek_modal"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(680.0);
+                let Some(peek) = self.peek.as_ref() else {
+                    return;
+                };
+                dialog_header(ui, Icon::Code, &format!("Peek: {}", peek.title), &mut close);
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("vcs_peek_scroll")
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&peek.snippet)
+                                    .font(FontId::monospace(12.5))
+                                    .color(theme::TEXT),
+                            )
+                            .selectable(true),
+                        );
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Cerrar").clicked() {
+                            close = true;
+                        }
+                        if primary_button(ui, "Ir a la definición").clicked() {
+                            open_full = Some((peek.path.clone(), peek.line));
+                        }
+                    });
+                });
+            });
+        if response.backdrop_response.clicked() || close {
+            self.peek = None;
+            return;
+        }
+        if let Some((path, line)) = open_full {
+            self.peek = None;
+            self.jump_to_debug_frame(path, line, ctx);
+        }
+    }
+
+    fn show_call_hierarchy_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut jump: Option<(PathBuf, usize)> = None;
+        ui.horizontal(|ui| {
+            let sym = self
+                .call_hierarchy
+                .symbol
+                .as_deref()
+                .unwrap_or("—");
+            ui.label(
+                RichText::new(format!("Símbolo: {sym}"))
+                    .size(11.5)
+                    .strong()
+                    .color(theme::TEXT),
+            );
+            ui.separator();
+            let in_count = self.call_hierarchy.incoming.len();
+            let out_count = self.call_hierarchy.outgoing.len();
+            if ui
+                .selectable_label(
+                    !self.call_hierarchy.show_outgoing,
+                    format!("Llamadas entrantes ({in_count})"),
+                )
+                .clicked()
+            {
+                self.call_hierarchy.show_outgoing = false;
+            }
+            if ui
+                .selectable_label(
+                    self.call_hierarchy.show_outgoing,
+                    format!("Llamadas salientes ({out_count})"),
+                )
+                .clicked()
+            {
+                self.call_hierarchy.show_outgoing = true;
+            }
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .id_salt("vcs_call_hierarchy_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let items = if self.call_hierarchy.show_outgoing {
+                    &self.call_hierarchy.outgoing
+                } else {
+                    &self.call_hierarchy.incoming
+                };
+                if items.is_empty() {
+                    let msg = self
+                        .call_hierarchy
+                        .reason
+                        .as_deref()
+                        .unwrap_or("Sin llamadas encontradas. Pulsa Ctrl+K, Ctrl+T sobre un símbolo.");
+                    ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_FAINT));
+                    return;
+                }
+                for item in items {
+                    let label = format!(
+                        "{} — {}:{}  {}",
+                        item.symbol,
+                        item.relative_path,
+                        item.line + 1,
+                        item.line_text
+                    );
+                    if ui.selectable_label(false, label).clicked() {
+                        jump = Some((PathBuf::from(&item.path), item.line));
+                    }
+                }
+            });
+        if let Some((path, line)) = jump {
+            self.jump_to_debug_frame(path, line, ctx);
+        }
+    }
+}
+
+fn read_peek_snippet(path: &Path, target_line: usize, context_lines: usize) -> String {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return "No se pudo leer el archivo.".to_string();
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let start = target_line.saturating_sub(2);
+    let end = (target_line + context_lines).min(lines.len());
+    lines[start..end]
+        .iter()
+        .enumerate()
+        .map(|(offset, text)| format!("{:>4} | {}", start + offset + 1, text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Drop for App {

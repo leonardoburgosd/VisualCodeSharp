@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.MSBuild;
+using Microsoft.CodeAnalysis.Rename;
 using Microsoft.CodeAnalysis.Text;
 
 namespace VisualCodeSharp.RoslynBridge;
@@ -83,6 +84,56 @@ public sealed record ReferencesResultDto(
     bool Truncated,
     string? Reason);
 
+public sealed record TextEditDto(
+    int StartLine,
+    int StartCol,
+    int EndLine,
+    int EndCol,
+    string NewText);
+
+public sealed record FileEditsDto(
+    string Path,
+    TextEditDto[] Edits);
+
+public sealed record CodeActionDto(
+    string Title,
+    string Kind,
+    FileEditsDto[] Files);
+
+public sealed record CodeActionsResultDto(
+    CodeActionDto[] Actions,
+    string? Reason);
+
+public sealed record PrepareRenameDto(
+    bool Ok,
+    int StartLine,
+    int StartCol,
+    int EndLine,
+    int EndCol,
+    string? Placeholder,
+    string? Reason);
+
+public sealed record RenameResultDto(
+    bool Ok,
+    FileEditsDto[] Files,
+    string? Reason);
+
+public sealed record CallHierarchyItemDto(
+    string Symbol,
+    string Path,
+    string RelativePath,
+    int Line,
+    int Col,
+    int EndLine,
+    int EndCol,
+    string LineText);
+
+public sealed record CallHierarchyResultDto(
+    string? Symbol,
+    string? Kind,
+    CallHierarchyItemDto[] Calls,
+    string? Reason);
+
 /// <summary>
 /// Owns the Roslyn workspace. All requests are serialized through a semaphore
 /// so the mutable Solution snapshot is only touched by one request at a time.
@@ -106,7 +157,12 @@ public sealed class BridgeService
 
     public async Task<object?> HandleRequestAsync(string method, JsonElement p)
     {
-        if (method is "textDocument/codeLens" or "textDocument/references")
+        if (method is "textDocument/codeLens"
+            or "textDocument/references"
+            or "textDocument/prepareRename"
+            or "textDocument/rename"
+            or "textDocument/incomingCalls"
+            or "textDocument/outgoingCalls")
         {
             // Take an immutable snapshot and release the gate so long searches do
             // not block completion or definition requests.
@@ -123,16 +179,40 @@ public sealed class BridgeService
                 _gate.Release();
             }
 
-            if (method == "textDocument/codeLens")
+            return method switch
             {
-                return await CodeLensAsync(snapshot, GetString(p, "path"));
-            }
-            return await ReferencesAsync(
-                snapshot,
-                root,
-                GetString(p, "path"),
-                GetInt(p, "line"),
-                GetInt(p, "character"));
+                "textDocument/codeLens" => await CodeLensAsync(snapshot, GetString(p, "path")),
+                "textDocument/references" => await ReferencesAsync(
+                    snapshot,
+                    root,
+                    GetString(p, "path"),
+                    GetInt(p, "line"),
+                    GetInt(p, "character")),
+                "textDocument/prepareRename" => await PrepareRenameAsync(
+                    snapshot,
+                    GetString(p, "path"),
+                    GetInt(p, "line"),
+                    GetInt(p, "character")),
+                "textDocument/rename" => await RenameAsync(
+                    snapshot,
+                    GetString(p, "path"),
+                    GetInt(p, "line"),
+                    GetInt(p, "character"),
+                    GetString(p, "newName")),
+                "textDocument/incomingCalls" => await IncomingCallsAsync(
+                    snapshot,
+                    root,
+                    GetString(p, "path"),
+                    GetInt(p, "line"),
+                    GetInt(p, "character")),
+                "textDocument/outgoingCalls" => await OutgoingCallsAsync(
+                    snapshot,
+                    root,
+                    GetString(p, "path"),
+                    GetInt(p, "line"),
+                    GetInt(p, "character")),
+                _ => null,
+            };
         }
 
         await _gate.WaitAsync();
@@ -159,6 +239,13 @@ public sealed class BridgeService
                     GetInt(p, "line"),
                     GetInt(p, "character")),
                 "textDocument/formatting" => await FormatDocumentAsync(GetString(p, "path")),
+                "textDocument/cleanup" => await CleanupDocumentAsync(GetString(p, "path")),
+                "textDocument/codeAction" => await CodeActionsAsync(
+                    GetString(p, "path"),
+                    GetInt(p, "line"),
+                    GetInt(p, "character"),
+                    GetInt(p, "endLine"),
+                    GetInt(p, "endCharacter")),
                 "shutdown" => new { ok = true },
                 _ => throw new InvalidOperationException($"Unknown method '{method}'."),
             };
@@ -1140,6 +1227,551 @@ public sealed class BridgeService
             Log($"formatting failed for '{path}': {ex}");
             return new FormatDto(false, false, null, ex.Message);
         }
+    }
+
+    // ------------------------------------------------------------------ cleanup (spec 078)
+
+    private async Task<object> CleanupDocumentAsync(string path)
+    {
+        try
+        {
+            var document = FindDocument(path);
+            if (document is null)
+            {
+                return new FormatDto(false, false, null, "notInWorkspace");
+            }
+
+            var original = await document.GetTextAsync();
+            var working = document;
+
+            // Elimina directivas `using` sin usar reportadas por Roslyn (CS8019).
+            var model = await working.GetSemanticModelAsync();
+            var root = await working.GetSyntaxRootAsync();
+            if (model is not null && root is not null)
+            {
+                var unusedUsings = model.GetDiagnostics()
+                    .Where(d => d.Id == "CS8019")
+                    .Select(d => root.FindNode(d.Location.SourceSpan) as UsingDirectiveSyntax
+                        ?? root.FindNode(d.Location.SourceSpan).FirstAncestorOrSelf<UsingDirectiveSyntax>())
+                    .Where(u => u is not null)
+                    .Cast<UsingDirectiveSyntax>()
+                    .Distinct()
+                    .ToList();
+                if (unusedUsings.Count > 0)
+                {
+                    var newRoot = root.RemoveNodes(unusedUsings, SyntaxRemoveOptions.KeepExteriorTrivia);
+                    if (newRoot is not null)
+                    {
+                        working = working.WithSyntaxRoot(newRoot);
+                    }
+                }
+            }
+
+            var formatted = await Formatter.FormatAsync(
+                working,
+                options: null,
+                cancellationToken: CancellationToken.None);
+            var formattedText = (await formatted.GetTextAsync()).ToString();
+            var changed = !string.Equals(original.ToString(), formattedText, StringComparison.Ordinal);
+            return new FormatDto(true, changed, formattedText, null);
+        }
+        catch (Exception ex)
+        {
+            Log($"cleanup failed for '{path}': {ex.Message}");
+            return new FormatDto(false, false, null, ex.Message);
+        }
+    }
+
+    // ------------------------------------------------------------------ code actions (spec 078)
+
+    private async Task<object> CodeActionsAsync(
+        string path,
+        int startLine,
+        int startCol,
+        int endLine,
+        int endCol)
+    {
+        try
+        {
+            var document = FindDocument(path);
+            if (document is null)
+            {
+                return new CodeActionsResultDto(Array.Empty<CodeActionDto>(), "notInWorkspace");
+            }
+
+            var fullPath = Path.GetFullPath(path);
+            var text = await document.GetTextAsync();
+            var root = await document.GetSyntaxRootAsync();
+            var model = await document.GetSemanticModelAsync();
+            if (root is null || model is null)
+            {
+                return new CodeActionsResultDto(Array.Empty<CodeActionDto>(), null);
+            }
+
+            var actions = new List<CodeActionDto>();
+            var startPos = ClampPosition(text, startLine, startCol);
+            var endPos = ClampPosition(text, endLine, endCol);
+            if (endPos < startPos)
+            {
+                (startPos, endPos) = (endPos, startPos);
+            }
+            var requestSpan = TextSpan.FromBounds(startPos, endPos);
+
+            // 1) Correcciones rápidas basadas en diagnósticos de la línea.
+            var lineRange = text.Lines[Math.Clamp(startLine, 0, Math.Max(0, text.Lines.Count - 1))];
+            var lineDiags = model.GetDiagnostics()
+                .Where(d =>
+                {
+                    var ls = d.Location.GetLineSpan();
+                    return ls.StartLinePosition.Line <= endLine && ls.EndLinePosition.Line >= startLine;
+                })
+                .ToList();
+
+            foreach (var diag in lineDiags)
+            {
+                if (diag.Id == "CS1002")
+                {
+                    var insertPos = text.Lines.GetLinePosition(diag.Location.SourceSpan.End);
+                    actions.Add(new CodeActionDto(
+                        "Add missing ';'",
+                        "quickfix",
+                        new[]
+                        {
+                            new FileEditsDto(fullPath, new[]
+                            {
+                                new TextEditDto(insertPos.Line, insertPos.Character, insertPos.Line, insertPos.Character, ";")
+                            })
+                        }));
+                }
+                else if (diag.Id == "CS8019")
+                {
+                    var usingNode = root.FindNode(diag.Location.SourceSpan) as UsingDirectiveSyntax
+                        ?? root.FindNode(diag.Location.SourceSpan).FirstAncestorOrSelf<UsingDirectiveSyntax>();
+                    if (usingNode is not null)
+                    {
+                        var removeSpan = usingNode.FullSpan;
+                        var s = text.Lines.GetLinePosition(removeSpan.Start);
+                        var e = text.Lines.GetLinePosition(removeSpan.End);
+                        actions.Add(new CodeActionDto(
+                            "Remove unnecessary using",
+                            "quickfix",
+                            new[]
+                            {
+                                new FileEditsDto(fullPath, new[]
+                                {
+                                    new TextEditDto(s.Line, s.Character, e.Line, e.Character, string.Empty)
+                                })
+                            }));
+                    }
+                }
+            }
+
+            // 2) Variable temporal en línea (Inline temporary variable).
+            var token = root.FindToken(startPos);
+            var declarator = token.Parent?.FirstAncestorOrSelf<VariableDeclaratorSyntax>();
+            if (declarator?.Initializer is not null
+                && declarator.Parent is VariableDeclarationSyntax varDecl
+                && varDecl.Variables.Count == 1
+                && varDecl.Parent is LocalDeclarationStatementSyntax localStmt
+                && localStmt.Parent is BlockSyntax block)
+            {
+                if (model.GetDeclaredSymbol(declarator) is ILocalSymbol localSym)
+                {
+                    var refs = block.DescendantNodes()
+                        .OfType<IdentifierNameSyntax>()
+                        .Where(id => id.SpanStart > localStmt.Span.End
+                            && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, localSym))
+                        .ToList();
+                    if (refs.Count == 1)
+                    {
+                        var targetRef = refs[0];
+                        var exprText = declarator.Initializer.Value.ToString();
+                        var stmtSpan = localStmt.FullSpan;
+                        var s1 = text.Lines.GetLinePosition(stmtSpan.Start);
+                        var e1 = text.Lines.GetLinePosition(stmtSpan.End);
+                        var s2 = text.Lines.GetLinePosition(targetRef.SpanStart);
+                        var e2 = text.Lines.GetLinePosition(targetRef.Span.End);
+                        actions.Add(new CodeActionDto(
+                            "Inline temporary variable",
+                            "refactor.inline",
+                            new[]
+                            {
+                                new FileEditsDto(fullPath, new[]
+                                {
+                                    new TextEditDto(s2.Line, s2.Character, e2.Line, e2.Character, exprText),
+                                    new TextEditDto(s1.Line, s1.Character, e1.Line, e1.Character, string.Empty),
+                                })
+                            }));
+                    }
+                }
+            }
+
+            // 3) Extraer método (Extract method…) cuando hay una selección de sentencias.
+            if (!requestSpan.IsEmpty)
+            {
+                var selectedStmts = root.DescendantNodes()
+                    .OfType<StatementSyntax>()
+                    .Where(st => st is not BlockSyntax
+                        && st.SpanStart >= requestSpan.Start - 2
+                        && st.Span.End <= requestSpan.End + 2
+                        && st.Parent is BlockSyntax)
+                    .ToList();
+                var enclosingBlock = selectedStmts.FirstOrDefault()?.Parent as BlockSyntax;
+                var enclosingMethod = enclosingBlock?.FirstAncestorOrSelf<MethodDeclarationSyntax>();
+                if (selectedStmts.Count > 0
+                    && enclosingMethod is not null
+                    && selectedStmts.All(st => st.Parent == enclosingBlock))
+                {
+                    var first = selectedStmts[0];
+                    var last = selectedStmts[^1];
+                    var isStatic = enclosingMethod.Modifiers.Any(SyntaxKind.StaticKeyword);
+                    var indent = GetLeadingWhitespace(text, text.Lines.GetLineFromPosition(first.SpanStart).LineNumber);
+                    var methodIndent = GetLeadingWhitespace(text, text.Lines.GetLineFromPosition(enclosingMethod.SpanStart).LineNumber);
+                    var bodyText = text.GetSubText(TextSpan.FromBounds(first.SpanStart, last.Span.End)).ToString();
+                    var callLine = $"{indent}ExtractedMethod();";
+                    var newMethod =
+                        $"\n\n{methodIndent}private {(isStatic ? "static " : string.Empty)}void ExtractedMethod()\n" +
+                        $"{methodIndent}{{\n" +
+                        $"{indent}{bodyText}\n" +
+                        $"{methodIndent}}}";
+
+                    var callStart = text.Lines.GetLinePosition(first.SpanStart);
+                    var callEnd = text.Lines.GetLinePosition(last.Span.End);
+                    var methodEnd = text.Lines.GetLinePosition(enclosingMethod.Span.End);
+                    actions.Add(new CodeActionDto(
+                        "Extract method…",
+                        "refactor.extract",
+                        new[]
+                        {
+                            new FileEditsDto(fullPath, new[]
+                            {
+                                new TextEditDto(methodEnd.Line, methodEnd.Character, methodEnd.Line, methodEnd.Character, newMethod),
+                                new TextEditDto(callStart.Line, callStart.Character, callEnd.Line, callEnd.Character, callLine.TrimStart()),
+                            })
+                        }));
+                }
+            }
+
+            // Evita duplicados por título.
+            var deduped = actions
+                .GroupBy(a => a.Title, StringComparer.Ordinal)
+                .Select(g => g.First())
+                .ToArray();
+            return new CodeActionsResultDto(deduped, null);
+        }
+        catch (Exception ex)
+        {
+            Log($"codeAction failed for '{path}': {ex.Message}");
+            return new CodeActionsResultDto(Array.Empty<CodeActionDto>(), ex.Message);
+        }
+    }
+
+    // ------------------------------------------------------------------ rename (spec 078)
+
+    private async Task<object> PrepareRenameAsync(
+        Solution? snapshot,
+        string path,
+        int line,
+        int col)
+    {
+        if (snapshot is null)
+        {
+            return new PrepareRenameDto(false, 0, 0, 0, 0, null, "noWorkspace");
+        }
+        try
+        {
+            var document = FindDocument(snapshot, path);
+            if (document is null)
+            {
+                return new PrepareRenameDto(false, 0, 0, 0, 0, null, "notInWorkspace");
+            }
+            var text = await document.GetTextAsync();
+            var pos = ClampPosition(text, line, col);
+            var symbol = await SymbolFinder.FindSymbolAtPositionAsync(document, pos);
+            if (symbol is null)
+            {
+                return new PrepareRenameDto(false, 0, 0, 0, 0, null, "No hay ningún símbolo renombrable en el cursor");
+            }
+            if (!symbol.Locations.Any(l => l.IsInSource))
+            {
+                return new PrepareRenameDto(false, 0, 0, 0, 0, null, "El símbolo está definido en metadatos");
+            }
+            var root = await document.GetSyntaxRootAsync();
+            if (root is null)
+            {
+                return new PrepareRenameDto(false, 0, 0, 0, 0, null, "No se pudo leer el árbol sintáctico");
+            }
+            var token = root.FindToken(pos);
+            var ls = text.Lines.GetLinePositionSpan(token.Span);
+            return new PrepareRenameDto(
+                true,
+                ls.Start.Line,
+                ls.Start.Character,
+                ls.End.Line,
+                ls.End.Character,
+                symbol.Name,
+                null);
+        }
+        catch (Exception ex)
+        {
+            Log($"prepareRename failed for '{path}': {ex.Message}");
+            return new PrepareRenameDto(false, 0, 0, 0, 0, null, ex.Message);
+        }
+    }
+
+    private async Task<object> RenameAsync(
+        Solution? snapshot,
+        string path,
+        int line,
+        int col,
+        string newName)
+    {
+        if (snapshot is null)
+        {
+            return new RenameResultDto(false, Array.Empty<FileEditsDto>(), "noWorkspace");
+        }
+        if (string.IsNullOrWhiteSpace(newName))
+        {
+            return new RenameResultDto(false, Array.Empty<FileEditsDto>(), "El nuevo nombre no puede estar vacío");
+        }
+        try
+        {
+            var document = FindDocument(snapshot, path);
+            if (document is null)
+            {
+                return new RenameResultDto(false, Array.Empty<FileEditsDto>(), "notInWorkspace");
+            }
+            var text = await document.GetTextAsync();
+            var pos = ClampPosition(text, line, col);
+            var symbol = await SymbolFinder.FindSymbolAtPositionAsync(document, pos);
+            if (symbol is null || !symbol.Locations.Any(l => l.IsInSource))
+            {
+                return new RenameResultDto(false, Array.Empty<FileEditsDto>(), "No se puede renombrar este símbolo");
+            }
+
+            var updatedSolution = await Renamer.RenameSymbolAsync(
+                snapshot,
+                symbol,
+                new SymbolRenameOptions(),
+                newName.Trim());
+            var changes = updatedSolution.GetChanges(snapshot);
+            var files = new List<FileEditsDto>();
+            foreach (var projChanges in changes.GetProjectChanges())
+            {
+                foreach (var docId in projChanges.GetChangedDocuments())
+                {
+                    var oldDoc = snapshot.GetDocument(docId);
+                    var newDoc = updatedSolution.GetDocument(docId);
+                    if (oldDoc?.FilePath is null || newDoc is null)
+                    {
+                        continue;
+                    }
+                    var oldText = await oldDoc.GetTextAsync();
+                    var textChanges = await newDoc.GetTextChangesAsync(oldDoc);
+                    var edits = textChanges
+                        .OrderByDescending(c => c.Span.Start)
+                        .Select(c =>
+                        {
+                            var s = oldText.Lines.GetLinePosition(c.Span.Start);
+                            var e = oldText.Lines.GetLinePosition(c.Span.End);
+                            return new TextEditDto(s.Line, s.Character, e.Line, e.Character, c.NewText ?? string.Empty);
+                        })
+                        .ToArray();
+                    if (edits.Length > 0)
+                    {
+                        files.Add(new FileEditsDto(Path.GetFullPath(oldDoc.FilePath), edits));
+                    }
+                }
+            }
+
+            return new RenameResultDto(true, files.ToArray(), null);
+        }
+        catch (Exception ex)
+        {
+            Log($"rename failed for '{path}': {ex.Message}");
+            return new RenameResultDto(false, Array.Empty<FileEditsDto>(), ex.Message);
+        }
+    }
+
+    // ------------------------------------------------------------------ call hierarchy (spec 078)
+
+    private async Task<object> IncomingCallsAsync(
+        Solution? snapshot,
+        string? root,
+        string path,
+        int line,
+        int col)
+    {
+        if (snapshot is null)
+        {
+            return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), "noWorkspace");
+        }
+        try
+        {
+            var document = FindDocument(snapshot, path);
+            if (document is null)
+            {
+                return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), "notInWorkspace");
+            }
+            var text = await document.GetTextAsync();
+            var pos = ClampPosition(text, line, col);
+            var symbol = await SymbolFinder.FindSymbolAtPositionAsync(document, pos);
+            if (symbol is null)
+            {
+                return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), "noSymbol");
+            }
+            var callers = await SymbolFinder.FindCallersAsync(symbol, snapshot);
+            var items = new List<CallHierarchyItemDto>();
+            foreach (var caller in callers)
+            {
+                if (!caller.IsDirect)
+                {
+                    continue;
+                }
+                foreach (var loc in caller.Locations)
+                {
+                    if (!loc.IsInSource || loc.SourceTree?.FilePath is null)
+                    {
+                        continue;
+                    }
+                    var refPath = Path.GetFullPath(loc.SourceTree.FilePath);
+                    var refText = await loc.SourceTree.GetTextAsync();
+                    var span = loc.GetLineSpan();
+                    var rLine = span.StartLinePosition.Line;
+                    var lineText = rLine >= 0 && rLine < refText.Lines.Count
+                        ? refText.Lines[rLine].ToString().Trim()
+                        : string.Empty;
+                    items.Add(new CallHierarchyItemDto(
+                        caller.CallingSymbol.Name,
+                        refPath,
+                        RelativePathOf(root, refPath),
+                        rLine,
+                        span.StartLinePosition.Character,
+                        span.EndLinePosition.Line,
+                        span.EndLinePosition.Character,
+                        lineText));
+                    if (items.Count >= MaxReferences)
+                    {
+                        break;
+                    }
+                }
+                if (items.Count >= MaxReferences)
+                {
+                    break;
+                }
+            }
+            return new CallHierarchyResultDto(symbol.Name, KindOf(symbol), items.ToArray(), null);
+        }
+        catch (Exception ex)
+        {
+            Log($"incomingCalls failed for '{path}': {ex.Message}");
+            return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), ex.Message);
+        }
+    }
+
+    private async Task<object> OutgoingCallsAsync(
+        Solution? snapshot,
+        string? root,
+        string path,
+        int line,
+        int col)
+    {
+        if (snapshot is null)
+        {
+            return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), "noWorkspace");
+        }
+        try
+        {
+            var document = FindDocument(snapshot, path);
+            if (document is null)
+            {
+                return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), "notInWorkspace");
+            }
+            var text = await document.GetTextAsync();
+            var pos = ClampPosition(text, line, col);
+            var symbol = await SymbolFinder.FindSymbolAtPositionAsync(document, pos);
+            if (symbol is null)
+            {
+                return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), "noSymbol");
+            }
+
+            var items = new List<CallHierarchyItemDto>();
+            foreach (var syntaxRef in symbol.DeclaringSyntaxReferences)
+            {
+                var node = await syntaxRef.GetSyntaxAsync();
+                var declDoc = snapshot.GetDocument(syntaxRef.SyntaxTree);
+                if (declDoc?.FilePath is null)
+                {
+                    continue;
+                }
+                var declModel = await declDoc.GetSemanticModelAsync();
+                if (declModel is null)
+                {
+                    continue;
+                }
+                var declText = await declDoc.GetTextAsync();
+                var declPath = Path.GetFullPath(declDoc.FilePath);
+                foreach (var call in node.DescendantNodes().Where(n =>
+                    n is InvocationExpressionSyntax or ObjectCreationExpressionSyntax))
+                {
+                    var callee = declModel.GetSymbolInfo(call).Symbol;
+                    if (callee is null)
+                    {
+                        continue;
+                    }
+                    var span = call.GetLocation().GetLineSpan();
+                    var cLine = span.StartLinePosition.Line;
+                    var lineText = cLine >= 0 && cLine < declText.Lines.Count
+                        ? declText.Lines[cLine].ToString().Trim()
+                        : string.Empty;
+                    items.Add(new CallHierarchyItemDto(
+                        callee.Name,
+                        declPath,
+                        RelativePathOf(root, declPath),
+                        cLine,
+                        span.StartLinePosition.Character,
+                        span.EndLinePosition.Line,
+                        span.EndLinePosition.Character,
+                        lineText));
+                    if (items.Count >= MaxReferences)
+                    {
+                        break;
+                    }
+                }
+            }
+            return new CallHierarchyResultDto(symbol.Name, KindOf(symbol), items.ToArray(), null);
+        }
+        catch (Exception ex)
+        {
+            Log($"outgoingCalls failed for '{path}': {ex.Message}");
+            return new CallHierarchyResultDto(null, null, Array.Empty<CallHierarchyItemDto>(), ex.Message);
+        }
+    }
+
+    private static int ClampPosition(SourceText text, int line, int col)
+    {
+        if (text.Lines.Count == 0)
+        {
+            return 0;
+        }
+        var clampedLine = Math.Clamp(line, 0, text.Lines.Count - 1);
+        var lineSpan = text.Lines[clampedLine];
+        return Math.Clamp(lineSpan.Start + Math.Max(0, col), lineSpan.Start, lineSpan.End);
+    }
+
+    private static string GetLeadingWhitespace(SourceText text, int lineIndex)
+    {
+        if (lineIndex < 0 || lineIndex >= text.Lines.Count)
+        {
+            return string.Empty;
+        }
+        var lineStr = text.Lines[lineIndex].ToString();
+        var len = 0;
+        while (len < lineStr.Length && (lineStr[len] == ' ' || lineStr[len] == '\t'))
+        {
+            len++;
+        }
+        return lineStr[..len];
     }
 
     // ------------------------------------------------------------------ json helpers
