@@ -401,6 +401,27 @@ struct CompletionState {
 
 // ---------------------------------------------------------------------- App
 
+/// Estado visual naranja de ejecución o depuración (spec 080, FR-003).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunIndicator {
+    #[default]
+    Idle,
+    Running,
+    Debugging,
+}
+
+/// Decide el modo naranja a partir de la sesión de depuración y del trabajo
+/// `Run` activo; la depuración tiene prioridad (spec 080, FR-003).
+pub fn run_indicator_state(debugging: bool, run_active: bool) -> RunIndicator {
+    if debugging {
+        RunIndicator::Debugging
+    } else if run_active {
+        RunIndicator::Running
+    } else {
+        RunIndicator::Idle
+    }
+}
+
 pub struct App {
     view: View,
     last_view: View,
@@ -541,6 +562,8 @@ pub struct App {
     dotnet_check_job: Option<std::thread::JoinHandle<DotnetStatus>>,
     // Tema y publicación (spec 079).
     theme: theme::Theme,
+    /// Modo naranja de ejecución o depuración (spec 080).
+    run_indicator: RunIndicator,
     publish_project_dir: Option<PathBuf>,
     publish_buffer: String,
     publish_output: Option<PathBuf>,
@@ -687,6 +710,7 @@ impl App {
             dotnet_status: DotnetStatus::Checking,
             dotnet_check_job: None,
             theme: initial_theme,
+            run_indicator: RunIndicator::Idle,
             publish_project_dir: None,
             publish_buffer: String::new(),
             publish_output: None,
@@ -2556,6 +2580,7 @@ impl App {
         self.publish_project_dir = None;
         self.publish_buffer.clear();
         self.publish_output = None;
+        self.run_indicator = RunIndicator::Idle;
         self.audit_job = None;
         self.audit_buffer.clear();
         self.explorer = ExplorerState::default();
@@ -6960,6 +6985,10 @@ impl eframe::App for App {
             }
         } else {
             self.poll_debugger(ctx);
+            self.run_indicator = run_indicator_state(
+                self.debugger.is_some(),
+                self.runner.is_kind_active(JobKind::Run),
+            );
             if let Some((path, line)) = self.debug_open_frame.take() {
                 self.jump_to_debug_frame(path, line, ctx);
             }
@@ -7385,8 +7414,38 @@ impl App {
             }
             None => false,
         };
+        let running = self.run_indicator != RunIndicator::Idle;
+        let pal = theme::current();
+        let bar_bg = if running { pal.run_status_bg } else { pal.status_bg };
+        let bar_border = if running {
+            pal.run_status_border
+        } else {
+            pal.border_soft
+        };
+        let bar_text = if running { pal.run_status_text } else { pal.text };
+        let bar_dim = if running {
+            pal.run_status_dim
+        } else {
+            pal.text_dim
+        };
+        let bar_hover = if running {
+            pal.run_status_text
+        } else {
+            pal.text_bright
+        };
         let status_text = if let Some(session) = self.debugger.as_ref() {
             format!("Depurando: {}", session.project_name)
+        } else if self.run_indicator == RunIndicator::Running {
+            let name = self
+                .startup_project_info()
+                .map(|project| project.name)
+                .or_else(|| {
+                    jobs.iter()
+                        .find(|(_, kind, _)| *kind == JobKind::Run)
+                        .map(|(_, _, label)| label.clone())
+                })
+                .unwrap_or_else(|| "Proyecto".to_string());
+            format!("Ejecutando: {name}")
         } else if busy || transient {
             self.status.clone()
         } else {
@@ -7399,9 +7458,9 @@ impl App {
             .exact_height(26.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::current().status_bg)
+                    .fill(bar_bg)
                     .inner_margin(egui::Margin::symmetric(10, 3))
-                    .stroke(Stroke::new(1.0_f32, theme::current().border_soft)),
+                    .stroke(Stroke::new(1.0_f32, bar_border)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -7418,15 +7477,26 @@ impl App {
                     ui.label(
                         RichText::new(&status_text)
                             .size(11.5)
-                            .color(theme::current().text),
+                            .color(bar_text),
                     );
                     for (id, _kind, label) in &jobs {
                         ui.label(
                             RichText::new(format!("● {label}"))
                                 .size(11.0)
-                                .color(theme::current().accent_yellow),
+                                .color(if running { bar_text } else { pal.accent_yellow }),
                         );
-                        if icons::small_button(ui, Icon::Close, "Cancelar proceso", true).clicked() {
+                        let cancel = if running {
+                            status_icon_button(
+                                ui,
+                                Icon::Close,
+                                "Cancelar proceso",
+                                bar_text,
+                                pal.run_status_border,
+                            )
+                        } else {
+                            icons::small_button(ui, Icon::Close, "Cancelar proceso", true)
+                        };
+                        if cancel.clicked() {
                             stop_job = Some(*id);
                         }
                     }
@@ -7436,7 +7506,7 @@ impl App {
                                 egui::Button::new(
                                     RichText::new("Abrir carpeta")
                                         .size(11.0)
-                                        .color(theme::current().text_dim),
+                                        .color(bar_dim),
                                 )
                                 .frame(false),
                             )
@@ -7461,7 +7531,7 @@ impl App {
                                         egui::Label::new(
                                             RichText::new(text)
                                                 .size(11.0)
-                                                .color(theme::current().text),
+                                                .color(bar_text),
                                         )
                                         .sense(Sense::click()),
                                     )
@@ -7470,7 +7540,18 @@ impl App {
                                 if resp.clicked() {
                                     open_git = true;
                                 }
-                                if icons::small_button(ui, Icon::Git, "Git", true).clicked() {
+                                let git_button = if running {
+                                    status_icon_button(
+                                        ui,
+                                        Icon::Git,
+                                        "Git",
+                                        bar_text,
+                                        pal.run_status_border,
+                                    )
+                                } else {
+                                    icons::small_button(ui, Icon::Git, "Git", true)
+                                };
+                                if git_button.clicked() {
                                     open_git = true;
                                 }
                             }
@@ -7481,6 +7562,8 @@ impl App {
                                     "Seleccionar repositorio",
                                     Icon::ChevronDown,
                                     "Abrir el panel de Git o seleccionar un repositorio",
+                                    bar_dim,
+                                    bar_hover,
                                 ) {
                                     git_select = true;
                                 }
@@ -7490,6 +7573,8 @@ impl App {
                                     "Agregar al control de código fuente",
                                     Icon::ChevronUp,
                                     "Inicializar un repositorio Git en esta carpeta",
+                                    bar_dim,
+                                    bar_hover,
                                 ) {
                                     git_init = true;
                                 }
@@ -7865,11 +7950,13 @@ impl App {
         actions: &mut Vec<UiAction>,
         editor_out: &mut Option<editor::EditorOutput>,
     ) {
+        let run_active = self.run_indicator != RunIndicator::Idle;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::current().editor_bg))
             .show(ctx, |ui| {
                 if self.docs.is_empty() {
                     self.show_empty_state(ui, actions);
+                    paint_run_frame(ui, run_active);
                     return;
                 }
 
@@ -8188,6 +8275,7 @@ impl App {
 
                 if self.docs.is_empty() {
                     self.show_empty_state(ui, actions);
+                    paint_run_frame(ui, run_active);
                     return;
                 }
 
@@ -8347,6 +8435,7 @@ impl App {
                     self.scroll_to_cursor = false;
                     *editor_out = Some(out);
                 }
+                paint_run_frame(ui, run_active);
             });
     }
 
@@ -11656,6 +11745,44 @@ fn bottom_tab_label(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Res
     resp
 }
 
+/// Botón de icono de la barra de estado con color explícito para el modo
+/// naranja de ejecución y depuración (spec 080, FR-002).
+fn status_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    tooltip: &str,
+    color: Color32,
+    hover_bg: Color32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, hover_bg);
+    }
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(12.0)),
+        icon,
+        color,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+}
+
+/// Marco naranja de 2 px alrededor del contenedor del editor mientras el
+/// proyecto se ejecuta o se depura (spec 080, FR-001).
+fn paint_run_frame(ui: &egui::Ui, active: bool) {
+    if !active {
+        return;
+    }
+    ui.painter().rect_stroke(
+        ui.max_rect().shrink(1.0),
+        egui::CornerRadius::ZERO,
+        Stroke::new(2.0_f32, theme::current().run_frame),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Enlace de la barra de estado con icono a la izquierda y flecha a la derecha.
 fn status_link(
     ui: &mut egui::Ui,
@@ -11663,6 +11790,8 @@ fn status_link(
     label: &str,
     trailing: Icon,
     tooltip: &str,
+    color: Color32,
+    hover_color: Color32,
 ) -> bool {
     let font = FontId::proportional(11.0);
     let text_w = ui.fonts(|f| {
@@ -11677,9 +11806,9 @@ fn status_link(
     let width = icon_w + gap + text_w + gap + trailing_w;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let color = if response.hovered() {
-        theme::current().text_bright
+        hover_color
     } else {
-        theme::current().text_dim
+        color
     };
     icons::paint(
         ui.painter(),
@@ -13623,5 +13752,24 @@ EndProject\r\n";
             "mundo"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod spec_080_tests {
+    use super::*;
+
+    #[test]
+    fn run_indicator_state_priorities() {
+        assert_eq!(
+            run_indicator_state(true, true),
+            RunIndicator::Debugging
+        );
+        assert_eq!(
+            run_indicator_state(true, false),
+            RunIndicator::Debugging
+        );
+        assert_eq!(run_indicator_state(false, true), RunIndicator::Running);
+        assert_eq!(run_indicator_state(false, false), RunIndicator::Idle);
     }
 }

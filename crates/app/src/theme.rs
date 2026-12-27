@@ -137,6 +137,16 @@ pub struct Palette {
     pub guide: Color32,
     /// Cuadro del cursor cuando el editor no tiene el foco.
     pub caret_inactive: Color32,
+    /// Marco del editor mientras el proyecto se ejecuta o se depura (spec 080).
+    pub run_frame: Color32,
+    /// Fondo de la barra de estado en ejecución o depuración (spec 080).
+    pub run_status_bg: Color32,
+    /// Borde de la barra de estado en ejecución o depuración (spec 080).
+    pub run_status_border: Color32,
+    /// Texto e iconos principales de la barra en ejecución o depuración (spec 080).
+    pub run_status_text: Color32,
+    /// Texto secundario de la barra en ejecución o depuración (spec 080).
+    pub run_status_dim: Color32,
 }
 
 fn dark_palette() -> Palette {
@@ -229,6 +239,12 @@ fn dark_palette() -> Palette {
         widget_inactive_bg: Color32::from_rgb(0x2A, 0x2A, 0x2A),
         guide: Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x66),
         caret_inactive: Color32::from_rgb(0x6A, 0x6A, 0x6A),
+
+        run_frame: Color32::from_rgb(0xD9, 0x77, 0x06),
+        run_status_bg: Color32::from_rgb(0xD9, 0x77, 0x06),
+        run_status_border: Color32::from_rgb(0xB4, 0x53, 0x09),
+        run_status_text: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        run_status_dim: Color32::from_rgb(0xFF, 0xF3, 0xE0),
     }
 }
 
@@ -322,6 +338,12 @@ fn light_palette() -> Palette {
         widget_inactive_bg: Color32::from_rgb(0xEC, 0xEC, 0xEF),
         guide: Color32::from_rgba_unmultiplied(0x88, 0x88, 0x88, 0x40),
         caret_inactive: Color32::from_rgb(0x9A, 0x9A, 0xA5),
+
+        run_frame: Color32::from_rgb(0xE8, 0x91, 0x2D),
+        run_status_bg: Color32::from_rgb(0xE8, 0x91, 0x2D),
+        run_status_border: Color32::from_rgb(0xB4, 0x53, 0x09),
+        run_status_text: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        run_status_dim: Color32::from_rgb(0xFF, 0xF3, 0xE0),
     }
 }
 
@@ -703,6 +725,23 @@ mod tests {
         assert_eq!(current().text_dim, Color32::from_rgb(0x5A, 0x5A, 0x63));
         assert_eq!(current().accent, Color32::from_rgb(0x44, 0x34, 0x79));
         assert_eq!(current().border, Color32::from_rgb(0xC8, 0xC8, 0xCF));
+        set_theme(Theme::Dark);
+    }
+
+    #[test]
+    fn palettes_use_spec_080_run_colors() {
+        set_theme(Theme::Dark);
+        assert_eq!(current().run_frame, Color32::from_rgb(0xD9, 0x77, 0x06));
+        assert_eq!(current().run_status_bg, Color32::from_rgb(0xD9, 0x77, 0x06));
+        assert_eq!(current().run_status_border, Color32::from_rgb(0xB4, 0x53, 0x09));
+        assert_eq!(current().run_status_text, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(current().run_status_dim, Color32::from_rgb(0xFF, 0xF3, 0xE0));
+        set_theme(Theme::Light);
+        assert_eq!(current().run_frame, Color32::from_rgb(0xE8, 0x91, 0x2D));
+        assert_eq!(current().run_status_bg, Color32::from_rgb(0xE8, 0x91, 0x2D));
+        assert_eq!(current().run_status_border, Color32::from_rgb(0xB4, 0x53, 0x09));
+        assert_eq!(current().run_status_text, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(current().run_status_dim, Color32::from_rgb(0xFF, 0xF3, 0xE0));
         set_theme(Theme::Dark);
     }
 
