@@ -1,6 +1,6 @@
 # Especificación 081 — Instaladores en GitHub Releases y fuera de Git
 
-- **Estado:** Implementada (pendiente de publicar la versión)
+- **Estado:** Verificada
 - **Fecha:** 2026-12-27
 - **Ámbito:** `scripts/publish-release.ps1`, `scripts/publish-release.sh`,
   `.gitignore`, `installers/`, `updates/README.md`, `README.md`, `AGENTS.md`,

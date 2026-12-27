@@ -1,7 +1,7 @@
 # Plan técnico 081 — Instaladores en GitHub Releases y fuera de Git
 
 - **Especificación:** `specs/081-instaladores-en-github-releases/spec.md`
-- **Estado:** Implementada (pendiente de publicar la versión)
+- **Estado:** Verificada
 
 ## 1. Resumen del enfoque
 
