@@ -4,7 +4,7 @@
 //! (from tree-sitter runs), selection, diagnostics squiggles and the caret.
 //! Editing semantics (undo, selection, navigation) live in `vcs-core`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{
     self, Align2, Color32, Event, FontId, Pos2, Rect, Sense, Stroke, TextFormat, Vec2,
@@ -29,7 +29,11 @@ pub const FONT_SIZE: f32 = 15.0;
 const TAB_WIDTH: usize = 4;
 const PAD_Y: f32 = 8.0;
 const TEXT_PAD_LEFT: f32 = 6.0;
-const GUTTER_EXTRA: f32 = 26.0;
+const GUTTER_EXTRA: f32 = 34.0;
+/// Color del círculo de punto de interrupción y su fondo tenue (spec 077).
+const BREAKPOINT_COLOR: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
+/// Resaltado de la línea detenida por el depurador (spec 077, FR-003).
+const DEBUG_STOPPED_ARROW: Color32 = Color32::from_rgb(0xFB, 0xBF, 0x24);
 /// Alto de una fila de CodeLens respecto a la altura de una fila de código.
 const LENS_SCALE: f32 = 0.8;
 const LENS_FONT_SIZE: f32 = 12.0;
@@ -65,6 +69,33 @@ pub struct EditorOutput {
     pub editor_rect: Option<Rect>,
     /// Ctrl+clic sobre un símbolo: abrir su definición.
     pub definition_request: bool,
+    /// Línea 0-based en la que el usuario pulsó el canalón para alternar un
+    /// punto de interrupción (spec 077, FR-002).
+    pub toggle_breakpoint: Option<usize>,
+    /// Identificador bajo el puntero cuando el depurador está detenido, para
+    /// solicitar `evaluate` (spec 077, FR-005).
+    pub hovered_debug_word: Option<String>,
+    /// Expresión añadida a inspecciones desde el menú contextual (FR-005).
+    pub add_watch: Option<String>,
+}
+
+/// Estado de depuración que `editor::show` necesita pintar (spec 077).
+#[derive(Clone, Copy)]
+pub struct DebugEditorState<'a> {
+    pub breakpoints: &'a BTreeSet<usize>,
+    pub stopped_line: Option<usize>,
+    pub is_stopped: bool,
+    pub hover_value: Option<(&'a str, &'a str)>,
+}
+
+/// Determina qué línea 0-based corresponde a una coordenada `y` del canalón
+/// (función pura y testeable, spec 077).
+pub fn gutter_hit(y: f32, text_y: f32, row_h: f32, row_map: &RowMap) -> Option<usize> {
+    let row = row_map.row_at_y(y - text_y, row_h)?;
+    match row_map.kind(row) {
+        RowKind::Line(line) => Some(line),
+        RowKind::Lens(_) => None,
+    }
 }
 
 /// Texto visible de una lente de referencias.
@@ -192,6 +223,7 @@ pub fn show(
     current_match: Option<(usize, usize)>,
     popup_active: bool,
     scroll_to_cursor: bool,
+    debug_state: DebugEditorState<'_>,
 ) -> EditorOutput {
     let font_id = FontId::monospace(FONT_SIZE);
     let row_h = ui.fonts(|f| f.row_height(&font_id)) + 3.0;
@@ -293,6 +325,38 @@ pub fn show(
             let mut lens_clicked: Option<usize> = None;
             let mut lens_anchor: Option<Pos2> = None;
             let mut definition_request = false;
+            let mut toggle_breakpoint: Option<usize> = None;
+            let mut add_watch: Option<String> = None;
+            let gutter_right = rect.min.x + gutter_w;
+            let gutter_line_at = |pos: Pos2| -> Option<usize> {
+                if pos.x >= rect.min.x && pos.x <= gutter_right {
+                    gutter_hit(pos.y, text_y, row_h, &row_map)
+                } else {
+                    None
+                }
+            };
+            if let Some(pos) = response.hover_pos() {
+                if gutter_line_at(pos).is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+            let hovered_debug_word = if debug_state.is_stopped {
+                response.hover_pos().and_then(|pos| {
+                    if pos.x < text_x - 2.0 || lens_at(pos).is_some() {
+                        return None;
+                    }
+                    let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
+                    let (start, end) = word_at(doc, idx)?;
+                    let word: String = doc.rope().slice(start..end).chars().collect();
+                    if word.is_empty() {
+                        None
+                    } else {
+                        Some(word)
+                    }
+                })
+            } else {
+                None
+            };
             if response.double_clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
                     if lens_at(pos).is_none() {
@@ -322,7 +386,9 @@ pub fn show(
                 }
             } else if response.clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    if let Some((line, count)) = lens_at(pos) {
+                    if let Some(bp_line) = gutter_line_at(pos) {
+                        toggle_breakpoint = Some(bp_line);
+                    } else if let Some((line, count)) = lens_at(pos) {
                         if count > 0 {
                             lens_clicked = Some(line);
                             lens_anchor = Some(Pos2::new(
@@ -348,6 +414,58 @@ pub fn show(
                     }
                 }
             }
+
+            // Menú contextual del canalón (quitar punto) o del texto en pausa
+            // (agregar inspección, spec 077 FR-002/FR-005).
+            let right_click_pos = ui.input(|i| {
+                if i.pointer.secondary_clicked() {
+                    i.pointer.interact_pos()
+                } else {
+                    None
+                }
+            });
+            if let Some(pos) = right_click_pos {
+                let ctx_id = egui::Id::new("vcs_editor_ctx_pos");
+                ui.ctx().data_mut(|d| d.insert_temp(ctx_id, pos));
+            }
+            response.context_menu(|ui| {
+                let ctx_id = egui::Id::new("vcs_editor_ctx_pos");
+                let pos = ui.ctx().data(|d| d.get_temp::<Pos2>(ctx_id));
+                let mut shown = false;
+                if let Some(pos) = pos {
+                    if let Some(bp_line) = gutter_line_at(pos) {
+                        let label = if debug_state.breakpoints.contains(&bp_line) {
+                            "Quitar punto de interrupción"
+                        } else {
+                            "Insertar punto de interrupción"
+                        };
+                        if ui.button(label).clicked() {
+                            toggle_breakpoint = Some(bp_line);
+                            ui.close_menu();
+                        }
+                        shown = true;
+                    } else if debug_state.is_stopped && pos.x >= text_x - 2.0 {
+                        let idx = hit_test(doc, &row_map, pos, text_x, text_y, row_h, char_w);
+                        if let Some((start, end)) = word_at(doc, idx) {
+                            let word: String = doc.rope().slice(start..end).chars().collect();
+                            if !word.is_empty() {
+                                if ui.button(format!("Agregar inspección: {word}")).clicked() {
+                                    add_watch = Some(word);
+                                    ui.close_menu();
+                                }
+                                shown = true;
+                            }
+                        }
+                    }
+                }
+                if !shown {
+                    ui.label(
+                        egui::RichText::new("Sin acciones contextuales aquí")
+                            .size(11.5)
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+            });
 
             // ---------------------------------------------------------- keyboard
             let mut text_changed = false;
@@ -681,6 +799,31 @@ pub fn show(
                 );
             }
 
+            // Resaltado tenue en líneas con punto de interrupción y resaltado
+            // naranja en la línea donde está detenido el depurador (spec 077).
+            for &(_, line) in &visible_lines {
+                let y = text_y + row_map.y_of_line(line, row_h);
+                if debug_state.stopped_line == Some(line) {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(rect.min.x, y),
+                            Pos2::new(rect.max.x, y + row_h),
+                        ),
+                        0.0,
+                        Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 0x38),
+                    );
+                } else if debug_state.breakpoints.contains(&line) {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(rect.min.x, y),
+                            Pos2::new(rect.max.x, y + row_h),
+                        ),
+                        0.0,
+                        Color32::from_rgba_unmultiplied(0xE5, 0x39, 0x35, 0x1E),
+                    );
+                }
+            }
+
             // Resaltado de las coincidencias del buscador flotante.
             if !matches.is_empty() {
                 for &(start, end) in matches {
@@ -822,6 +965,24 @@ pub fn show(
                     }
                     let galley = ui.fonts(|f| f.layout_job(job));
                     painter.galley(Pos2::new(text_x, y), galley, COL_TEXT);
+                }
+
+                // Breakpoint circle / stopped execution marker in gutter.
+                let cy = y + row_h * 0.5;
+                let cx = rect.min.x + 10.0;
+                if debug_state.breakpoints.contains(&line) {
+                    painter.circle_filled(Pos2::new(cx, cy), 5.0, BREAKPOINT_COLOR);
+                }
+                if debug_state.stopped_line == Some(line) {
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(cx - 3.5, cy - 4.0),
+                            Pos2::new(cx + 4.5, cy),
+                            Pos2::new(cx - 3.5, cy + 4.0),
+                        ],
+                        DEBUG_STOPPED_ARROW,
+                        Stroke::NONE,
+                    ));
                 }
 
                 // Line number (right aligned inside the gutter).
@@ -988,6 +1149,38 @@ pub fn show(
             out.lens_hovered = hovered_lens.map(|(_, count)| count > 0).unwrap_or(false);
             out.lens_anchor = lens_anchor;
             out.definition_request = definition_request;
+            out.toggle_breakpoint = toggle_breakpoint;
+            out.hovered_debug_word = hovered_debug_word.clone();
+            out.add_watch = add_watch;
+
+            // Ayuda emergente con el valor evaluado al pasar el puntero sobre
+            // un identificador mientras el depurador está detenido (FR-005).
+            if debug_state.is_stopped {
+                if let (Some(word), Some((cached_word, value))) =
+                    (&hovered_debug_word, debug_state.hover_value)
+                {
+                    if word == cached_word {
+                        if let Some(pos) = response.hover_pos() {
+                            egui::Area::new(egui::Id::new("vcs_debug_hover_tip"))
+                                .order(egui::Order::Tooltip)
+                                .fixed_pos(pos + Vec2::new(14.0, 14.0))
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style())
+                                        .fill(theme::PANEL_BG)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SOFT))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!("{word} = {value}"))
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(theme::TEXT),
+                                            );
+                                        });
+                                });
+                        }
+                    }
+                }
+            }
             out.cursor_line_bottom = Some(Pos2::new(
                 text_x,
                 text_y + row_map.y_of_line(cursor_line, row_h) + row_h,
@@ -1170,5 +1363,20 @@ mod tests {
         assert_eq!(map.row_at_y(40.0, row_h), Some(2));
         assert_eq!(map.row_at_y(60.0, row_h), Some(3));
         assert!((map.height_of_row(1, row_h) - 16.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn gutter_hit_maps_code_rows_and_skips_lens_rows() {
+        let mut lenses = BTreeMap::new();
+        lenses.insert(1, 2);
+        let map = RowMap::build(3, &lenses);
+        let row_h = 20.0;
+        let text_y = 10.0;
+        // Fila 0 = línea 0 (10..30), fila 1 = lente 1 (30..46),
+        // fila 2 = línea 1 (46..66), fila 3 = línea 2 (66..86).
+        assert_eq!(gutter_hit(20.0, text_y, row_h, &map), Some(0));
+        assert_eq!(gutter_hit(38.0, text_y, row_h, &map), None);
+        assert_eq!(gutter_hit(56.0, text_y, row_h, &map), Some(1));
+        assert_eq!(gutter_hit(76.0, text_y, row_h, &map), Some(2));
     }
 }

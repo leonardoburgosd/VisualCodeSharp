@@ -1,7 +1,7 @@
 # Plan técnico 077 — Depuración con DAP (puntos de interrupción, inspección) y Hot Reload
 
 - **Especificación:** `specs/077-depuracion-dap-hot-reload/spec.md`
-- **Estado:** Borrador
+- **Estado:** Implementada
 
 ## 1. Resumen del enfoque
 

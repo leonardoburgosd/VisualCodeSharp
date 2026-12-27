@@ -3,6 +3,7 @@
 mod about;
 mod app;
 mod chat;
+mod debugger;
 mod desktop;
 mod editor;
 mod explorer;

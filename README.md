@@ -2,7 +2,7 @@
 
 IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
-Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.21.0**.
+Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.22.0**.
 
 ## Lo que ya funciona
 
@@ -45,6 +45,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 ### Compilar, ejecutar y proyectos
 - **Compilar** (`Ctrl+Shift+B`), **Recompilar**, **Limpiar** y **Prueba** desde el menú Compilar/Prueba.
 - **Ejecutar** (`F5` o `Ctrl+F5`): guarda, compila y ejecuta el proyecto de inicio encadenando trabajos en segundo plano; **Detener** (`Shift+F5`) mata el árbol de procesos. La ejecución se adapta al tipo de proyecto: los proyectos de consola se abren en una consola del sistema (en Linux, en un emulador de terminal); las API y apps web inician el servidor y abren el navegador en la documentación detectada (`launchUrl`, `/swagger`, `/scalar/v1` u `/openapi/v1.json`) o en la URL raíz; WPF, WinForms y MAUI de escritorio abren su propia ventana. La API .NET 10 con `MapOpenApi` abre `/openapi/v1.json`.
+- **Depuración con DAP (`netcoredbg`)**: cliente DAP ligero sobre stdio (sin dependencias nuevas). Detecta `netcoredbg` en el `PATH` o en la variable `VCS_NETCOREDBG`; si no está instalado, `F5` muestra un aviso informativo en **Salida** con el enlace de descarga y ejecuta sin depurar. Permite alternar puntos de interrupción con `F9` o haciendo clic en el canalón (círculo rojo y clic derecho para quitarlos; **Ver → Quitar todos los puntos de interrupción**), depurar con `F5` (resaltado de la línea detenida en ámbar), continuar (`F5`), avanzar paso a paso (`F10` paso sobre, `F11` paso dentro, `Shift+F11` paso fuera), detener (`Shift+F5`) o detener todo (`Ctrl+Shift+F5`). Cuando hay una sesión activa se muestra una barra de depuración y `Depurando: <proyecto>` en la barra de estado, junto con las pestañas **Variables** (locales expandibles e inspecciones) y **Pila de llamadas** en el panel inferior. Al detenerse, pasar el puntero sobre un identificador muestra su valor evaluado (`evaluate`) con caché por pausa y el clic derecho ofrece **Agregar inspección**. **Aplicar cambios (Hot Reload)** se habilita si hay cambios sin guardar y se degrada con aviso informativo si la versión de `netcoredbg` no lo soporta.
 - **Crear proyecto** desde la ventana de inicio con plantillas `console`, `classlib`, `webapi`, `blazor`, `webapp`, `maui`, `wpf`, `winforms` y `xunit`, para `net10.0`, `net9.0` o `net8.0` (ejecuta `dotnet new`, crea la solución y agrega el proyecto automáticamente).
 - **Clonar repositorio** con `git clone` y apertura automática de la carpeta clonada.
 - Ejecución de comandos en segundo plano con salida transmitida en vivo a **Salida**, sin ventanas de consola.
@@ -76,6 +77,7 @@ Variables de entorno opcionales:
 
 - `VCS_DOTNET`: ruta al ejecutable `dotnet`.
 - `VCS_SIDECAR`: ruta a `RoslynBridge.dll`.
+- `VCS_NETCOREDBG`: ruta al adaptador de depuración `netcoredbg` (opcional; si no se define se busca en `PATH`).
 - `VCS_AI_API_KEY`, `VCS_AI_BASE_URL`, `VCS_AI_MODEL`, `VCS_AI_CONTEXT_LIMIT`: configuración de la IA del chat (alternativa a la pestaña «Configuración» del chat). `VCS_AI_CONTEXT_LIMIT` fija el límite de contexto en tokens (vacío o `0` usa el límite automático según el modelo; mínimo 1 024). La clave se guarda en la carpeta de configuración de la app, nunca en el proyecto.
 - `VCS_UPDATES_BASE_URL`: cambia la base de donde se descargan los manifiestos y paquetes de actualización (para pruebas o espejos); por defecto apunta a la carpeta `updates/` de `main` en GitHub.
 - `VCS_BUILD_COMMIT`: inyecta el identificador del commit en el binario durante la compilación (`crates/app/build.rs`); los scripts de empaquetado la fijan automáticamente.
@@ -227,8 +229,10 @@ y lo instala sin compilar. Para publicar una versión nueva, sube la versión en
 | `Ctrl+Space` | Autocompletar (IntelliSense) |
 | `↑` / `↓` / `Enter` / `Tab` / `Esc` | Navegar / aceptar / cerrar el autocompletado |
 | `Ctrl+Shift+B` | Compilar solución |
-| `F5` / `Ctrl+F5` | Compilar y ejecutar |
-| `Shift+F5` | Detener ejecución |
+| `F5` / `Ctrl+F5` | Iniciar depuración (o Continuar si está detenida) / Iniciar sin depurar |
+| `Shift+F5` / `Ctrl+Shift+F5` | Detener depuración o ejecución / Detener todo |
+| `F9` | Alternar punto de interrupción |
+| `F10` / `F11` / `Shift+F11` | Paso sobre / Paso dentro / Paso fuera |
 | `Ctrl+Alt+L` | Ir al Explorador de soluciones |
 | `Ctrl+Shift+E` / `Ctrl+Shift+U` | Mostrar Lista de errores / Salida |
 | `Ctrl+Q` | Búsqueda rápida |
@@ -250,6 +254,7 @@ crates/
              find.rs      buscador/reemplazo flotante
              references.rs panel de referencias (CodeLens)
              chat.rs      chat con IA, memoria y compresión del contexto
+             debugger.rs  cliente DAP para netcoredbg, sesión, marcos e inspecciones
              run.rs       ejecución según el tipo de proyecto
              runner.rs    trabajos en segundo plano (compilar, ejecutar, NuGet, Git)
              solution.rs  estructura .sln/.slnx/.csproj
@@ -292,7 +297,7 @@ actualización de la versión de `Cargo.toml` antes de marcar la spec como
 
 ## Limitaciones conocidas
 
-- Sin depuración con puntos de interrupción (DAP) todavía; `F5` compila y ejecuta el proyecto.
+- La depuración DAP requiere tener `netcoredbg` instalado en el `PATH` o configurado con `VCS_NETCOREDBG`; sin él, `F5` avisa y ejecuta sin depurar. Los puntos de interrupción se guardan solo por sesión.
 - Sin terminal integrada ni multi-cursor.
 - Los diagnósticos de Roslyn provienen de `SemanticModel.GetDiagnostics` (sintaxis + semántica); los analizadores del proyecto se reflejan al compilar.
 - Los archivos `.cs` que no pertenecen a ningún proyecto cargado se editan y resaltan, pero no tienen IntelliSense.

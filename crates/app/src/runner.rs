@@ -735,3 +735,28 @@ pub fn severity_color(severity: &str) -> eframe::egui::Color32 {
         _ => crate::theme::INFO,
     }
 }
+
+/// Lanza un adaptador DAP (`netcoredbg`) en segundo plano con stdin/stdout/
+/// stderr por tuberías y sin ventana de consola en Windows (spec 077, FR-001).
+pub fn spawn_debug_adapter(
+    program: &Path,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> std::io::Result<std::process::Child> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn()
+}

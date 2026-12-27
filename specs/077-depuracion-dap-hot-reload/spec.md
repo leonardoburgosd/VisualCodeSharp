@@ -1,6 +1,6 @@
 # Especificación 077 — Depuración con DAP (puntos de interrupción, inspección) y Hot Reload
 
-- **Estado:** Borrador
+- **Estado:** Implementada
 - **Fecha:** 2026-12-26
 - **Ámbito:** `crates/app/src/debugger.rs` (nuevo), `crates/app/src/editor.rs`, `crates/app/src/app.rs`, `crates/app/src/runner.rs`, `README.md`, `specs/README.md`
 - **Relación con otras especificaciones:** implementa la Fase 4 del roadmap (antes «depuración DAP con `netcoredbg`») descrita en `README.md`; complementa a la spec 074 (ejecución con F5) y a la 078 (acciones rápidas).

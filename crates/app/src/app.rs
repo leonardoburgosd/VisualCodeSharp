@@ -61,6 +61,8 @@ enum View {
 enum BottomTab {
     Errors,
     Output,
+    Variables,
+    CallStack,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -244,6 +246,15 @@ enum UiAction {
     Run,
     Test,
     Stop,
+    DebugStart,
+    DebugContinue,
+    DebugStepOver,
+    DebugStepInto,
+    DebugStepOut,
+    DebugStopAll,
+    ToggleBreakpoint,
+    ClearAllBreakpoints,
+    HotReload,
     OpenNuGet,
     RestorePackages,
     AuditPackages,
@@ -364,6 +375,14 @@ pub struct App {
     rename: Option<RenameState>,
     properties: Option<PropertiesInfo>,
     overwrite: Option<OverwriteRequest>,
+    // Depuración con DAP y Hot Reload (spec 077)
+    breakpoints: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<usize>>,
+    debugger: Option<crate::debugger::DebuggerSession>,
+    debug_watches: Vec<String>,
+    debug_watch_input: String,
+    debug_build_pending: Option<ProjectInfo>,
+    debug_hover_expr: Option<String>,
+    debug_open_frame: Option<(PathBuf, usize)>,
 
     // NuGet dialog
     nuget_tab: u8,
@@ -498,6 +517,13 @@ impl App {
             rename: None,
             properties: None,
             overwrite: None,
+            breakpoints: std::collections::BTreeMap::new(),
+            debugger: None,
+            debug_watches: Vec::new(),
+            debug_watch_input: String::new(),
+            debug_build_pending: None,
+            debug_hover_expr: None,
+            debug_open_frame: None,
             nuget_tab: 0,
             emulator_name: "Pixel_API_35".into(),
             emulator_image: "system-images;android-35;google_apis;x86_64".into(),
@@ -3864,7 +3890,37 @@ impl App {
             UiAction::Clean => self.start_build(JobKind::Clean, None, false),
             UiAction::Run => self.run_project(),
             UiAction::Test => self.start_build(JobKind::Test, None, false),
-            UiAction::Stop => self.stop_run(),
+            UiAction::Stop => self.stop_debug_or_run(),
+            UiAction::DebugStart => self.start_debug(),
+            UiAction::DebugContinue => {
+                if let Some(session) = self.debugger.as_mut() {
+                    session.send_continue();
+                } else {
+                    self.start_debug();
+                }
+            }
+            UiAction::DebugStepOver => {
+                if let Some(session) = self.debugger.as_mut() {
+                    session.send_next();
+                }
+            }
+            UiAction::DebugStepInto => {
+                if let Some(session) = self.debugger.as_mut() {
+                    session.send_step_in();
+                }
+            }
+            UiAction::DebugStepOut => {
+                if let Some(session) = self.debugger.as_mut() {
+                    session.send_step_out();
+                }
+            }
+            UiAction::DebugStopAll => {
+                self.stop_debug();
+                self.stop_run();
+            }
+            UiAction::ToggleBreakpoint => self.toggle_breakpoint_current_line(),
+            UiAction::ClearAllBreakpoints => self.clear_all_breakpoints(),
+            UiAction::HotReload => self.hot_reload(),
             UiAction::OpenNuGet => {
                 self.nuget_tab = 0;
                 self.open_dialog(Dialog::NuGet);
@@ -5478,10 +5534,13 @@ impl App {
             JobKind::Build => {
                 if !success {
                     self.build_then_run = false;
+                    self.debug_build_pending = None;
                     if !cancelled {
                         self.show_errors();
                         self.set_status("Compilación con errores");
                     }
+                } else if let Some(project) = self.debug_build_pending.take() {
+                    self.launch_debug_session(project, ctx);
                 } else if self.build_then_run {
                     self.build_then_run = false;
                     self.spawn_run_job();
@@ -5808,9 +5867,25 @@ impl App {
             check(cmd, egui::Key::G, UiAction::GoToLine);
             check(cmd, egui::Key::Space, UiAction::RequestCompletion);
             check(cmd_shift, egui::Key::B, UiAction::Build);
-            check(egui::Modifiers::NONE, egui::Key::F5, UiAction::Run);
+            let debug_stopped = self
+                .debugger
+                .as_ref()
+                .map(|s| s.is_stopped())
+                .unwrap_or(false);
+            if debug_stopped {
+                check(egui::Modifiers::NONE, egui::Key::F5, UiAction::DebugContinue);
+            } else {
+                check(egui::Modifiers::NONE, egui::Key::F5, UiAction::DebugStart);
+            }
             check(cmd, egui::Key::F5, UiAction::Run);
             check(shift, egui::Key::F5, UiAction::Stop);
+            check(cmd_shift, egui::Key::F5, UiAction::DebugStopAll);
+            check(egui::Modifiers::NONE, egui::Key::F9, UiAction::ToggleBreakpoint);
+            if debug_stopped {
+                check(egui::Modifiers::NONE, egui::Key::F10, UiAction::DebugStepOver);
+                check(egui::Modifiers::NONE, egui::Key::F11, UiAction::DebugStepInto);
+                check(shift, egui::Key::F11, UiAction::DebugStepOut);
+            }
             check(cmd_alt, egui::Key::L, UiAction::FocusExplorer);
             check(cmd_shift, egui::Key::E, UiAction::ToggleErrors);
             check(cmd_shift, egui::Key::U, UiAction::ToggleOutput);
@@ -6000,6 +6075,14 @@ impl App {
                         menu_action(ui, "Salida", "Ctrl+Shift+U", UiAction::ToggleOutput, actions);
                         menu_action(ui, "Limpiar salida", "", UiAction::ClearOutput, actions);
                         ui.separator();
+                        menu_action(
+                            ui,
+                            "Quitar todos los puntos de interrupción",
+                            "",
+                            UiAction::ClearAllBreakpoints,
+                            actions,
+                        );
+                        ui.separator();
                         menu_action(ui, "Ventana de inicio", "", UiAction::OpenStartWindow, actions);
                     });
                     tracked_menu_button(ui, RichText::new("Git").size(12.5), &mut menus_right, |ui| {
@@ -6035,10 +6118,38 @@ impl App {
                         menu_action(ui, "Ejecutar pruebas", "", UiAction::Test, actions);
                     });
                     tracked_menu_button(ui, RichText::new("Depurar").size(12.5), &mut menus_right, |ui| {
-                        ui.set_min_width(270.0);
-                        menu_action(ui, "Iniciar depuración", "F5", UiAction::Run, actions);
+                        ui.set_min_width(300.0);
+                        let debugging = self.debugger.is_some();
+                        let stopped = self
+                            .debugger
+                            .as_ref()
+                            .map(|s| s.is_stopped())
+                            .unwrap_or(false);
+                        menu_action(ui, "Iniciar depuración", "F5", UiAction::DebugStart, actions);
                         menu_action(ui, "Iniciar sin depurar", "Ctrl+F5", UiAction::Run, actions);
-                        menu_action(ui, "Detener depuración", "Shift+F5", UiAction::Stop, actions);
+                        ui.separator();
+                        ui.add_enabled_ui(stopped, |ui| {
+                            menu_action(ui, "Continuar", "F5", UiAction::DebugContinue, actions);
+                            menu_action(ui, "Paso sobre", "F10", UiAction::DebugStepOver, actions);
+                            menu_action(ui, "Paso dentro", "F11", UiAction::DebugStepInto, actions);
+                            menu_action(ui, "Paso fuera", "Shift+F11", UiAction::DebugStepOut, actions);
+                        });
+                        ui.add_enabled_ui(debugging, |ui| {
+                            menu_action(ui, "Detener depuración", "Shift+F5", UiAction::Stop, actions);
+                            menu_action(ui, "Detener todo", "Ctrl+Shift+F5", UiAction::DebugStopAll, actions);
+                        });
+                        ui.separator();
+                        ui.add_enabled_ui(stopped, |ui| {
+                            menu_action(ui, "Aplicar cambios (Hot Reload)", "", UiAction::HotReload, actions);
+                        });
+                        ui.separator();
+                        menu_action(
+                            ui,
+                            "Alternar punto de interrupción",
+                            "F9",
+                            UiAction::ToggleBreakpoint,
+                            actions,
+                        );
                     });
                     tracked_menu_button(ui, RichText::new("Prueba").size(12.5), &mut menus_right, |ui| {
                         ui.set_min_width(270.0);
@@ -6158,10 +6269,55 @@ impl App {
                     }
                     toolbar_sep(ui);
                     if icons::button(ui, Icon::Play, "Iniciar depuración (F5)", workspace_open).clicked() {
-                        actions.push(UiAction::Run);
+                        actions.push(UiAction::DebugStart);
                     }
-                    if icons::button(ui, Icon::Stop, "Detener depuración (Shift+F5)", run_active).clicked() {
+                    if icons::button(
+                        ui,
+                        Icon::Stop,
+                        "Detener depuración (Shift+F5)",
+                        run_active || self.debugger.is_some(),
+                    )
+                    .clicked()
+                    {
                         actions.push(UiAction::Stop);
+                    }
+                    if let Some(session) = self.debugger.as_ref() {
+                        let stopped = session.is_stopped();
+                        toolbar_sep(ui);
+                        if ui
+                            .add_enabled(stopped, egui::Button::new("Continuar (F5)"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::DebugContinue);
+                        }
+                        if ui
+                            .add_enabled(stopped, egui::Button::new("Sobre (F10)"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::DebugStepOver);
+                        }
+                        if ui
+                            .add_enabled(stopped, egui::Button::new("Dentro (F11)"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::DebugStepInto);
+                        }
+                        if ui
+                            .add_enabled(stopped, egui::Button::new("Fuera (Shift+F11)"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::DebugStepOut);
+                        }
+                        let has_dirty = self.docs.iter().any(|d| d.dirty);
+                        if ui
+                            .add_enabled(
+                                stopped && has_dirty,
+                                egui::Button::new("Hot Reload"),
+                            )
+                            .clicked()
+                        {
+                            actions.push(UiAction::HotReload);
+                        }
                     }
                     toolbar_sep(ui);
                     egui::ComboBox::from_id_salt("vcs_config_combo")
@@ -6296,6 +6452,10 @@ impl eframe::App for App {
                 self.handle_launch_action(action, ctx);
             }
         } else {
+            self.poll_debugger(ctx);
+            if let Some((path, line)) = self.debug_open_frame.take() {
+                self.jump_to_debug_frame(path, line, ctx);
+            }
             if self.dialog == Dialog::None && self.pending_confirm.is_none() {
                 self.handle_shortcuts(ctx, &mut actions);
             }
@@ -6716,7 +6876,9 @@ impl App {
             }
             None => false,
         };
-        let status_text = if busy || transient {
+        let status_text = if let Some(session) = self.debugger.as_ref() {
+            format!("Depurando: {}", session.project_name)
+        } else if busy || transient {
             self.status.clone()
         } else {
             "Listo".to_string()
@@ -6853,6 +7015,12 @@ impl App {
                     if bottom_tab_label(ui, "Salida", false).clicked() {
                         set_tab = Some(BottomTab::Output);
                     }
+                    if bottom_tab_label(ui, "Variables", false).clicked() {
+                        set_tab = Some(BottomTab::Variables);
+                    }
+                    if bottom_tab_label(ui, "Pila de llamadas", false).clicked() {
+                        set_tab = Some(BottomTab::CallStack);
+                    }
                 });
             });
         if let Some(tab) = set_tab {
@@ -6894,6 +7062,22 @@ impl App {
                             hide_panel = true;
                         } else {
                             set_tab = Some(BottomTab::Output);
+                        }
+                    }
+                    let vars_selected = self.bottom_tab == BottomTab::Variables;
+                    if bottom_tab_label(ui, "Variables", vars_selected).clicked() {
+                        if vars_selected {
+                            hide_panel = true;
+                        } else {
+                            set_tab = Some(BottomTab::Variables);
+                        }
+                    }
+                    let stack_selected = self.bottom_tab == BottomTab::CallStack;
+                    if bottom_tab_label(ui, "Pila de llamadas", stack_selected).clicked() {
+                        if stack_selected {
+                            hide_panel = true;
+                        } else {
+                            set_tab = Some(BottomTab::CallStack);
                         }
                     }
 
@@ -7070,6 +7254,12 @@ impl App {
                                     );
                                 }
                             });
+                    }
+                    BottomTab::Variables => {
+                        self.show_variables_panel(ui);
+                    }
+                    BottomTab::CallStack => {
+                        self.show_call_stack_panel(ui);
                     }
                 }
             });
@@ -7537,6 +7727,26 @@ impl App {
                     } else {
                         (Vec::new(), None)
                     };
+                    let empty_bps = std::collections::BTreeSet::new();
+                    let doc_key = solution::path_key(&self.docs[idx].path);
+                    let bps = self.breakpoints.get(&PathBuf::from(&doc_key)).unwrap_or(&empty_bps);
+                    let stopped_line = self.debugger.as_ref().and_then(|s| {
+                        let (file, line) = s.stopped_location()?;
+                        if solution::path_key(file) == doc_key {
+                            Some(line)
+                        } else {
+                            None
+                        }
+                    });
+                    let is_stopped = self
+                        .debugger
+                        .as_ref()
+                        .map(|s| s.is_stopped())
+                        .unwrap_or(false);
+                    let hover_value = self.debugger.as_ref().and_then(|s| {
+                        let word = self.debug_hover_expr.as_deref()?;
+                        s.hover_cache.get(word).map(|val| (word, val.as_str()))
+                    });
                     let out = editor::show(
                         ui,
                         &mut self.docs[idx],
@@ -7547,6 +7757,12 @@ impl App {
                         current_range,
                         popup_active,
                         scroll,
+                        editor::DebugEditorState {
+                            breakpoints: bps,
+                            stopped_line,
+                            is_stopped,
+                            hover_value,
+                        },
                     );
                     self.scroll_to_cursor = false;
                     *editor_out = Some(out);
@@ -7560,6 +7776,19 @@ impl App {
         };
         self.editor_line_bottom = out.cursor_line_bottom;
         self.editor_rect = out.editor_rect;
+        if let Some(line) = out.toggle_breakpoint {
+            let path = self.docs[idx].path.clone();
+            self.toggle_breakpoint_at(&path, line);
+        }
+        if let Some(expr) = &out.add_watch {
+            self.add_watch_expression(expr.clone());
+        }
+        self.debug_hover_expr = out.hovered_debug_word.clone();
+        if let Some(word) = &out.hovered_debug_word {
+            if let Some(session) = self.debugger.as_mut() {
+                session.request_hover(word);
+            }
+        }
         let key = solution::path_key(&self.docs[idx].path);
         if self.references.is_some() {
             let cursor_changed = self
@@ -11554,6 +11783,494 @@ fn android_image_label(image: &str) -> String {
         label.push_str(&format!(" · {abi}"));
     }
     label
+}
+
+// ------------------------------------------- depuración DAP (spec 077)
+
+impl App {
+    fn start_debug(&mut self) {
+        if self.debugger.is_some() {
+            if let Some(session) = self.debugger.as_mut() {
+                if session.is_stopped() {
+                    session.send_continue();
+                }
+            }
+            return;
+        }
+        let Some(cmd) = crate::debugger::netcoredbg_command() else {
+            self.log(
+                LogSource::Run,
+                INFO,
+                format!(
+                    "netcoredbg no está instalado (se buscó en PATH y VCS_NETCOREDBG). Ejecutando sin depurar. Descargas: {}",
+                    crate::debugger::NETCOREDBG_DOWNLOAD_URL
+                ),
+            );
+            self.run_project();
+            return;
+        };
+        let _ = cmd;
+        let Some(project) = self.startup_project_info() else {
+            self.log(
+                LogSource::Run,
+                WARNING,
+                "No hay ningún proyecto de inicio ejecutable para depurar",
+            );
+            self.set_status("No hay proyecto de inicio");
+            return;
+        };
+        self.save_all();
+        self.debug_build_pending = Some(project.clone());
+        self.start_build(JobKind::Build, Some(project.path), false);
+    }
+
+    fn launch_debug_session(&mut self, project: ProjectInfo, ctx: &egui::Context) {
+        let Some(cmd) = crate::debugger::netcoredbg_command() else {
+            self.log(
+                LogSource::Run,
+                INFO,
+                format!(
+                    "netcoredbg no está disponible. Descargas: {}",
+                    crate::debugger::NETCOREDBG_DOWNLOAD_URL
+                ),
+            );
+            return;
+        };
+        let program = self.find_debug_program(&project);
+        let Some(program) = program else {
+            self.log(
+                LogSource::Run,
+                WARNING,
+                format!(
+                    "No se encontró el ensamblado compilado para depurar «{}»",
+                    project.name
+                ),
+            );
+            self.set_status("No se encontró el ensamblado para depurar");
+            return;
+        };
+        match crate::debugger::DebuggerSession::start(
+            &cmd,
+            project.name.clone(),
+            program.clone(),
+            project.directory.clone(),
+            &self.debug_watches,
+            ctx.clone(),
+        ) {
+            Ok(session) => {
+                self.debugger = Some(session);
+                self.bottom_tab = BottomTab::Variables;
+                self.bottom_visible = true;
+                self.log(
+                    LogSource::Run,
+                    INFO,
+                    format!("Depuración iniciada: {} ({})", project.name, program.display()),
+                );
+                self.set_status(format!("Depurando: {}", project.name));
+            }
+            Err(err) => {
+                self.log(
+                    LogSource::Run,
+                    ERROR,
+                    format!("No se pudo lanzar netcoredbg: {err}"),
+                );
+                self.set_status("Error al iniciar depuración");
+            }
+        }
+    }
+
+    fn find_debug_program(&self, project: &ProjectInfo) -> Option<PathBuf> {
+        let dll_name = format!("{}.dll", project.name);
+        for tfm in &project.target_frameworks {
+            let candidate = project
+                .directory
+                .join("bin")
+                .join(&self.config)
+                .join(tfm)
+                .join(&dll_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        run::relative_executable(project, &self.config).map(|rel| project.directory.join(rel))
+    }
+
+    fn poll_debugger(&mut self, _ctx: &egui::Context) {
+        let Some(notices) = self.debugger.as_mut().map(|s| s.poll()) else {
+            return;
+        };
+        let mut terminated = false;
+        let mut send_bps = false;
+        for notice in notices {
+            match notice {
+                crate::debugger::SessionNotice::Log { category, text } => {
+                    let color = if category == "stderr" {
+                        ERROR
+                    } else {
+                        theme::TEXT_DIM
+                    };
+                    self.log(LogSource::Run, color, text);
+                }
+                crate::debugger::SessionNotice::OpenFrame { path, line } => {
+                    self.debug_open_frame = Some((path, line));
+                }
+                crate::debugger::SessionNotice::SendBreakpointsAndDone => {
+                    send_bps = true;
+                }
+                crate::debugger::SessionNotice::Stopped => {
+                    self.bottom_tab = BottomTab::Variables;
+                    self.bottom_visible = true;
+                }
+                crate::debugger::SessionNotice::Continued => {
+                    self.debug_hover_expr = None;
+                }
+                crate::debugger::SessionNotice::Terminated { message } => {
+                    terminated = true;
+                    if let Some(msg) = message {
+                        self.log(LogSource::Run, WARNING, msg);
+                    }
+                    self.log(LogSource::Run, INFO, "Sesión de depuración finalizada");
+                }
+                crate::debugger::SessionNotice::HoverResolved => {}
+                crate::debugger::SessionNotice::HotReloadResult { ok, message } => {
+                    let color = if ok { INFO } else { WARNING };
+                    self.log(LogSource::Run, color, message.clone());
+                    self.notify_status(message);
+                }
+            }
+        }
+        if send_bps {
+            self.send_all_breakpoints();
+            if let Some(session) = self.debugger.as_mut() {
+                session.send_configuration_done();
+            }
+        }
+        if terminated {
+            self.debugger = None;
+            self.debug_hover_expr = None;
+            self.set_status("Listo");
+        }
+    }
+
+    fn stop_debug_or_run(&mut self) {
+        if self.debugger.is_some() {
+            self.stop_debug();
+        } else {
+            self.stop_run();
+        }
+    }
+
+    fn stop_debug(&mut self) {
+        if let Some(mut session) = self.debugger.take() {
+            session.disconnect();
+            self.log(LogSource::Run, INFO, "Depuración detenida");
+            self.set_status("Listo");
+        }
+        self.debug_build_pending = None;
+        self.debug_hover_expr = None;
+    }
+
+    fn toggle_breakpoint_at(&mut self, path: &Path, line: usize) {
+        let key = PathBuf::from(solution::path_key(path));
+        let set = self.breakpoints.entry(key).or_default();
+        if !set.remove(&line) {
+            set.insert(line);
+        }
+        let lines: Vec<usize> = set.iter().copied().collect();
+        if let Some(session) = self.debugger.as_mut() {
+            session.send_breakpoints(path, &lines);
+        }
+    }
+
+    fn toggle_breakpoint_current_line(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        let path = self.docs[idx].path.clone();
+        let (line, _) = self.docs[idx].char_to_line_col(self.docs[idx].cursor);
+        self.toggle_breakpoint_at(&path, line);
+    }
+
+    fn clear_all_breakpoints(&mut self) {
+        let paths: Vec<PathBuf> = self.breakpoints.keys().cloned().collect();
+        self.breakpoints.clear();
+        if let Some(session) = self.debugger.as_mut() {
+            for path in paths {
+                session.send_breakpoints(&path, &[]);
+            }
+        }
+        self.notify_status("Puntos de interrupción eliminados");
+    }
+
+    fn send_all_breakpoints(&mut self) {
+        let entries: Vec<(PathBuf, Vec<usize>)> = self
+            .breakpoints
+            .iter()
+            .filter(|(_, lines)| !lines.is_empty())
+            .map(|(path, lines)| (path.clone(), lines.iter().copied().collect()))
+            .collect();
+        if let Some(session) = self.debugger.as_mut() {
+            for (path, lines) in entries {
+                session.send_breakpoints(&path, &lines);
+            }
+        }
+    }
+
+    fn hot_reload(&mut self) {
+        let Some(session) = self.debugger.as_mut() else {
+            return;
+        };
+        if !session.request_hot_reload() {
+            let msg = "Hot Reload no está soportado por el adaptador netcoredbg actual. Reinicia la sesión para aplicar los cambios.";
+            self.log(LogSource::Run, WARNING, msg);
+            self.notify_status("Hot Reload no disponible");
+        } else {
+            self.save_all();
+        }
+    }
+
+    fn add_watch_expression(&mut self, expr: String) {
+        let trimmed = expr.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self.debug_watches.iter().any(|w| w == &trimmed) {
+            self.debug_watches.push(trimmed);
+        }
+        if let Some(session) = self.debugger.as_mut() {
+            session.sync_watches(&self.debug_watches);
+        }
+        self.bottom_tab = BottomTab::Variables;
+        self.bottom_visible = true;
+    }
+
+    fn jump_to_debug_frame(&mut self, path: PathBuf, line: usize, ctx: &egui::Context) {
+        if !path.is_file() {
+            return;
+        }
+        self.open_file(path, ctx);
+        if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
+            let doc = &mut self.docs[idx];
+            let max_line = doc.line_count().saturating_sub(1);
+            let target_line = line.min(max_line);
+            let offset = doc.line_col_to_char(target_line, 0);
+            doc.set_cursor(offset, false);
+            self.scroll_to_cursor = true;
+        }
+    }
+
+    fn show_variables_panel(&mut self, ui: &mut egui::Ui) {
+        let mut expand_ref: Option<i64> = None;
+        let mut add_expr: Option<String> = None;
+        let mut remove_idx: Option<usize> = None;
+
+        ui.add_space(2.0);
+        egui::ScrollArea::vertical()
+            .id_salt("vcs_vars_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Locales")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::TEXT_DIM),
+                );
+                if let Some(session) = self.debugger.as_ref() {
+                    if session.locals.is_empty() {
+                        ui.label(
+                            RichText::new(if session.is_stopped() {
+                                "Sin variables locales en este marco."
+                            } else {
+                                "Ejecución en curso…"
+                            })
+                            .size(11.5)
+                            .color(theme::TEXT_FAINT),
+                        );
+                    } else {
+                        for var in &session.locals {
+                            let label = if var.type_name.is_empty() {
+                                format!("{} = {}", var.name, var.value)
+                            } else {
+                                format!("{} ({}) = {}", var.name, var.type_name, var.value)
+                            };
+                            if var.variables_reference > 0 {
+                                let header = egui::CollapsingHeader::new(
+                                    RichText::new(label)
+                                        .font(FontId::monospace(11.5))
+                                        .color(theme::TEXT),
+                                )
+                                .id_salt(format!("var_{}_{}", var.name, var.variables_reference))
+                                .show(ui, |ui| {
+                                    if let Some(children) =
+                                        session.expanded_vars.get(&var.variables_reference)
+                                    {
+                                        for child in children {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} = {}",
+                                                    child.name, child.value
+                                                ))
+                                                .font(FontId::monospace(11.0))
+                                                .color(theme::TEXT_DIM),
+                                            );
+                                        }
+                                    } else {
+                                        expand_ref = Some(var.variables_reference);
+                                        ui.label(
+                                            RichText::new("Cargando…")
+                                                .size(11.0)
+                                                .color(theme::TEXT_FAINT),
+                                        );
+                                    }
+                                });
+                                let _ = header;
+                            } else {
+                                ui.label(
+                                    RichText::new(label)
+                                        .font(FontId::monospace(11.5))
+                                        .color(theme::TEXT),
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("Inicia una depuración (F5) para inspeccionar variables.")
+                            .size(11.5)
+                            .color(theme::TEXT_FAINT),
+                    );
+                }
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Inspecciones")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::TEXT_DIM),
+                );
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.debug_watch_input)
+                            .desired_width(240.0)
+                            .hint_text("Agregar expresión…"),
+                    );
+                    if (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        || ui.button("Agregar").clicked()
+                    {
+                        add_expr = Some(self.debug_watch_input.clone());
+                        self.debug_watch_input.clear();
+                    }
+                });
+                if let Some(session) = self.debugger.as_ref() {
+                    for (idx, watch) in session.watches.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let color = if watch.error {
+                                WARNING
+                            } else {
+                                theme::TEXT
+                            };
+                            ui.label(
+                                RichText::new(format!("{} = {}", watch.expression, watch.value))
+                                    .font(FontId::monospace(11.5))
+                                    .color(color),
+                            );
+                            if ui.small_button("✕").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    }
+                } else {
+                    for (idx, expr) in self.debug_watches.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{expr} = —"))
+                                    .font(FontId::monospace(11.5))
+                                    .color(theme::TEXT_DIM),
+                            );
+                            if ui.small_button("✕").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    }
+                }
+            });
+
+        if let Some(reference) = expand_ref {
+            if let Some(session) = self.debugger.as_mut() {
+                session.expand_variable(reference);
+            }
+        }
+        if let Some(expr) = add_expr {
+            self.add_watch_expression(expr);
+        }
+        if let Some(idx) = remove_idx {
+            if idx < self.debug_watches.len() {
+                self.debug_watches.remove(idx);
+                if let Some(session) = self.debugger.as_mut() {
+                    session.sync_watches(&self.debug_watches);
+                }
+            }
+        }
+    }
+
+    fn show_call_stack_panel(&mut self, ui: &mut egui::Ui) {
+        let mut pick_frame: Option<(usize, Option<PathBuf>, usize)> = None;
+        ui.add_space(2.0);
+        egui::ScrollArea::vertical()
+            .id_salt("vcs_stack_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let Some(session) = self.debugger.as_ref() else {
+                    ui.label(
+                        RichText::new("No hay sesión de depuración activa.")
+                            .size(11.5)
+                            .color(theme::TEXT_FAINT),
+                    );
+                    return;
+                };
+                if session.frames.is_empty() {
+                    ui.label(
+                        RichText::new(if session.is_stopped() {
+                            "Sin marcos en la pila."
+                        } else {
+                            "Ejecución en curso…"
+                        })
+                        .size(11.5)
+                        .color(theme::TEXT_FAINT),
+                    );
+                    return;
+                }
+                for (idx, frame) in session.frames.iter().enumerate() {
+                    let selected = session.active_frame == Some(idx);
+                    let loc = frame
+                        .source_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| format!(" — {}:{}", n.to_string_lossy(), frame.line + 1))
+                        .unwrap_or_default();
+                    let label = format!("{}{loc}", frame.name);
+                    if ui.selectable_label(selected, label).clicked() {
+                        pick_frame = Some((idx, frame.source_path.clone(), frame.line));
+                    }
+                }
+            });
+        if let Some((idx, path, line)) = pick_frame {
+            if let Some(session) = self.debugger.as_mut() {
+                session.select_frame(idx);
+            }
+            if let Some(path) = path {
+                self.debug_open_frame = Some((path, line));
+            }
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(mut session) = self.debugger.take() {
+            session.disconnect();
+        }
+    }
 }
 
 #[cfg(test)]
