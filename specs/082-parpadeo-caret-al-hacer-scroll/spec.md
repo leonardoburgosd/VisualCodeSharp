@@ -1,6 +1,6 @@
 # Especificación 082 - Parpadeo estable del caret al hacer scroll
 
-- **Estado:** Implementada (pendiente de artefactos)
+- **Estado:** Verificada
 - **Fecha:** 2026-12-30
 - **Ámbito:** `crates/app/src/editor.rs`
 - **Relación con otras especificaciones:** corrige FR-002 y FR-003 de la
