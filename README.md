@@ -2,7 +2,7 @@
 
 IDE ligero para C# y .NET escrito en **Rust + egui**, con **Roslyn** como motor de lenguaje en un proceso auxiliar .NET. Ofrece una experiencia inspirada en **Visual Studio 2026** (ventana de inicio con recientes, menús y barra de herramientas en español, Explorador de soluciones, panel de errores/salida y barra de estado) en un ejecutable mucho más ligero.
 
-Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.27.0**.
+Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0.28.0**.
 
 ## Lo que ya funciona
 
@@ -33,7 +33,7 @@ Estado actual: **Fase 2 (experiencia Visual Studio 2026)**. Versión actual: **0
 - Atajos de flechas en todos los menús, listas, diálogos y el autocompletado.
 
 ### Edición y lenguaje
-- Editor propio: escritura, selección con ratón/teclado, copiar/cortar/pegar, deshacer/rehacer, navegación, guardado y guardar todo. El **caret** parpadea, va pegado al texto (su columna se calcula con el ancho real del prefijo de la línea), mide la altura de la fila y se mantiene visible mientras se escribe; además hay **guías de sangría** alineadas a las columnas de sangría de cada línea.
+- Editor propio: escritura, selección con ratón/teclado, copiar/cortar/pegar, deshacer/rehacer, navegación, guardado y guardar todo. El **caret** parpadea a ritmo constante (~530 ms visible y ~530 ms oculto), también mientras se hace scroll o se mueve el ratón, va pegado al texto (su columna se calcula con el ancho real del prefijo de la línea), mide la altura de la fila y se mantiene visible mientras se escribe; además hay **guías de sangría** alineadas a las columnas de sangría de cada línea.
 - Resaltado de sintaxis C# con tree-sitter (inmediato, local) con colores diferenciados estilo Visual Studio 2026: palabras clave azules, flujo de control lavanda, tipos y atributos verde azulado, métodos y llamadas encadenadas amarillas, variables y parámetros azul claro, propiedades y campos neutros, espacios de nombres de `using`/`namespace` separados, cadenas naranjas, números verdes y comentarios verdes. Las capturas específicas prevalecen siempre sobre el color genérico de variable.
 - **Diagnósticos** de Roslyn (errores/avisos) con subrayado en el editor y listado clicable en la Lista de errores; también se analizan los diagnósticos de compilación (`MSBuild`).
 - **Autocompletado IntelliSense** con Roslyn: se abre al escribir `.` o identificadores, o con `Ctrl+Space`; navegación con flechas, `Enter`/`Tab` para aceptar, `Esc` para cerrar.

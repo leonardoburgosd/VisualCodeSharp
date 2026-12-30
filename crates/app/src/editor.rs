@@ -1415,11 +1415,23 @@ pub fn show(
                         .x
                 });
             let cursor_pos = Pos2::new(caret_x, caret_top);
-            let blink_seconds = 0.53_f64;
             let time = ui.input(|i| i.time);
-            let typing = ui.input(|i| !i.events.is_empty());
-            let phase = (time % (blink_seconds * 2.0)) < blink_seconds;
-            let caret_visible = typing || phase;
+            let typing_now = response.has_focus()
+                && ui.input(|i| i.events.iter().any(is_typing_event));
+            let last_key_id = id.with("caret_last_key_time");
+            let last_key_time = ui.data_mut(|data| {
+                let last = data.get_temp_mut_or(last_key_id, f64::NEG_INFINITY);
+                if typing_now {
+                    *last = time;
+                }
+                *last
+            });
+            let elapsed = if last_key_time.is_finite() {
+                (time - last_key_time).max(0.0)
+            } else {
+                time
+            };
+            let caret_visible = caret_visible_elapsed(elapsed);
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(60));
             if response.has_focus() {
@@ -1609,6 +1621,31 @@ fn select_word_at(doc: &mut Document, idx: usize) {
     doc.anchor = Some(start);
 }
 
+/// Indica si un evento de entrada corresponde a actividad de teclado o edición
+/// de texto; los eventos de ratón, rueda, táctiles o de foco no cuentan como
+/// tecleo (spec 082, FR-002).
+fn is_typing_event(event: &Event) -> bool {
+    match event {
+        Event::Text(text) => !text.is_empty(),
+        Event::Paste(_) | Event::Cut | Event::Copy => true,
+        Event::Key { pressed: true, .. } => true,
+        _ => false,
+    }
+}
+
+/// Visibilidad del caret para un tiempo transcurrido desde la última actividad
+/// de teclado o, si no la hubo, desde el inicio de la aplicación: ~530 ms
+/// visible y ~530 ms oculto (spec 082, FR-001 y FR-003).
+fn caret_visible_elapsed(elapsed_seconds: f64) -> bool {
+    const BLINK_SECONDS: f64 = 0.53;
+    let elapsed = if elapsed_seconds.is_finite() {
+        elapsed_seconds.max(0.0)
+    } else {
+        0.0
+    };
+    (elapsed % (BLINK_SECONDS * 2.0)) < BLINK_SECONDS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1750,5 +1787,56 @@ namespace Demo
         assert_eq!(doc.text(), "int x = 1;\nConsole.WriteLine(x);");
         assert!(doc.undo());
         assert_eq!(doc.text(), "int x = 1\nConsole.WriteLine(x);");
+    }
+
+    #[test]
+    fn typing_event_ignores_mouse_wheel_and_pointer() {
+        assert!(is_typing_event(&Event::Text("a".to_string())));
+        assert!(is_typing_event(&Event::Paste("abc".to_string())));
+        assert!(is_typing_event(&Event::Cut));
+        assert!(is_typing_event(&Event::Copy));
+        assert!(is_typing_event(&Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        assert!(!is_typing_event(&Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        assert!(!is_typing_event(&Event::Text(String::new())));
+        assert!(!is_typing_event(&Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -40.0),
+            modifiers: egui::Modifiers::NONE,
+        }));
+        assert!(!is_typing_event(&Event::PointerMoved(Pos2::new(10.0, 20.0))));
+        assert!(!is_typing_event(&Event::PointerButton {
+            pos: Pos2::new(10.0, 20.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        assert!(!is_typing_event(&Event::WindowFocused(true)));
+        assert!(!is_typing_event(&Event::Zoom(1.1)));
+    }
+
+    #[test]
+    fn caret_blink_phase_and_reset() {
+        assert!(caret_visible_elapsed(0.0));
+        assert!(caret_visible_elapsed(0.529));
+        assert!(!caret_visible_elapsed(0.53));
+        assert!(!caret_visible_elapsed(1.059));
+        assert!(caret_visible_elapsed(1.06));
+        assert!(caret_visible_elapsed(1.2));
+        assert!(!caret_visible_elapsed(1.7));
+        assert!(caret_visible_elapsed(2.2));
+        assert!(caret_visible_elapsed(-0.2));
+        assert!(caret_visible_elapsed(f64::NAN));
     }
 }
