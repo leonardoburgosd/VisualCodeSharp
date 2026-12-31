@@ -357,6 +357,10 @@ enum Pending {
     PeekDefinition,
     IncomingCalls,
     OutgoingCalls,
+    UnusedImports {
+        path: PathBuf,
+        version: u64,
+    },
 }
 
 /// Estado del diálogo de renombrar símbolo con Roslyn (spec 078, FR-003).
@@ -458,6 +462,11 @@ pub struct App {
     lens_latest: HashMap<String, u64>,
     lens_refresh_at: Option<Instant>,
     lens_logged: HashSet<String>,
+    /// Directivas `using` sin usar por archivo (spec 082).
+    unused_imports: HashMap<String, Vec<vcs_csharp::UnusedImport>>,
+    /// Última versión pedida por archivo para descartar respuestas viejas.
+    unused_latest: HashMap<String, u64>,
+    unused_refresh_at: Option<Instant>,
     references: Option<ReferencesState>,
     references_seq: u64,
     editor_line_bottom: Option<Pos2>,
@@ -620,6 +629,9 @@ impl App {
             lens_latest: HashMap::new(),
             lens_refresh_at: None,
             lens_logged: HashSet::new(),
+            unused_imports: HashMap::new(),
+            unused_latest: HashMap::new(),
+            unused_refresh_at: None,
             references: None,
             references_seq: 0,
             editor_line_bottom: None,
@@ -2561,6 +2573,9 @@ impl App {
         self.lenses.clear();
         self.lens_latest.clear();
         self.lens_refresh_at = None;
+        self.unused_imports.clear();
+        self.unused_latest.clear();
+        self.unused_refresh_at = None;
         self.call_hierarchy_anchor = None;
         self.call_hierarchy_refresh_at = None;
         self.call_hierarchy = CallHierarchyState::default();
@@ -2685,6 +2700,7 @@ impl App {
         let id = sidecar.request(method, params);
         self.pending.insert(id, Pending::DidOpen { path });
         self.synced.insert(key);
+        self.unused_refresh_at = Some(Instant::now() + Duration::from_millis(250));
         if method == "textDocument/didChange" {
             self.lens_refresh_at = Some(Instant::now() + Duration::from_millis(500));
             if self.call_hierarchy_anchor.is_some() {
@@ -3650,6 +3666,47 @@ impl App {
         self.pending.insert(
             id,
             Pending::CodeLens {
+                path: norm,
+                version,
+            },
+        );
+    }
+
+    fn request_unused_imports(&mut self) {
+        let Some(idx) = self.active.filter(|&i| i < self.docs.len()) else {
+            return;
+        };
+        if !self.workspace_loaded || self.sidecar.is_none() {
+            return;
+        }
+        let path = self.docs[idx].path.clone();
+        let is_cs = path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("cs"))
+            .unwrap_or(false);
+        if !is_cs {
+            return;
+        }
+        let key = solution::path_key(&path);
+        if !self.synced.contains(&key) {
+            return;
+        }
+        let version = self.docs[idx].revision;
+        let norm = solution::normalize(&path);
+        self.unused_latest.insert(key, version);
+        let Some(sidecar) = self.sidecar.as_mut() else {
+            return;
+        };
+        let id = sidecar.request(
+            "textDocument/unusedImports",
+            json!({
+                "path": norm.to_string_lossy(),
+                "version": version,
+            }),
+        );
+        self.pending.insert(
+            id,
+            Pending::UnusedImports {
                 path: norm,
                 version,
             },
@@ -5484,6 +5541,34 @@ impl App {
                             }
                         }
                     }
+                    Pending::UnusedImports { path, version } => {
+                        let key = solution::path_key(&path);
+                        let current_version = self
+                            .docs
+                            .iter()
+                            .find(|doc| solution::path_key(&doc.path) == key)
+                            .map(|doc| doc.revision);
+                        if current_version != Some(version)
+                            || self.unused_latest.get(&key).copied() != Some(version)
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(value) => {
+                                let parsed: vcs_csharp::UnusedImportsResult =
+                                    serde_json::from_value(value).unwrap_or_default();
+                                if parsed.reason.is_some() || parsed.ranges.is_empty() {
+                                    self.unused_imports.remove(&key);
+                                } else {
+                                    self.unused_imports.insert(key, parsed.ranges);
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("[ui] unusedImports: {err}");
+                                self.unused_imports.remove(&key);
+                            }
+                        }
+                    }
                     Pending::References {
                         path,
                         seq,
@@ -6919,6 +7004,38 @@ impl eframe::App for App {
             }
         }
 
+        // 1b2. Directivas `using` sin usar (spec 082): refresco tras la pausa
+        // de edición y al cambiar de pestaña.
+        if let Some(at) = self.unused_refresh_at {
+            let now = Instant::now();
+            if now >= at {
+                self.unused_refresh_at = None;
+                self.request_unused_imports();
+            } else {
+                ctx.request_repaint_after(at - now);
+            }
+        }
+        if self.unused_refresh_at.is_none() && self.workspace_loaded && self.sidecar.is_some() {
+            if let Some(idx) = self.active.filter(|&i| i < self.docs.len()) {
+                let path = self.docs[idx].path.clone();
+                let is_cs = path
+                    .extension()
+                    .map(|e| e.eq_ignore_ascii_case("cs"))
+                    .unwrap_or(false);
+                if is_cs {
+                    let key = solution::path_key(&path);
+                    let revision = self.docs[idx].revision;
+                    if self.synced.contains(&key)
+                        && self.unused_latest.get(&key).copied() != Some(revision)
+                    {
+                        let at = Instant::now() + Duration::from_millis(250);
+                        self.unused_refresh_at = Some(at);
+                        ctx.request_repaint_after(Duration::from_millis(250));
+                    }
+                }
+            }
+        }
+
         // 1c. Refresco de la jerarquía de llamadas tras la pausa de edición
         // (spec 078, FR-007).
         if let Some(at) = self.call_hierarchy_refresh_at {
@@ -8345,6 +8462,11 @@ impl App {
                         self.highlight_key = Some((key.clone(), rev));
                     }
                     let diags = self.diagnostics.get(&key).cloned().unwrap_or_default();
+                    let unused = self
+                        .unused_imports
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
                     let popup_active = match &self.completion {
                         Some(comp) => {
                             !filtered_completion_indices(&self.docs[idx], comp).is_empty()
@@ -8417,6 +8539,7 @@ impl App {
                         &mut self.docs[idx],
                         &self.highlight,
                         &diags,
+                        &unused,
                         &lenses,
                         &match_ranges,
                         current_range,

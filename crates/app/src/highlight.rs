@@ -218,6 +218,21 @@ impl Highlighter {
     }
 }
 
+/// Color atenuado para texto que Visual Studio muestra más claro (spec 082):
+/// mezcla el color original con el fondo del editor. En tema oscuro el texto
+/// se acerca al fondo oscuro; en tema claro se aclara hacia el fondo claro.
+pub fn dim_color(color: Color32, background: Color32, light: bool) -> Color32 {
+    let ratio = if light { 0.42 } else { 0.48 };
+    let mix = |f: u8, b: u8| -> u8 {
+        (f as f32 * ratio + b as f32 * (1.0 - ratio)).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(
+        mix(color.r(), background.r()),
+        mix(color.g(), background.g()),
+        mix(color.b(), background.b()),
+    )
+}
+
 /// `true` si el nodo está dentro de una expresión interpolada `{ ... }`.
 fn inside_interpolation(mut node: Node) -> bool {
     while let Some(parent) = node.parent() {
@@ -568,6 +583,26 @@ public class Program
         assert_eq!(color_of(&state, &doc, "&&", 0), COL_OPERATOR);
         assert_eq!(color_of(&state, &doc, "=>", 0), COL_OPERATOR);
         assert_eq!(color_of(&state, &doc, ";", 0), COL_PUNCTUATION);
+    }
+
+    #[test]
+    fn dim_color_fades_toward_background_in_both_themes() {
+        let dark_bg = Color32::from_rgb(0x1D, 0x1D, 0x1D);
+        let light_bg = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        let keyword = COL_KEYWORD;
+        let dark_dim = dim_color(keyword, dark_bg, false);
+        assert_ne!(dark_dim, keyword);
+        // En tema oscuro el color atenuado es más oscuro que el original.
+        assert!(dark_dim.r() < keyword.r() && dark_dim.g() < keyword.g() && dark_dim.b() < keyword.b());
+        let light_dim = dim_color(keyword, light_bg, true);
+        assert_ne!(light_dim, keyword);
+        // En tema claro el color atenuado es más claro que el original.
+        assert!(light_dim.r() > keyword.r() && light_dim.g() > keyword.g() && light_dim.b() > keyword.b());
+        // También se atenúa el texto normal (namespace en `using`).
+        let namespace = COL_NAMESPACE;
+        let dark_ns = dim_color(namespace, dark_bg, false);
+        assert_ne!(dark_ns, namespace);
+        assert!(dark_ns.r() < namespace.r());
     }
 
     #[test]

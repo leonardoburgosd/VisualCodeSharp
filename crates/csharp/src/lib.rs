@@ -291,6 +291,31 @@ pub struct CallHierarchyItem {
     pub line_text: String,
 }
 
+/// Directiva `using` innecesaria devuelta por el sidecar (spec 082).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnusedImport {
+    #[serde(default)]
+    pub start_line: usize,
+    #[serde(default)]
+    pub start_col: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_col: usize,
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnusedImportsResult {
+    #[serde(default)]
+    pub ranges: Vec<UnusedImport>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallHierarchyResult {
@@ -700,6 +725,10 @@ pub fn references_result(result: &Value) -> ReferencesResult {
     serde_json::from_value(result.clone()).unwrap_or_default()
 }
 
+pub fn unused_imports_result(result: &Value) -> UnusedImportsResult {
+    serde_json::from_value(result.clone()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -852,6 +881,28 @@ mod tests {
         assert!(empty.groups.is_empty());
         assert_eq!(empty.reason.as_deref(), Some("metadata"));
         assert!(!empty.truncated);
+    }
+
+    #[test]
+    fn unused_imports_result_parses_ranges_and_code() {
+        let value = json!({
+            "ranges": [
+                { "startLine": 2, "startCol": 0, "endLine": 2, "endCol": 16, "code": "IDE0005" },
+                { "startLine": 3, "startCol": 0, "endLine": 3, "endCol": 15, "code": "CS8019" }
+            ],
+            "reason": null
+        });
+        let parsed = unused_imports_result(&value);
+        assert_eq!(parsed.ranges.len(), 2);
+        assert_eq!(parsed.ranges[0].start_line, 2);
+        assert_eq!(parsed.ranges[0].end_col, 16);
+        assert_eq!(parsed.ranges[0].code.as_deref(), Some("IDE0005"));
+        assert_eq!(parsed.ranges[1].code.as_deref(), Some("CS8019"));
+        assert!(parsed.reason.is_none());
+
+        let empty = unused_imports_result(&json!({ "ranges": [], "reason": "notInWorkspace" }));
+        assert!(empty.ranges.is_empty());
+        assert_eq!(empty.reason.as_deref(), Some("notInWorkspace"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, Event, FontId, Pos2, Rect, Sense, Stroke, TextFormat, Vec2,
 };
 use vcs_core::Document;
-use vcs_csharp::{CodeLens, Diagnostic};
+use vcs_csharp::{CodeLens, Diagnostic, UnusedImport};
 
 use crate::highlight::{HighlightState, COL_TEXT};
 use crate::icons::{self, Icon};
@@ -412,6 +412,7 @@ pub fn show(
     doc: &mut Document,
     highlight: &HighlightState,
     diagnostics: &[Diagnostic],
+    unused_imports: &[UnusedImport],
     lenses: &[CodeLens],
     matches: &[(usize, usize)],
     current_match: Option<(usize, usize)>,
@@ -454,6 +455,38 @@ pub fn show(
         .collect();
     let row_map = RowMap::build_with_folds(total_lines, &lens_counts, &hidden_lines);
     let content_h = row_map.total_height(row_h) + PAD_Y * 2.0;
+    // Rangos de columnas (en `char`) de directivas `using` sin usar que se
+    // pintan atenuados (spec 082). Se convierten desde línea/columna UTF-16.
+    let mut faded_by_line: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for range in unused_imports {
+        let start_line = range.start_line;
+        let end_line = range.end_line.max(start_line);
+        for line in start_line..=end_line {
+            if line >= total_lines {
+                continue;
+            }
+            let (line_start, line_end) = doc.line_char_range(line);
+            let max_col = line_end.saturating_sub(line_start);
+            let from_utf16 = if line == start_line { range.start_col } else { 0 };
+            let to_utf16 = if line == end_line { range.end_col } else { usize::MAX };
+            let from = doc
+                .roslyn_pos_to_char(line, from_utf16)
+                .saturating_sub(line_start)
+                .min(max_col);
+            let to = if to_utf16 == usize::MAX {
+                max_col
+            } else {
+                doc.roslyn_pos_to_char(line, to_utf16)
+                    .saturating_sub(line_start)
+                    .min(max_col)
+            };
+            if to > from {
+                faded_by_line.entry(line).or_default().push((from, to));
+            }
+        }
+    }
+    let faded_bg = theme::current().editor_bg;
+    let faded_light = matches!(theme::current_theme(), theme::Theme::Light);
 
     let mut out = EditorOutput {
         row_height: row_h,
@@ -1183,6 +1216,10 @@ pub fn show(
                 if !chars.is_empty() {
                     let mut job = egui::text::LayoutJob::default();
                     job.wrap.max_width = f32::INFINITY;
+                    let faded = faded_by_line
+                        .get(&line)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
                     let runs = highlight.lines.get(line);
                     if let Some(runs) = runs {
                         let mut col = 0usize;
@@ -1193,19 +1230,59 @@ pub fn show(
                                 continue;
                             }
                             if start > col {
-                                push_section(&mut job, &chars, col, start, COL_TEXT, &font_id);
+                                push_section_faded(
+                                    &mut job,
+                                    &chars,
+                                    col,
+                                    start,
+                                    COL_TEXT,
+                                    &font_id,
+                                    faded,
+                                    faded_bg,
+                                    faded_light,
+                                );
                             }
                             let s = start.max(col);
                             if end > s {
-                                push_section(&mut job, &chars, s, end, run.color, &font_id);
+                                push_section_faded(
+                                    &mut job,
+                                    &chars,
+                                    s,
+                                    end,
+                                    run.color,
+                                    &font_id,
+                                    faded,
+                                    faded_bg,
+                                    faded_light,
+                                );
                                 col = end;
                             }
                         }
                         if col < chars.len() {
-                            push_section(&mut job, &chars, col, chars.len(), COL_TEXT, &font_id);
+                            push_section_faded(
+                                &mut job,
+                                &chars,
+                                col,
+                                chars.len(),
+                                COL_TEXT,
+                                &font_id,
+                                faded,
+                                faded_bg,
+                                faded_light,
+                            );
                         }
                     } else {
-                        push_section(&mut job, &chars, 0, chars.len(), COL_TEXT, &font_id);
+                        push_section_faded(
+                            &mut job,
+                            &chars,
+                            0,
+                            chars.len(),
+                            COL_TEXT,
+                            &font_id,
+                            faded,
+                            faded_bg,
+                            faded_light,
+                        );
                     }
                     let galley = ui.fonts(|f| f.layout_job(job));
                     let text_w = galley.size().x;
@@ -1585,6 +1662,52 @@ fn push_section(
             ..Default::default()
         },
     );
+}
+
+/// Parte `[start, end)` en tramos y atenúa los que caen dentro de un rango de
+/// `using` sin usar (spec 082). El resto conserva su color.
+#[allow(clippy::too_many_arguments)]
+fn push_section_faded(
+    job: &mut egui::text::LayoutJob,
+    chars: &[char],
+    start: usize,
+    end: usize,
+    color: Color32,
+    font_id: &FontId,
+    faded: &[(usize, usize)],
+    background: Color32,
+    light: bool,
+) {
+    if end <= start {
+        return;
+    }
+    if faded.is_empty() {
+        push_section(job, chars, start, end, color, font_id);
+        return;
+    }
+    let mut pos = start;
+    while pos < end {
+        let inside = faded.iter().any(|(fs, fe)| pos >= *fs && pos < *fe);
+        let mut next = end;
+        for (fs, fe) in faded {
+            if *fs > pos && *fs < next {
+                next = *fs;
+            }
+            if *fe > pos && *fe < next && pos >= *fs {
+                next = *fe;
+            }
+        }
+        if next <= pos {
+            next = end;
+        }
+        let segment = if inside {
+            crate::highlight::dim_color(color, background, light)
+        } else {
+            color
+        };
+        push_section(job, chars, pos, next, segment, font_id);
+        pos = next;
+    }
 }
 
 /// Rango `(inicio, fin)` de la palabra que contiene `idx`, o `None` si la

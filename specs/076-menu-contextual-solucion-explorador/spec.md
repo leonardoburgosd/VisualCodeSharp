@@ -162,6 +162,10 @@ El clic derecho sobre un nodo **proyecto** muestra:
   FR-001 (solución: nombre, ruta, número de proyectos, lista de proyectos) y
   FR-002 (proyecto).
 - Se cierra con `Esc`, la equis o **Cerrar**; no hay botón Aceptar/Aplicar.
+- **Nota (spec 083):** la ventana de propiedades de **proyecto** se sustituye
+  por las páginas de propiedades estilo Visual Studio definidas en
+  `specs/083-propiedades-proyecto-visual-studio/spec.md`. Las propiedades de
+  **solución** siguen con este diálogo.
 
 ### FR-007 — Documentación y versión
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -134,6 +135,17 @@ public sealed record CallHierarchyResultDto(
     CallHierarchyItemDto[] Calls,
     string? Reason);
 
+public sealed record UnusedImportDto(
+    int StartLine,
+    int StartCol,
+    int EndLine,
+    int EndCol,
+    string? Code);
+
+public sealed record UnusedImportsResultDto(
+    UnusedImportDto[] Ranges,
+    string? Reason);
+
 /// <summary>
 /// Owns the Roslyn workspace. All requests are serialized through a semaphore
 /// so the mutable Solution snapshot is only touched by one request at a time.
@@ -158,6 +170,7 @@ public sealed class BridgeService
     public async Task<object?> HandleRequestAsync(string method, JsonElement p)
     {
         if (method is "textDocument/codeLens"
+            or "textDocument/unusedImports"
             or "textDocument/references"
             or "textDocument/prepareRename"
             or "textDocument/rename"
@@ -182,6 +195,7 @@ public sealed class BridgeService
             return method switch
             {
                 "textDocument/codeLens" => await CodeLensAsync(snapshot, GetString(p, "path")),
+                "textDocument/unusedImports" => await UnusedImportsAsync(snapshot, GetString(p, "path")),
                 "textDocument/references" => await ReferencesAsync(
                     snapshot,
                     root,
@@ -1226,6 +1240,238 @@ public sealed class BridgeService
         {
             Log($"formatting failed for '{path}': {ex}");
             return new FormatDto(false, false, null, ex.Message);
+        }
+    }
+
+    // ------------------------------------------------------------------ unused imports (spec 082)
+
+    private static readonly Lazy<DiagnosticAnalyzer[]> Ide0005Analyzers = new(FindIde0005Analyzers);
+
+    private static DiagnosticAnalyzer[] FindIde0005Analyzers()
+    {
+        var result = new List<DiagnosticAnalyzer>();
+        var seen = new HashSet<Type>();
+        var assemblies = new List<Assembly>();
+        foreach (var name in new[]
+                 {
+                     "Microsoft.CodeAnalysis.Features",
+                     "Microsoft.CodeAnalysis.CSharp.Features",
+                     "Microsoft.CodeAnalysis.Workspaces",
+                 })
+        {
+            try
+            {
+                assemblies.Add(Assembly.Load(name));
+            }
+            catch
+            {
+                // The assembly is optional; skip it.
+            }
+        }
+        foreach (var loaded in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (loaded.GetName().Name?.StartsWith("Microsoft.CodeAnalysis", StringComparison.Ordinal) == true &&
+                !assemblies.Contains(loaded))
+            {
+                assemblies.Add(loaded);
+            }
+        }
+        foreach (var assembly in assemblies)
+        {
+            Type[] types;
+            try
+            {
+                types = assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException ex)
+            {
+                types = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
+            }
+            catch
+            {
+                continue;
+            }
+            foreach (var type in types)
+            {
+                if (type.IsAbstract || !typeof(DiagnosticAnalyzer).IsAssignableFrom(type) || !seen.Add(type))
+                {
+                    continue;
+                }
+                if (type.GetCustomAttributes(typeof(DiagnosticAnalyzerAttribute), false).Length == 0)
+                {
+                    continue;
+                }
+                try
+                {
+                    if (Activator.CreateInstance(type) is DiagnosticAnalyzer analyzer &&
+                        analyzer.SupportedDiagnostics.Any(d => d.Id == "IDE0005"))
+                    {
+                        result.Add(analyzer);
+                    }
+                }
+                catch
+                {
+                    // The analyzer needs a different constructor; skip it.
+                }
+            }
+        }
+        return result.ToArray();
+    }
+
+    private static bool IsIde0005Disabled(Compilation compilation, SyntaxTree tree)
+    {
+        try
+        {
+            var provider = compilation.Options.SyntaxTreeOptionsProvider;
+            if (provider is null)
+            {
+                return false;
+            }
+            if (provider.TryGetDiagnosticValue(tree, "IDE0005", CancellationToken.None, out var severity) &&
+                severity == ReportDiagnostic.Suppress)
+            {
+                return true;
+            }
+            if (provider.TryGetGlobalDiagnosticValue("IDE0005", CancellationToken.None, out var globalSeverity) &&
+                globalSeverity == ReportDiagnostic.Suppress)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            // Analyzer configuration is optional.
+        }
+        return false;
+    }
+
+    private async Task<object> UnusedImportsAsync(Solution? solution, string path)
+    {
+        if (solution is null || !solution.Projects.Any())
+        {
+            return new UnusedImportsResultDto(Array.Empty<UnusedImportDto>(), "noSolution");
+        }
+        if (string.IsNullOrWhiteSpace(path) || !IsExtension(path, ".cs"))
+        {
+            return new UnusedImportsResultDto(Array.Empty<UnusedImportDto>(), "unsupportedLanguage");
+        }
+        var document = FindDocument(solution, path);
+        if (document is null)
+        {
+            return new UnusedImportsResultDto(Array.Empty<UnusedImportDto>(), "notInWorkspace");
+        }
+
+        try
+        {
+            var root = await document.GetSyntaxRootAsync();
+            var text = await document.GetTextAsync();
+            var tree = await document.GetSyntaxTreeAsync();
+            var model = await document.GetSemanticModelAsync();
+            if (root is null || model is null || tree is null)
+            {
+                return new UnusedImportsResultDto(Array.Empty<UnusedImportDto>(), "noSymbol");
+            }
+
+            var usingNodes = root.DescendantNodes().OfType<UsingDirectiveSyntax>().ToList();
+            var errorSpans = model.GetDiagnostics()
+                .Where(d => d.Severity == DiagnosticSeverity.Error && d.Location.IsInSource)
+                .Select(d => d.Location.SourceSpan)
+                .ToList();
+            bool HasError(UsingDirectiveSyntax node) =>
+                errorSpans.Any(span => span.IntersectsWith(node.Span));
+
+            var directives = new List<UsingDirectiveSyntax>();
+            var codeBySpan = new Dictionary<(int Start, int End), string>();
+
+            // IDE0005 can group several adjacent unused directives in one
+            // diagnostic, so every `using` that intersects the diagnostic span
+            // is marked.
+            void AddIntersecting(Diagnostic diagnostic, string code)
+            {
+                if (!diagnostic.Location.IsInSource || diagnostic.Location.SourceTree != tree)
+                {
+                    return;
+                }
+                foreach (var node in usingNodes)
+                {
+                    if (!node.Span.IntersectsWith(diagnostic.Location.SourceSpan) || HasError(node))
+                    {
+                        continue;
+                    }
+                    var span = node.Span;
+                    if (codeBySpan.TryAdd((span.Start, span.End), code))
+                    {
+                        directives.Add(node);
+                    }
+                }
+            }
+
+            // Primary criterion: IDE0005 (Roslyn style analyzer) with the
+            // Unnecessary tag, the same diagnostic Visual Studio uses to fade
+            // unused usings.
+            var ideAvailable = false;
+            var analyzers = Ide0005Analyzers.Value;
+            if (analyzers.Length > 0)
+            {
+                var compilation = await document.Project.GetCompilationAsync();
+                if (compilation is not null && !IsIde0005Disabled(compilation, tree))
+                {
+                    var withAnalyzers = compilation.WithAnalyzers(
+                        System.Collections.Immutable.ImmutableArray.Create(analyzers));
+                    var analyzerDiagnostics = await withAnalyzers.GetAnalyzerDiagnosticsAsync();
+                    ideAvailable = true;
+                    foreach (var diagnostic in analyzerDiagnostics)
+                    {
+                        if (diagnostic.Id != "IDE0005" || !diagnostic.Location.IsInSource)
+                        {
+                            continue;
+                        }
+                        if (!diagnostic.Descriptor.CustomTags.Contains(WellKnownDiagnosticTags.Unnecessary))
+                        {
+                            continue;
+                        }
+                        AddIntersecting(diagnostic, "IDE0005");
+                    }
+                }
+            }
+
+            // Fallback: CS8019 (hidden compiler diagnostic) only when IDE0005
+            // is not available.
+            if (!ideAvailable)
+            {
+                foreach (var diagnostic in model.GetDiagnostics())
+                {
+                    if (diagnostic.Id != "CS8019")
+                    {
+                        continue;
+                    }
+                    AddIntersecting(diagnostic, "CS8019");
+                }
+            }
+
+            var ranges = directives
+                .OrderBy(n => n.SpanStart)
+                .Select(node =>
+                {
+                    var start = text.Lines.GetLinePosition(node.Span.Start);
+                    var end = text.Lines.GetLinePosition(node.Span.End);
+                    var code = codeBySpan.TryGetValue((node.Span.Start, node.Span.End), out var found)
+                        ? found
+                        : "IDE0005";
+                    return new UnusedImportDto(
+                        start.Line,
+                        start.Character,
+                        end.Line,
+                        end.Character,
+                        code);
+                })
+                .ToArray();
+            return new UnusedImportsResultDto(ranges, null);
+        }
+        catch (Exception ex)
+        {
+            Log($"unusedImports failed for '{path}': {ex.Message}");
+            return new UnusedImportsResultDto(Array.Empty<UnusedImportDto>(), $"error: {ex.Message}");
         }
     }
 

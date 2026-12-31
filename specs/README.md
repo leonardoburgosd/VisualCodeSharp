@@ -82,7 +82,9 @@
 | 079 | [`079-tema-claro-oscuro-y-publicar`](079-tema-claro-oscuro-y-publicar/spec.md) | Tema claro/oscuro y publicación simple de la aplicación | Implementada (pendiente de smoke de UI) | 2026-12-27 |
 | 080 | [`080-color-naranja-ejecucion`](080-color-naranja-ejecucion/spec.md) | Color naranja en el editor y la barra de estado al ejecutar el proyecto | Implementada (pendiente de smoke de UI) | 2026-12-27 |
 | 081 | [`081-instaladores-en-github-releases`](081-instaladores-en-github-releases/spec.md) | Instaladores en GitHub Releases y fuera de Git | Verificada | 2026-12-27 |
+| 082 | [`082-usings-sin-usar-atenuados`](082-usings-sin-usar-atenuados/spec.md) | Directivas `using` sin usar atenuadas en el editor | Implementada | 2026-12-31 |
 | 082 | [`082-parpadeo-caret-al-hacer-scroll`](082-parpadeo-caret-al-hacer-scroll/spec.md) | Parpadeo estable del caret al hacer scroll | Verificada | 2026-12-30 |
+| 083 | [`083-propiedades-proyecto-visual-studio`](083-propiedades-proyecto-visual-studio/spec.md) | Ventana de propiedades del proyecto estilo Visual Studio | Borrador | 2026-12-31 |
 
 > La Fase 1 original (PoC descrita en el commit `c56f4fc`) es el punto de partida
 > anterior a la adopción de SDD y no tiene especificación propia. La iteración 001
