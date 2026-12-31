@@ -1,7 +1,7 @@
 {
-    "version":  "0.28.0",
-    "commit":  "ac492c85a4ac38d9f0c1b361584df3717262cbc6",
-    "package":  "visualcodesharp-0.28.0-windows-x86_64.zip",
-    "sha256":  "f53c33a36acc06aa53ec94b9c07216d9d3c60334bc1bf7df8b7fc615d0273343",
-    "size":  18755896
+    "version":  "0.29.0",
+    "commit":  "0c2644e4aa208fedf50fef7019ffb912c104c5d6",
+    "package":  "visualcodesharp-0.29.0-windows-x86_64.zip",
+    "sha256":  "d6100222e2880aea5ae8aa7cd389c41e47a10e03b0f02a120138157bdf48dbda",
+    "size":  18832772
 }
