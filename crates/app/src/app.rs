@@ -201,10 +201,30 @@ struct RenameState {
     select_pending: bool,
 }
 
-/// Datos de solo lectura del diálogo de propiedades (spec 076, FR-006).
+/// Datos de solo lectura del diálogo de propiedades de la solución
+/// (spec 076, FR-006; para proyectos rige la spec 083).
 struct PropertiesInfo {
     title: String,
     rows: Vec<(String, String)>,
+}
+
+/// Estado de la ventana de propiedades del proyecto (spec 083).
+struct ProjectPropertiesState {
+    props: crate::properties::ProjectProperties,
+    selected_page: &'static str,
+    search: String,
+    save_error: Option<String>,
+}
+
+impl ProjectPropertiesState {
+    fn new(props: crate::properties::ProjectProperties) -> Self {
+        Self {
+            props,
+            selected_page: crate::properties::DEFAULT_PAGE,
+            search: String::new(),
+            save_error: None,
+        }
+    }
 }
 
 /// Solicitud de sobrescritura al agregar un archivo/carpeta existente
@@ -495,6 +515,7 @@ pub struct App {
     // Menú contextual de solución/proyecto (spec 076)
     rename: Option<RenameState>,
     properties: Option<PropertiesInfo>,
+    project_properties: Option<ProjectPropertiesState>,
     overwrite: Option<OverwriteRequest>,
     // Depuración con DAP y Hot Reload (spec 077)
     breakpoints: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<usize>>,
@@ -659,6 +680,7 @@ impl App {
             pending_confirm: None,
             rename: None,
             properties: None,
+            project_properties: None,
             overwrite: None,
             breakpoints: std::collections::BTreeMap::new(),
             debugger: None,
@@ -2457,6 +2479,8 @@ impl App {
         self.refresh_after_audit = false;
         self.git_status_buffer.clear();
         self.pending_confirm = None;
+        self.properties = None;
+        self.project_properties = None;
         self.project_chain = None;
         self.clone_chain = None;
         self.view = View::Ide;
@@ -2599,6 +2623,8 @@ impl App {
         self.audit_job = None;
         self.audit_buffer.clear();
         self.explorer = ExplorerState::default();
+        self.properties = None;
+        self.project_properties = None;
         self.dialog = Dialog::None;
         self.pending_confirm = None;
         self.view = View::Launch;
@@ -7288,7 +7314,15 @@ impl eframe::App for App {
                             }
                         }
                         explorer::ExplorerContextAction::Properties { kind, path } => {
-                            if let Some(info) = self.build_properties(kind, path) {
+                            if kind == NodeKind::Project {
+                                let opened = path
+                                    .map(|path| self.open_project_properties(path))
+                                    .unwrap_or(false);
+                                if !opened {
+                                    self.notify_status("No se encontró el proyecto");
+                                }
+                            } else if let Some(info) = self.build_properties(kind, path) {
+                                self.project_properties = None;
                                 self.properties = Some(info);
                                 self.open_dialog(Dialog::Properties);
                             }
@@ -9449,45 +9483,119 @@ impl App {
                     rows,
                 })
             }
-            NodeKind::Project => {
-                let path = path?;
-                let sol = ws.solution.as_ref()?;
-                let key = solution::path_key(&path);
-                let project = sol
-                    .projects
-                    .iter()
-                    .find(|p| solution::path_key(&p.path) == key)?;
-                let mut rows = vec![
-                    ("Tipo".to_string(), project.kind.label().to_string()),
-                    ("Nombre".to_string(), project.name.clone()),
-                    ("Ruta".to_string(), project.path.display().to_string()),
-                    (
-                        "Tipo de salida".to_string(),
-                        if project.output_type.is_empty() {
-                            "—".to_string()
-                        } else {
-                            project.output_type.clone()
-                        },
-                    ),
-                    ("Marcos objetivo".to_string(), project.target_label()),
-                    (
-                        "Referencias de proyecto".to_string(),
-                        project.project_refs.len().to_string(),
-                    ),
-                    ("Paquetes NuGet".to_string(), project.packages.len().to_string()),
-                ];
-                if !project.relative_path.is_empty() {
-                    rows.push((
-                        "Ruta relativa".to_string(),
-                        project.relative_path.clone(),
-                    ));
-                }
-                Some(PropertiesInfo {
-                    title: format!("Propiedades de {}", project.name),
-                    rows,
-                })
-            }
             _ => None,
+        }
+    }
+
+    /// Abre la ventana de propiedades del proyecto (spec 083).
+    fn open_project_properties(&mut self, path: PathBuf) -> bool {
+        let project = {
+            let Some(ws) = self.workspace.as_ref() else {
+                return false;
+            };
+            let Some(sol) = ws.solution.as_ref() else {
+                return false;
+            };
+            let key = solution::path_key(&path);
+            sol.projects
+                .iter()
+                .find(|project| solution::path_key(&project.path) == key)
+                .cloned()
+        };
+        let Some(project) = project else {
+            return false;
+        };
+        let props = crate::properties::load_project_properties(&project);
+        self.properties = None;
+        self.project_properties = Some(ProjectPropertiesState::new(props));
+        self.open_dialog(Dialog::Properties);
+        true
+    }
+
+    fn close_project_properties_dialog(&mut self) {
+        self.project_properties = None;
+        self.dialog = Dialog::None;
+    }
+
+    /// Guarda los cambios pendientes, refresca el Explorador y recarga
+    /// Roslyn si está cargado (spec 083, FR-005).
+    fn save_project_properties_ui(&mut self, ctx: &egui::Context) -> bool {
+        let result = match self.project_properties.as_mut() {
+            Some(state) => {
+                let result = crate::properties::save_project_properties(&mut state.props);
+                match &result {
+                    Ok(()) => state.save_error = None,
+                    Err(err) => state.save_error = Some(err.clone()),
+                }
+                result
+            }
+            None => return false,
+        };
+        match result {
+            Ok(()) => {
+                self.refresh_workspace(ctx);
+                if self.sidecar.is_some() {
+                    self.reload_sidecar_workspace(ctx);
+                }
+                self.notify_status("Propiedades guardadas");
+                true
+            }
+            Err(err) => {
+                self.notify_status(err);
+                false
+            }
+        }
+    }
+
+    /// Ventana modal grande de propiedades del proyecto (spec 083, FR-001).
+    fn show_project_properties_dialog(&mut self, ctx: &egui::Context) {
+        let still_present = self
+            .project_properties
+            .as_ref()
+            .map(|state| {
+                self.workspace
+                    .as_ref()
+                    .and_then(|ws| ws.solution.as_ref())
+                    .map(|sol| {
+                        let key = solution::path_key(&state.props.path);
+                        sol.projects
+                            .iter()
+                            .any(|project| solution::path_key(&project.path) == key)
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if !still_present {
+            self.close_project_properties_dialog();
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.close_project_properties_dialog();
+            return;
+        }
+
+        let mut accept = false;
+        let mut apply = false;
+        let mut cancel = false;
+        let mut close = false;
+        if let Some(state) = self.project_properties.as_mut() {
+            egui::Modal::new(egui::Id::new("vcs_project_properties_dialog"))
+                .frame(dialog_frame())
+                .show(ctx, |ui| {
+                    draw_project_properties_window(
+                        ui, state, &mut accept, &mut apply, &mut cancel, &mut close,
+                    );
+                });
+        }
+        if accept {
+            if self.save_project_properties_ui(ctx) {
+                close = true;
+            }
+        } else if apply {
+            self.save_project_properties_ui(ctx);
+        }
+        if close || cancel {
+            self.close_project_properties_dialog();
         }
     }
 
@@ -9915,7 +10023,13 @@ impl App {
             Dialog::GoToLine => self.show_goto_dialog(ctx),
             Dialog::About => self.show_about_dialog(ctx),
             Dialog::Rename => self.show_rename_dialog(ctx),
-            Dialog::Properties => self.show_properties_dialog(ctx),
+            Dialog::Properties => {
+                if self.project_properties.is_some() {
+                    self.show_project_properties_dialog(ctx);
+                } else {
+                    self.show_properties_dialog(ctx);
+                }
+            }
             Dialog::RenameSymbol => self.show_rename_symbol_dialog(ctx),
         }
     }
@@ -11449,6 +11563,403 @@ fn progress_bar(ui: &mut egui::Ui, progress: Option<f32>, color: Color32) {
             ui.painter().rect_filled(fill, 6.0, color);
         }
     }
+}
+
+/// Dibuja la ventana de propiedades del proyecto (spec 083).
+fn draw_project_properties_window(
+    ui: &mut egui::Ui,
+    state: &mut ProjectPropertiesState,
+    accept: &mut bool,
+    apply: &mut bool,
+    cancel: &mut bool,
+    close: &mut bool,
+) {
+    let palette = theme::current();
+    let screen = ui.ctx().screen_rect();
+    let width = 1080.0_f32.min(screen.width() - 32.0).max(340.0);
+    let height = 740.0_f32.min(screen.height() - 32.0).max(260.0);
+    ui.set_width(width);
+    ui.set_min_height(height);
+
+    // Cabecera: título a la izquierda; búsqueda y cerrar a la derecha.
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        icons::paint(ui.painter(), rect, Icon::Properties, Icon::Properties.tint());
+        ui.add_space(2.0);
+        let title = format!("Propiedades de {}", state.props.project_name);
+        ui.label(
+            RichText::new(title)
+                .font(theme::semibold(17.0))
+                .color(palette.text_bright),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icons::small_button(ui, Icon::Close, "Cerrar", true).clicked() {
+                *close = true;
+            }
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.search)
+                    .id(egui::Id::new("vcs_project_properties_search"))
+                    .hint_text(
+                        RichText::new("Buscar propiedades…")
+                            .size(11.5)
+                            .color(palette.text_faint),
+                    )
+                    .desired_width(230.0_f32.min(width * 0.35))
+                    .text_color(palette.text)
+                    .background_color(palette.ide_bg)
+                    .margin(egui::Margin::symmetric(8, 5)),
+            );
+        });
+    });
+    ui.add_space(8.0);
+
+    let footer_height = 56.0;
+    let body_height = (height - footer_height - 8.0).max(120.0);
+    let tree_width = 250.0_f32.min(width * 0.30).max(190.0);
+    let tree_outer_width = tree_width + 16.0;
+    let panel_width = (width - tree_outer_width - 10.0).max(180.0);
+
+    let pages = crate::properties::pages_for(&state.props);
+    let filtered = crate::properties::filter_tree(&pages, &state.search);
+    if !filtered.is_empty() && !filtered.iter().any(|page| page.id == state.selected_page) {
+        state.selected_page = filtered[0].id;
+    }
+
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(tree_outer_width, body_height),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                egui::Frame::NONE
+                    .fill(palette.panel_bg)
+                    .stroke(Stroke::new(1.0_f32, palette.border_soft))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(tree_width);
+                        egui::ScrollArea::vertical()
+                            .id_salt("vcs_project_properties_tree_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(body_height - 16.0)
+                            .show(ui, |ui| {
+                                if filtered.is_empty() {
+                                    ui.label(
+                                        RichText::new("Sin coincidencias")
+                                            .size(12.0)
+                                            .color(palette.text_dim),
+                                    );
+                                } else {
+                                    let mut index = 0;
+                                    while index < filtered.len() {
+                                        if let Some(category) = filtered[index].category {
+                                            ui.label(
+                                                RichText::new(category)
+                                                    .font(theme::semibold(12.5))
+                                                    .color(palette.text_bright),
+                                            );
+                                            while index < filtered.len()
+                                                && filtered[index].category == Some(category)
+                                            {
+                                                let page = &filtered[index];
+                                                let active = state.selected_page == page.id;
+                                                let (rect, response) = ui.allocate_exact_size(
+                                                    Vec2::new(ui.available_width(), 24.0),
+                                                    Sense::click(),
+                                                );
+                                                let fill = if active {
+                                                    palette.selected
+                                                } else if response.hovered() {
+                                                    palette.hover
+                                                } else {
+                                                    Color32::TRANSPARENT
+                                                };
+                                                ui.painter().rect_filled(rect, 3.0, fill);
+                                                ui.painter().text(
+                                                    rect.left_center() + Vec2::new(14.0, 0.0),
+                                                    Align2::LEFT_CENTER,
+                                                    page.title,
+                                                    FontId::proportional(12.5),
+                                                    if active {
+                                                        palette.text_bright
+                                                    } else {
+                                                        palette.text
+                                                    },
+                                                );
+                                                let response = response.on_hover_cursor(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                                if response.clicked() {
+                                                    state.selected_page = page.id;
+                                                }
+                                                index += 1;
+                                            }
+                                        } else {
+                                            let page = &filtered[index];
+                                            let active = state.selected_page == page.id;
+                                            let (rect, response) = ui.allocate_exact_size(
+                                                Vec2::new(ui.available_width(), 24.0),
+                                                Sense::click(),
+                                            );
+                                            let fill = if active {
+                                                palette.selected
+                                            } else if response.hovered() {
+                                                palette.hover
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            };
+                                            ui.painter().rect_filled(rect, 3.0, fill);
+                                            ui.painter().text(
+                                                rect.left_center(),
+                                                Align2::LEFT_CENTER,
+                                                page.title,
+                                                FontId::proportional(12.5),
+                                                if active {
+                                                    palette.text_bright
+                                                } else {
+                                                    palette.text
+                                                },
+                                            );
+                                            let response = response.on_hover_cursor(
+                                                egui::CursorIcon::PointingHand,
+                                            );
+                                            if response.clicked() {
+                                                state.selected_page = page.id;
+                                            }
+                                            index += 1;
+                                        }
+                                    }
+                                }
+                            });
+                    });
+            },
+        );
+        ui.add_space(10.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(panel_width, body_height),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("vcs_project_properties_page_scroll")
+                    .auto_shrink([false, false])
+                    .max_height(body_height)
+                    .show(ui, |ui| {
+                        let inner_width = panel_width - 12.0;
+                        ui.set_width(inner_width);
+                        if let Some(error) = state.props.error.clone() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(error)
+                                    .size(13.0)
+                                    .color(palette.error),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(
+                                    "No se pueden editar las propiedades hasta que el archivo de proyecto sea válido.",
+                                )
+                                .size(11.5)
+                                .color(palette.text_dim),
+                            );
+                            return;
+                        }
+                        if filtered.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Sin coincidencias")
+                                    .size(13.0)
+                                    .color(palette.text_dim),
+                            );
+                            return;
+                        }
+                        let page_index = filtered
+                            .iter()
+                            .position(|page| page.id == state.selected_page)
+                            .unwrap_or(0);
+                        let page = &filtered[page_index];
+                        ui.label(
+                            RichText::new(page.title)
+                                .font(theme::semibold(18.0))
+                                .color(palette.text_bright),
+                        );
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        let section_width = 154.0_f32.min(inner_width * 0.30);
+                        let label_width =
+                            270.0_f32.min((inner_width - section_width - 24.0).max(150.0) * 0.48);
+                        let control_width = (inner_width
+                            - section_width
+                            - 18.0
+                            - label_width
+                            - 16.0)
+                            .clamp(120.0, 280.0);
+                        for (section_index, section) in page.sections.iter().enumerate() {
+                            if section_index > 0 {
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                            }
+                            ui.horizontal_top(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(section_width, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(section.title)
+                                                .font(theme::semibold(12.5))
+                                                .color(palette.text_bright),
+                                        );
+                                    },
+                                );
+                                ui.add_space(8.0);
+                                ui.vertical(|ui| {
+                                    for (field_index, &index) in section.fields.iter().enumerate() {
+                                        if field_index > 0 {
+                                            ui.add_space(4.0);
+                                            ui.separator();
+                                            ui.add_space(4.0);
+                                        }
+                                        draw_property_field(
+                                            ui,
+                                            state,
+                                            index,
+                                            label_width,
+                                            control_width,
+                                        );
+                                    }
+                                });
+                            });
+                        }
+                    });
+            },
+        );
+    });
+
+    ui.add_space(6.0);
+    if let Some(error) = &state.save_error {
+        ui.label(RichText::new(error).size(11.5).color(palette.error));
+        ui.add_space(2.0);
+    }
+    let can_save = state.props.is_dirty() && state.props.error.is_none();
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if primary_button_enabled(ui, "Aceptar", can_save).clicked() {
+                *accept = true;
+            }
+            if secondary_button(ui, "Cancelar").clicked() {
+                *cancel = true;
+            }
+            if secondary_button_enabled(ui, "Aplicar", can_save).clicked() {
+                *apply = true;
+            }
+        });
+    });
+}
+
+/// Fila de una propiedad: nombre en negrita, descripción gris y control.
+fn draw_property_field(
+    ui: &mut egui::Ui,
+    state: &mut ProjectPropertiesState,
+    index: usize,
+    label_width: f32,
+    control_width: f32,
+) {
+    let palette = theme::current();
+    let has_error = state.props.error.is_some();
+    let Some(field) = state.props.fields.get_mut(index) else {
+        return;
+    };
+    let crate::properties::PropertyField {
+        def,
+        value,
+        editable,
+        note,
+        ..
+    } = field;
+    let def: &'static crate::properties::FieldDef = *def;
+    let editable = *editable && !has_error;
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(label_width, 0.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.label(
+                    RichText::new(def.label)
+                        .font(theme::semibold(12.0))
+                        .color(palette.text_bright),
+                );
+                if let Some(note) = note.as_deref() {
+                    ui.label(
+                        RichText::new(note)
+                            .size(10.5)
+                            .color(palette.text_faint),
+                    );
+                }
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(def.description)
+                        .size(11.0)
+                        .color(palette.text_dim),
+                );
+            },
+        );
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            ui.set_min_width(control_width);
+            match def.control {
+                crate::properties::ControlKind::Text => {
+                    ui.add_enabled(
+                        editable,
+                        egui::TextEdit::singleline(value)
+                            .id(egui::Id::new(("vcs_project_property", def.id)))
+                            .desired_width(control_width)
+                            .text_color(if editable {
+                                palette.text
+                            } else {
+                                palette.text_dim
+                            })
+                            .background_color(palette.ide_bg)
+                            .margin(egui::Margin::symmetric(8, 4)),
+                    );
+                }
+                crate::properties::ControlKind::Combo(options) => {
+                    let selected = if value.is_empty() {
+                        "(vacío)".to_string()
+                    } else {
+                        value.clone()
+                    };
+                    ui.add_enabled_ui(editable, |ui| {
+                        egui::ComboBox::from_id_salt(("vcs_project_property_combo", def.id))
+                            .selected_text(selected)
+                            .width(control_width)
+                            .show_ui(ui, |ui| {
+                                for option in options {
+                                    ui.selectable_value(
+                                        value,
+                                        (*option).to_string(),
+                                        *option,
+                                    );
+                                }
+                            });
+                    });
+                }
+                crate::properties::ControlKind::Checkbox => {
+                    let mut checked = crate::properties::as_bool(value);
+                    ui.add_enabled_ui(editable, |ui| {
+                        if ui.checkbox(&mut checked, "").changed() {
+                            *value = if checked {
+                                "true".to_string()
+                            } else {
+                                "false".to_string()
+                            };
+                        }
+                    });
+                }
+            }
+        });
+    });
 }
 
 fn dialog_frame() -> egui::Frame {

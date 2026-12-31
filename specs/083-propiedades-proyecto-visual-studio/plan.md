@@ -1,7 +1,7 @@
 # Plan técnico 083 — Ventana de propiedades del proyecto estilo Visual Studio
 
 - **Especificación:** `specs/083-propiedades-proyecto-visual-studio/spec.md`
-- **Estado:** Borrador
+- **Estado:** Verificada
 
 ## 1. Resumen del enfoque
 

@@ -13,6 +13,7 @@ mod icons;
 mod json_icon;
 mod launch;
 mod platform;
+mod properties;
 mod recents;
 mod references;
 mod run;

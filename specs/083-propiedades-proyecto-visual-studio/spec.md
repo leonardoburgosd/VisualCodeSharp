@@ -1,6 +1,6 @@
 # Especificación 083 — Ventana de propiedades del proyecto estilo Visual Studio
 
-- **Estado:** Borrador
+- **Estado:** Verificada
 - **Fecha:** 2026-12-31
 - **Ámbito:** `crates/app/src/{app,properties}.rs`, `README.md`, `specs/README.md`
 - **Relación con otras especificaciones:** revisa y sustituye la presentación de
